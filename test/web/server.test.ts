@@ -425,7 +425,9 @@ describe('review page preview layout', () => {
 				'| --- |',
 				'| Cell |',
 				'',
+				'<!-- @flagged id="p5-b2" -->',
 				'<table><tr><td colspan="2" style="display:none">Table cell</td></tr></table>',
+				'<!-- /@flagged -->',
 				'',
 				`![Diagram](figures/${filename})`,
 				'',
@@ -446,7 +448,7 @@ describe('review page preview layout', () => {
 			expect(html).toContain('<strong>Important</strong>');
 			expect(html).toContain('  return x &lt; y;');
 			expect(html).toContain('<th>Column</th>');
-			expect(html).toContain('Table cell</td>');
+			expect(html).toContain('Table cell</td></tr></table>');
 			expect(html).toContain(`/api/figures/${filename}`);
 			expect(html).not.toMatch(/page: 5|@flagged|display:none|example\.invalid|<script>/);
 			const figure = await fetch(`${reviewServer.url}/api/figures/${filename}`);

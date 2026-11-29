@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import importlib.util
+from itertools import groupby
 import json
 import math
 import os
@@ -24,6 +25,11 @@ GLM_FILES = (
 )
 
 
+def page_image(pdf, number, dpi):
+    with closing(pdf[number - 1]) as page, closing(page.render(scale=dpi / 72)) as bitmap:
+        return bitmap.to_pil().convert("RGB")
+
+
 def render(pdf_path, jobs):
     import pypdfium2 as pdfium
     from PIL import Image, ImageChops
@@ -33,16 +39,11 @@ def render(pdf_path, jobs):
         for job in sorted(jobs, key=lambda item: (item["page"], item["dpi"])):
             key = (job["page"], job["dpi"])
             if current_page != key:
-                with closing(pdf[key[0] - 1]) as page, closing(page.render(scale=key[1] / 72)) as bitmap:
-                    image = bitmap.to_pil().convert("RGB")
+                image = page_image(pdf, *key)
                 current_page = key
             cropped = image
             if "crop" in job:
-                box = job["crop"]
-                left = max(0, math.floor(box["x"] * image.width))
-                top = max(0, math.floor(box["y"] * image.height))
-                right = min(image.width, math.ceil((box["x"] + box["width"]) * image.width))
-                bottom = min(image.height, math.ceil((box["y"] + box["height"]) * image.height))
+                left, top, right, bottom = pixel_box(image, job["crop"])
                 if right <= left or bottom <= top:
                     raise ValueError(f"Empty crop on page {key[0]}")
                 cropped = image.crop((left, top, right, bottom))
@@ -59,6 +60,119 @@ def render(pdf_path, jobs):
             output = Path(job["outputPath"])
             output.parent.mkdir(parents=True, exist_ok=True)
             cropped.save(output, format="PNG")
+
+
+def pixel_box(image, box):
+    x, y = box["x"], box["y"]
+    return (
+        max(0, math.floor(x * image.width)),
+        max(0, math.floor(y * image.height)),
+        min(image.width, math.ceil((x + box["width"]) * image.width)),
+        min(image.height, math.ceil((y + box["height"]) * image.height)),
+    )
+
+
+def region(image, x0, y0, x1, y1):
+    pad_x, pad_y = max(1, round(image.width * .004)), max(1, round(image.height * .002))
+    left, top = max(0, x0 - pad_x), max(0, y0 - pad_y)
+    right, bottom = min(image.width, x1 + pad_x), min(image.height, y1 + pad_y)
+    return {"x": left / image.width, "y": top / image.height,
+            "width": (right - left) / image.width, "height": (bottom - top) / image.height}
+
+
+def spans(projection, value, minimum):
+    start = 0
+    for bit, group in groupby(projection):
+        end = start + sum(1 for _ in group)
+        if bit == value and end - start >= minimum:
+            yield start, end
+        start = end
+
+
+def ink_mask(image):
+    return image.convert("L").point(lambda gray: 255 if gray < 175 else 0)
+
+
+def code_columns(image, box):
+    x0, y0, x1, y1 = pixel_box(image, box)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    ink = ink_mask(image.crop((x0, y0, x1, y1)))
+    projection, _ = ink.getprojection()
+    # Require a clear interior gap and several lines of text on both sides.
+    gutters = sorted(
+        ((left, right) for left, right in spans(projection, 0, ink.width * .065)
+         if left >= ink.width * .22 and right <= ink.width * .78),
+        key=lambda gap: gap[1] - gap[0], reverse=True,
+    )
+    for left, right in gutters:
+        left_ink = ink.crop((0, 0, left, ink.height))
+        right_ink = ink.crop((right, 0, ink.width, ink.height))
+        left_box, right_box = left_ink.getbbox(), right_ink.getbbox()
+        if not left_box or not right_box:
+            continue
+        if abs(left_box[1] - right_box[1]) > image.height * .015:
+            continue
+        sides = ((left_ink, left_box), (right_ink, right_box))
+        if any(
+            bounds[2] - bounds[0] < ink.width * .18 or
+            len(list(spans(side.getprojection()[1], 1, image.height * .004))) < 3
+            for side, bounds in sides
+        ):
+            continue
+        return {
+            "left": region(image, x0 + left_box[0], y0 + left_box[1],
+                           x0 + left_box[2], y0 + left_box[3]),
+            "right": region(image, x0 + right + right_box[0], y0 + right_box[1],
+                            x0 + right + right_box[2], y0 + right_box[3]),
+        }
+    return None
+
+
+def trailing_text(image, box, following_top):
+    # Inspect the last few rows of a large code box and the gap to the next
+    # recognized block. MinerU may include a missed line inside the code box.
+    bottom = box["y"] + box["height"]
+    top = max(box["y"], bottom - .075)
+    left = max(0, box["x"] - .008)
+    right = min(1, box["x"] + box["width"] + .008)
+    limit = following_top - .003
+    if limit <= top:
+        return None
+    x0, y0, x1, y1 = pixel_box(image, {"x": left, "y": top, "width": right - left, "height": limit - top})
+    ink = ink_mask(image.crop((x0, y0, x1, y1)))
+    rows = list(spans(ink.getprojection()[1], 1, image.height * .004))
+    if len(rows) < 2:
+        return None
+    start, end = rows[-1]
+    prior_start, prior_end = rows[-2]
+    if not image.height * .006 <= end - start <= image.height * .022 or start - prior_end < image.height * .004:
+        return None
+    row = ink.crop((0, start, ink.width, end)).getbbox()
+    prior = ink.crop((0, prior_start, ink.width, prior_end)).getbbox()
+    if not row or not prior:
+        return None
+    width = row[2] - row[0]
+    if width < ink.width * .45 or prior[2] - prior[0] > width * .65 or row[0] > ink.width * .12:
+        return None
+    return {"region": region(image, x0 + row[0], y0 + start, x0 + row[2], y0 + end)}
+
+
+def inspect_layout(pdf_path, jobs):
+    import pypdfium2 as pdfium
+
+    results = []
+    with pdfium.PdfDocument(pdf_path) as pdf:
+        for number, group in groupby(sorted(jobs, key=lambda job: job["page"]), key=lambda job: job["page"]):
+            image = page_image(pdf, number, 160)
+            for job in group:
+                if job["kind"] == "columns":
+                    layout = code_columns(image, job["bbox"])
+                else:
+                    layout = trailing_text(image, job["bbox"], job["followingTop"])
+                if layout:
+                    results.append({"id": job["id"], "page": number, "kind": job["kind"], **layout})
+    return results
 
 
 def cached_glm_checkpoint():
@@ -127,6 +241,9 @@ def main():
             print(len(pdf))
     elif command == "render":
         render(args[0], json.loads(Path(args[1]).read_text(encoding="utf-8")))
+    elif command == "inspect-layout":
+        jobs = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+        Path(args[2]).write_text(json.dumps(inspect_layout(args[0], jobs)), encoding="utf-8")
     elif command == "check-glm":
         if importlib.util.find_spec("mlx_vlm") is None:
             raise RuntimeError("Install mlx-vlm in the Python environment used by pdf2epub.")

@@ -49,7 +49,9 @@ export function createBookMarkdown(figureUrl?: (name: string) => string) {
 	markdown.renderer.rules.html_block = (tokens, index) => {
 		const content = tokens[index]?.content.trim() ?? '';
 		if (content.startsWith('<!--')) return '';
-		return sanitizeHtmlTable(content) ?? escapeXml(content);
+		// Markdown includes the closing review marker in the preceding HTML block.
+		const table = content.replace(/\r?\n<!--\s*\/@flagged\s*-->$/, '');
+		return sanitizeHtmlTable(table) ?? escapeXml(table);
 	};
 	markdown.renderer.rules.html_inline = (tokens, index) => {
 		const content = tokens[index]?.content ?? '';

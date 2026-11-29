@@ -1,3 +1,4 @@
+import { codeComparisonTable } from '../markdown/html-table.ts';
 import type { BlockKind, LayoutProfile, OcrLine, OcrPageResult } from '../types/domain.ts';
 import { unclosedBraceDepth } from './code-structure.ts';
 import type { DetectedFigureRegion } from './figure-detector.ts';
@@ -89,10 +90,6 @@ function indentCodeLines(lines: readonly string[]): string[] {
 	});
 }
 
-function escapeHtml(text: string): string {
-	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
 function createComparisonTable(
 	page: OcrPageResult,
 	lines: readonly OcrLine[],
@@ -165,17 +162,10 @@ function createComparisonTable(
 			continue;
 		for (const line of comparisonLines) consumed.add(line);
 
-		const leftCodeBlock = escapeHtml(indentCodeLines(leftCode).join('\n'));
-		const rightCodeBlock = escapeHtml(indentCodeLines(rightCode).join('\n'));
-		const tableText = [
-			'<table>',
-			`<thead><tr><th>${escapeHtml(leftHeading.text.trim())}</th><th>${escapeHtml(rightHeading.text.trim())}</th></tr></thead>`,
-			'<tbody><tr>',
-			`<td><pre><code>${leftCodeBlock}</code></pre></td>`,
-			`<td><pre><code>${rightCodeBlock}</code></pre></td>`,
-			'</tr></tbody>',
-			'</table>',
-		].join('\n');
+		const tableText = codeComparisonTable(
+			{ title: leftHeading.text.trim(), code: indentCodeLines(leftCode).join('\n') },
+			{ title: rightHeading.text.trim(), code: indentCodeLines(rightCode).join('\n') },
+		);
 		return makeStructuredBlock(page.page, index, 'table', tableText, comparisonLines);
 	}
 	return undefined;

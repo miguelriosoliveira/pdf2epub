@@ -8,6 +8,12 @@ import { linkCodeContinuations } from '../nlp/code-structure.ts';
 import { linkParagraphContinuations } from '../nlp/layout-reconstructor.ts';
 import type { PageDocument } from '../types/domain.ts';
 import { applyGlmReading, selectGlmCrops } from './glm-ocr.ts';
+import {
+	applyLayoutReadings,
+	LayoutFindingsSchema,
+	recoveredRegionCrops,
+	selectLayoutProbes,
+} from './layout-recovery.ts';
 import { runLocalOcr } from './local-runner.ts';
 import { importMineruArchive } from './mineru-import.ts';
 import { PDF_HELPER, prepareOcrModels } from './model-setup.ts';
@@ -61,6 +67,22 @@ export class MineruOcrProvider {
 			resolve(pdfPath),
 			requestPath,
 		]);
+	}
+
+	private async inspectLayout(pdfPath: string, documents: readonly PageDocument[], dir: string) {
+		const probes = selectLayoutProbes(documents);
+		if (!probes.length) return [];
+		const request = join(dir, 'layout-jobs.json');
+		const response = join(dir, 'layout-results.json');
+		await writeFile(request, JSON.stringify(probes));
+		await runLocalOcr('PDF layout probe', this.python, [
+			PDF_HELPER,
+			'inspect-layout',
+			pdfPath,
+			request,
+			response,
+		]);
+		return LayoutFindingsSchema.parse(JSON.parse(await readFile(response, 'utf8')));
 	}
 
 	async renderPageImage({ pdfPath, ...job }: RenderPageImageOptions): Promise<string> {
@@ -121,13 +143,11 @@ export class MineruOcrProvider {
 			options.onPageProgress?.(documents.length, pages.length);
 
 			const crops = selectGlmCrops(documents);
-			const cropJobs = crops.map(({ page, block }) => ({
-				id: block.id,
-				page,
-				crop: block.bbox,
-				outputPath: join(dir, `${block.id}.png`),
-				dpi: options.dpi ?? 220,
-			}));
+			const layout = await this.inspectLayout(pdfPath, documents, dir);
+			const cropJobs = [
+				...crops.map(({ page, block }) => ({ id: block.id, page, crop: block.bbox })),
+				...recoveredRegionCrops(layout),
+			].map(job => ({ ...job, outputPath: join(dir, `${job.id}.png`), dpi: options.dpi ?? 220 }));
 			const renderAssets = assets.flatMap(asset =>
 				'data' in asset
 					? []
@@ -142,7 +162,7 @@ export class MineruOcrProvider {
 			);
 			await this.renderImages(pdfPath, [...cropJobs, ...renderAssets], dir);
 
-			if (crops.length) {
+			if (cropJobs.length) {
 				const request = join(dir, 'glm-jobs.json');
 				const response = join(dir, 'glm-results.json');
 				await writeFile(
@@ -160,6 +180,7 @@ export class MineruOcrProvider {
 				const raw: unknown = JSON.parse(await readFile(response, 'utf8'));
 				const readings = new Map(readingsSchema.parse(raw).map(result => [result.id, result.text]));
 				for (const { block } of crops) applyGlmReading(block, readings.get(block.id) ?? null);
+				applyLayoutReadings(documents, layout, readings);
 			}
 
 			for (const { blocks, frontmatter } of documents) {

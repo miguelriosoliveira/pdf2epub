@@ -21,6 +21,23 @@ const TABLE_TAGS = new Set([
 	'br',
 ]);
 
+export function codeComparisonTable(
+	left: { title: string; code: string },
+	right: { title: string; code: string },
+): string {
+	const text = (value: string) =>
+		value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+	return [
+		'<table>',
+		`<thead><tr><th>${text(left.title)}</th><th>${text(right.title)}</th></tr></thead>`,
+		'<tbody><tr>',
+		`<td><pre><code>${text(left.code)}</code></pre></td>`,
+		`<td><pre><code>${text(right.code)}</code></pre></td>`,
+		'</tr></tbody>',
+		'</table>',
+	].join('\n');
+}
+
 export function escapeXml(raw: string): string {
 	return (
 		raw
