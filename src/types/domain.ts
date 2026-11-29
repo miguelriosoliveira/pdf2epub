@@ -76,6 +76,7 @@ export const PageFrontmatterSchema = z.object({
 	printedPage: z.string().optional(),
 	codeContinuesFromPrev: z.boolean().optional(),
 	codeContinuesToNext: z.boolean().optional(),
+	codeContinuationUsesSourceIndentation: z.boolean().optional(),
 	status: z.enum(PAGE_STATUSES),
 	confidence: z.number().min(0).max(1),
 	flaggedBlocks: z.number().int().nonnegative(),

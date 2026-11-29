@@ -97,7 +97,10 @@ export function stitchPagesAndGroupChapters(
 				pageDoc.frontmatter.codeContinuesFromPrev === true;
 
 			if (shouldStitchCode && prevItem) {
-				prevItem.text = `${prevItem.text}\n${indentCodeContinuation(block.text, unclosedBraceDepth(prevItem.text))}`;
+				const continuation = pageDoc.frontmatter.codeContinuationUsesSourceIndentation
+					? block.text
+					: indentCodeContinuation(block.text, unclosedBraceDepth(prevItem.text));
+				prevItem.text = `${prevItem.text}\n${continuation}`;
 				prevItem.sourcePages.push(pageDoc.frontmatter.page);
 				stitchedCount += 1;
 			} else if (shouldStitchWithPrevious && prevItem) {

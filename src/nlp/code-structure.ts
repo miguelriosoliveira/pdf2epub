@@ -1,8 +1,9 @@
 import type { PageDocument } from '../types/domain.ts';
 
-/** Count unclosed braces without interpreting braces in strings or comments as code. */
-export function unclosedBraceDepth(text: string): number {
+/** Count unmatched braces without interpreting braces in strings or comments as code. */
+export function countUnmatchedBraces(text: string): { opens: number; closes: number } {
 	let depth = 0;
+	let closes = 0;
 	let quote = '';
 	let escaped = false;
 	let lineComment = false;
@@ -38,10 +39,15 @@ export function unclosedBraceDepth(text: string): number {
 		} else if (char === '{') {
 			depth += 1;
 		} else if (char === '}') {
-			depth = Math.max(0, depth - 1);
+			if (depth) depth -= 1;
+			else closes += 1;
 		}
 	}
-	return depth;
+	return { opens: depth, closes };
+}
+
+export function unclosedBraceDepth(text: string): number {
+	return countUnmatchedBraces(text).opens;
 }
 
 /** Preserve local indentation while offsetting a continuation into its preceding braces. */
@@ -60,9 +66,9 @@ export function indentCodeContinuation(text: string, initialDepth: number): stri
 		.join('\n');
 }
 
-export function linkCodeContinuations(documents: readonly PageDocument[]): void {
+export function codeContinuationPairs(documents: readonly PageDocument[]) {
 	const documentsByPage = new Map(documents.map(document => [document.frontmatter.page, document]));
-	for (const current of documents) {
+	return documents.flatMap(current => {
 		const previous = documentsByPage.get(current.frontmatter.page - 1);
 		const previousCode = previous?.blocks.at(-1);
 		const currentCode = current.blocks[0];
@@ -74,8 +80,15 @@ export function linkCodeContinuations(documents: readonly PageDocument[]): void 
 			currentCode.bbox.y <= 0.16 &&
 			unclosedBraceDepth(previousCode.text) > 0
 		) {
-			previous.frontmatter.codeContinuesToNext = true;
-			current.frontmatter.codeContinuesFromPrev = true;
+			return [{ previous, current, previousCode, currentCode }];
 		}
+		return [];
+	});
+}
+
+export function linkCodeContinuations(documents: readonly PageDocument[]): void {
+	for (const { previous, current } of codeContinuationPairs(documents)) {
+		previous.frontmatter.codeContinuesToNext = true;
+		current.frontmatter.codeContinuesFromPrev = true;
 	}
 }

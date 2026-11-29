@@ -364,7 +364,7 @@ export function createCliProgram(): Command {
 			});
 			console.log(`[pdf2epub] Built EPUB 3: ${result.outputPath}`);
 			console.log(
-				`[pdf2epub] Compiled ${result.pageCount} page(s) into ${result.chapterCount} chapter(s) (${result.stitchedCrossPageParagraphs} cross-page paragraph(s) stitched).`,
+				`[pdf2epub] Compiled ${result.pageCount} page(s) into ${result.chapterCount} chapter(s) (${result.stitchedCrossPageParagraphs} cross-page block(s) stitched).`,
 			);
 		});
 

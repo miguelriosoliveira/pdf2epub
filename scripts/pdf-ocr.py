@@ -158,7 +158,7 @@ def trailing_text(image, box, following_top):
     return {"region": region(image, x0 + row[0], y0 + start, x0 + row[2], y0 + end)}
 
 
-def code_line_regions(image, job):
+def aligned_code_rows(image, job):
     x0, y0, x1, y1 = pixel_box(image, job["bbox"])
     if x1 <= x0 or y1 <= y0:
         return None
@@ -178,11 +178,56 @@ def code_line_regions(image, job):
         rows = [rows[index] for index in indices]
     if len(rows) != len(indices):
         return None
+    return ink, x0, y0, list(zip(indices, rows))
+
+
+def code_line_regions(image, job):
+    aligned = aligned_code_rows(image, job)
+    if aligned is None:
+        return None
+    _, x0, y0, rows = aligned
     targets = set(job["targets"])
     return {"rows": [
         {"index": index, "region": region(image, x0 + left, y0 + top, x0 + right, y0 + bottom)}
-        for index, (left, top, right, bottom) in zip(indices, rows) if index in targets
+        for index, (left, top, right, bottom) in rows if index in targets
     ]}
+
+
+def line_number_gutter(ink, rows, page_width):
+    if not rows or any(row[0] > page_width * .018 for _, row in rows):
+        return None
+    columns, _ = ink.crop((0, rows[0][1][1], ink.width, rows[-1][1][3])).getprojection()
+    return next(((left, right) for left, right in spans(columns, 0, page_width * .01)
+                 if page_width * .005 <= left <= page_width * .035
+                 and right < page_width * .085
+                 and all(row[0] < left and row[2] > right for _, row in rows)), None)
+
+
+def code_indentation(image, job):
+    aligned = aligned_code_rows(image, job)
+    if aligned is None:
+        return None
+    ink, x0, y0, rows = aligned
+    gutter = line_number_gutter(ink, rows, image.width)
+    intro_region = None
+    if not gutter and job["mayLeadWithProse"] and len(rows) >= 3 and rows[0][0] == 0:
+        gutter = line_number_gutter(ink, rows[1:], image.width)
+        left, top, right, bottom = rows[0][1]
+        if not gutter or not ink.crop((gutter[0], top, gutter[1], bottom)).getbbox():
+            return None
+        intro_region = region(image, x0 + left, y0 + top, x0 + right, y0 + bottom)
+        rows = rows[1:]
+    if not gutter:
+        return None
+    start = gutter[0]
+    bodies = []
+    for index, (_, top, _, bottom) in rows:
+        bounds = ink.crop((start, top, ink.width, bottom)).getbbox()
+        if not bounds:
+            return None
+        bodies.append({"index": index, "x": (start + bounds[0]) / image.width,
+                       "width": (bounds[2] - bounds[0]) / image.width})
+    return {"rows": bodies, **({"introRegion": intro_region} if intro_region else {})}
 
 
 def inspect_layout(pdf_path, jobs):
@@ -197,8 +242,10 @@ def inspect_layout(pdf_path, jobs):
                     layout = code_columns(image, job["bbox"])
                 elif job["kind"] == "trailing-text":
                     layout = trailing_text(image, job["bbox"], job["followingTop"])
-                else:
+                elif job["kind"] == "code-lines":
                     layout = code_line_regions(image, job)
+                else:
+                    layout = code_indentation(image, job)
                 if layout:
                     results.append({"id": job["id"], "page": number, "kind": job["kind"], **layout})
     return results

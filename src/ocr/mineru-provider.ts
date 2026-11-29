@@ -8,6 +8,11 @@ import { linkCodeContinuations } from '../nlp/code-structure.ts';
 import { linkParagraphContinuations } from '../nlp/layout-reconstructor.ts';
 import type { PageDocument } from '../types/domain.ts';
 import {
+	applyCodeIndentation,
+	CodeIndentationFindingSchema,
+	selectCodeIndentationProbes,
+} from './code-indentation.ts';
+import {
 	applyCodeLineReadings,
 	CodeLineFindingSchema,
 	punctuationCrops,
@@ -27,7 +32,9 @@ import type { OcrRecognizeOptions, RenderPageImageOptions } from './provider.ts'
 
 const RUNTIME_DIR = fileURLToPath(new URL('../../.cache/', import.meta.url));
 const readingsSchema = z.array(z.object({ id: z.string(), text: z.string().nullable() }));
-const findingsSchema = z.array(z.union([LayoutFindingSchema, CodeLineFindingSchema]));
+const findingsSchema = z.array(
+	z.union([LayoutFindingSchema, CodeLineFindingSchema, CodeIndentationFindingSchema]),
+);
 
 interface MineruScanResult {
 	totalPages: number;
@@ -77,7 +84,11 @@ export class MineruOcrProvider {
 	}
 
 	private async inspectLayout(pdfPath: string, documents: readonly PageDocument[], dir: string) {
-		const probes = [...selectLayoutProbes(documents), ...selectCodeLineProbes(documents)];
+		const probes = [
+			...selectLayoutProbes(documents),
+			...selectCodeLineProbes(documents),
+			...selectCodeIndentationProbes(documents),
+		];
 		if (!probes.length) return [];
 		const request = join(dir, 'layout-jobs.json');
 		const response = join(dir, 'layout-results.json');
@@ -150,8 +161,11 @@ export class MineruOcrProvider {
 			options.onPageProgress?.(documents.length, pages.length);
 
 			const findings = await this.inspectLayout(pdfPath, documents, dir);
-			const layout = findings.filter(finding => finding.kind !== 'code-lines');
+			const layout = findings.filter(
+				finding => finding.kind === 'columns' || finding.kind === 'trailing-text',
+			);
 			const codeLines = findings.filter(finding => finding.kind === 'code-lines');
+			const codeIndentation = findings.filter(finding => finding.kind === 'code-indentation');
 			const focusedLines = new Map(
 				codeLines.map(finding => [finding.id, new Set(finding.rows.map(row => row.index))]),
 			);
@@ -197,6 +211,7 @@ export class MineruOcrProvider {
 				applyCodeLineReadings(documents, codeLines, readings);
 			}
 
+			applyCodeIndentation(documents, codeIndentation);
 			for (const { blocks, frontmatter } of documents) {
 				frontmatter.flaggedBlocks = blocks.filter(block => block.confidence.flagged).length;
 				if (frontmatter.flaggedBlocks) {
