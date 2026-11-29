@@ -1,7 +1,7 @@
 import { extname } from 'node:path';
 import JSZip from 'jszip';
 import { z } from 'zod';
-import { sanitizeHtmlTable } from '../markdown/html-table.ts';
+import { restoreNumberedPlaceholders, sanitizeHtmlTable } from '../markdown/html-table.ts';
 import {
 	BOOK_COVER_ASSET_PATH,
 	BOOK_COVER_MARKDOWN,
@@ -58,8 +58,9 @@ function inlineEquation(tex: string): string {
 		.replace(/\\(?:left|right)\s*/g, '')
 		.replace(/\\(?:mathrm|mathbf|text)\s*\{([^{}]*)\}/g, '$1')
 		.replace(/\\(?:log|min|max)\b/g, value => value.slice(1))
+		.replace(/\\ldots\b/g, '…')
 		.replace(
-			/\\(?:theta|Theta|Omega|omega|times|to|leq|geq|ldots)\b\s*/g,
+			/\\(?:theta|Theta|Omega|omega|times|to|leq|geq)\b\s*/g,
 			value =>
 				({
 					theta: 'θ',
@@ -70,7 +71,6 @@ function inlineEquation(tex: string): string {
 					to: '→',
 					leq: '≤',
 					geq: '≥',
-					ldots: '…',
 				})[value.trim().slice(1)] ?? value,
 		);
 	return /\\/.test(simple) ? `$${tex}$` : simple;
@@ -281,7 +281,8 @@ export async function importMineruArchive(
 					const partBox = part.bbox ? toNormalizedBBox(part.bbox) : bbox;
 					if (part.type === 'table_body') {
 						const table = sanitizeHtmlTable(blockText(part));
-						if (table && !isDiagramTable(table)) addBlock('table', table, partBox);
+						if (table && !isDiagramTable(table))
+							addBlock('table', restoreNumberedPlaceholders(table), partBox);
 						else await addFigure(part, partBox);
 					} else if (
 						part.type === 'image_body' ||

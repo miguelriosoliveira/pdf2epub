@@ -33,6 +33,7 @@ import {
 import { runLocalOcr } from './local-runner.ts';
 import { importMineruArchive } from './mineru-import.ts';
 import { PDF_HELPER, prepareOcrModels } from './model-setup.ts';
+import { applyProseStyles, ProseStyleSchema, selectProseStyleProbes } from './prose-style.ts';
 import type { OcrRecognizeOptions, RenderPageImageOptions } from './provider.ts';
 
 const RUNTIME_DIR = fileURLToPath(new URL('../../.cache/', import.meta.url));
@@ -43,6 +44,7 @@ const findingsSchema = z.array(
 		CodeLineFindingSchema,
 		CodeIndentationFindingSchema,
 		HeadingStyleSchema,
+		ProseStyleSchema,
 	]),
 );
 
@@ -99,6 +101,7 @@ export class MineruOcrProvider {
 			...selectCodeLineProbes(documents),
 			...selectCodeIndentationProbes(documents),
 			...selectHeadingProbes(documents),
+			...selectProseStyleProbes(documents),
 		];
 		if (!probes.length) return [];
 		const request = join(dir, 'layout-jobs.json');
@@ -223,9 +226,12 @@ export class MineruOcrProvider {
 			}
 
 			applyCodeIndentation(documents, codeIndentation);
-			applyHeadingHierarchy(
+			const headings = findings.filter(finding => finding.kind === 'heading');
+			applyHeadingHierarchy(documents, headings);
+			applyProseStyles(
 				documents,
-				findings.filter(finding => finding.kind === 'heading'),
+				findings.filter(finding => finding.kind === 'prose-style'),
+				headings,
 			);
 			for (const { blocks, frontmatter } of documents) {
 				frontmatter.flaggedBlocks = blocks.filter(block => block.confidence.flagged).length;

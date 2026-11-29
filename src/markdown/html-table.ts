@@ -21,6 +21,25 @@ const TABLE_TAGS = new Set([
 	'br',
 ]);
 
+export function restoreNumberedPlaceholders(table: string): string {
+	return table.replace(
+		/(<(?:td|th)\b[^>]*>)([^<>]+)(<\/(?:td|th)>)/g,
+		(cell, open, body: string, close) => {
+			const entries = [...body.matchAll(/(\d{1,2})\.[ \t]*(?:\.{3}|…)[ \t]*/g)];
+			if (
+				entries.length < 2 ||
+				entries
+					.map(entry => entry[0])
+					.join('')
+					.trim() !== body.trim() ||
+				entries.some((entry, index) => Number(entry[1]) !== index + 1)
+			)
+				return cell;
+			return `${open}${entries.map(entry => entry[0].trim()).join('<br />')}${close}`;
+		},
+	);
+}
+
 export function codeComparisonTable(
 	left: { title: string; code: string },
 	right: { title: string; code: string },

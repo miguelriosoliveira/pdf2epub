@@ -5,6 +5,7 @@
 /dist
 /.cache
 /coverage
+/scripts/__pycache__/
 
 # misc
 .DS_Store

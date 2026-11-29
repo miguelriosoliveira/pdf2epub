@@ -6,7 +6,13 @@ const numberBox = [0.46, 0.11, 0.54, 0.17];
 const titleBox = [0.31, 0.21, 0.69, 0.235];
 const runningBox = [0.62, 0.025, 0.9, 0.045];
 
-function block(type: string, content: string, bbox: number[]) {
+interface ArchiveBlock {
+	type: string;
+	content: string | ArchiveBlock[];
+	bbox: number[];
+}
+
+function block(type: string, content: ArchiveBlock['content'], bbox: number[]): ArchiveBlock {
 	return { type, content, bbox };
 }
 
@@ -59,4 +65,37 @@ it('recovers a blank chapter numeral only from consecutive running headers that 
 	});
 	const titles = documents.flatMap(document => document.blocks.map(b => b.text));
 	expect(titles).toEqual(['II: Measurements', 'Results', 'Conclusions']);
+});
+
+it('preserves whitespace around mathematical ellipses and separates numbered placeholders in table cells', async () => {
+	const { documents } = await importPages({
+		8: [
+			block(
+				'code',
+				[
+					block(
+						'algorithm_body',
+						[block('equation_inline', 'a + \\ldots + b', titleBox)],
+						titleBox,
+					),
+				],
+				titleBox,
+			),
+			block(
+				'table',
+				[
+					block(
+						'table_body',
+						'<table><tr><td>1. ...2. ...3. ...</td><td>See steps 1. ... and 2. ...</td></tr></table>',
+						titleBox,
+					),
+				],
+				titleBox,
+			),
+		],
+	});
+	expect(documents[0]?.blocks.map(entry => entry.text)).toEqual([
+		'a + … + b',
+		'<table><tr><td>1. ...<br />2. ...<br />3. ...</td><td>See steps 1. ... and 2. ...</td></tr></table>',
+	]);
 });

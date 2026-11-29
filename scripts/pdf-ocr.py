@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import sys
 
+from prose_style import italic_example, italic_gain, list_label_style, margin_rule, source_characters, spans
+
 
 GLM_MODEL = "mlx-community/GLM-OCR-bf16"
 GLM_REVISION = "24f15402e83baa0a80eeeaecf5480e172abc6f2e"
@@ -78,15 +80,6 @@ def region(image, x0, y0, x1, y1):
     right, bottom = min(image.width, x1 + pad_x), min(image.height, y1 + pad_y)
     return {"x": left / image.width, "y": top / image.height,
             "width": (right - left) / image.width, "height": (bottom - top) / image.height}
-
-
-def spans(projection, value, minimum):
-    start = 0
-    for bit, group in groupby(projection):
-        end = start + sum(1 for _ in group)
-        if bit == value and end - start >= minimum:
-            yield start, end
-        start = end
 
 
 def ink_mask(image):
@@ -181,16 +174,60 @@ def aligned_code_rows(image, job):
     return ink, x0, y0, list(zip(indices, rows))
 
 
+def comma_space_after(ink):
+    # A comma sits below the paired quote marks. Distinguish a glyph gap from a character cell.
+    height = ink.height
+    glyphs = []
+    for left, right in spans(ink.getprojection()[0]):
+        bounds = ink.crop((left, 0, right, height)).getbbox()
+        if not bounds:
+            continue
+        _, top, _, bottom = bounds
+        kind = ("quote" if top <= .2 * height and bottom <= .48 * height else
+                "comma" if top >= .50 * height and bottom >= .78 * height else
+                "plus" if .16 * height <= top <= .37 * height and .60 * height <= bottom <= .84 * height
+                and .3 * height <= right - left <= .75 * height else None)
+        if glyphs and kind == "quote" and glyphs[-1][2] == kind and left - glyphs[-1][1] <= .15 * height:
+            glyphs[-1] = (glyphs[-1][0], right, kind)
+        else:
+            glyphs.append((left, right, kind))
+    matches = []
+    for first, opening, comma, closing, last in zip(glyphs, glyphs[1:], glyphs[2:], glyphs[3:], glyphs[4:]):
+        if [part[2] for part in (first, opening, comma, closing, last)] != ["plus", "quote", "comma", "quote", "plus"]:
+            continue
+        if not all(.27 * height <= mark[1] - mark[0] <= .72 * height for mark in (opening, closing)):
+            continue
+        if comma[0] - opening[1] > .35 * height or comma[1] - comma[0] > .38 * height:
+            continue
+        matches.append(closing[0] - comma[1])
+    if len(matches) != 1:
+        return None
+    gap = matches[0]
+    if gap <= .35 * height:
+        return False
+    if .54 * height <= gap <= .98 * height:
+        return True
+    return None
+
+
 def code_line_regions(image, job):
     aligned = aligned_code_rows(image, job)
     if aligned is None:
         return None
-    _, x0, y0, rows = aligned
+    ink, x0, y0, rows = aligned
     targets = set(job["targets"])
-    return {"rows": [
-        {"index": index, "region": region(image, x0 + left, y0 + top, x0 + right, y0 + bottom)}
-        for index, (left, top, right, bottom) in rows if index in targets
-    ]}
+    separators = set(job.get("separators", ()))
+    findings = []
+    for index, (left, top, right, bottom) in rows:
+        if index not in targets:
+            continue
+        result = {"index": index, "region": region(image, x0 + left, y0 + top, x0 + right, y0 + bottom)}
+        if index in separators:
+            spacing = comma_space_after(ink.crop((left, top, right, bottom)))
+            if spacing is not None:
+                result["commaSpaceAfter"] = spacing
+        findings.append(result)
+    return {"rows": findings}
 
 
 def line_number_gutter(ink, rows, page_width):
@@ -275,20 +312,7 @@ def heading_style(image, box):
     stems.sort()
     stem_height = stems[int(.98 * len(stems))] / image.height
 
-    italic = False
-    if not triangle and glyphs.width >= 4 * glyphs.height:
-        points = [(x, y) for y in range(glyphs.height) for x in range(glyphs.width) if pixels[x, y]]
-
-        def stroke_alignment(slope):
-            # Deskew the black pixels and measure the alignment of vertical strokes.
-            totals = [0] * (glyphs.width + 2 * glyphs.height)
-            for x, y in points:
-                totals[x + glyphs.height + round(y * slope)] += 1
-            return sum(count * count for count in totals)
-
-        forward = max(stroke_alignment(.125), stroke_alignment(.25))
-        straight = max(stroke_alignment(0), stroke_alignment(-.125))
-        italic = forward > straight * 1.04
+    italic = not triangle and glyphs.width >= 4 * glyphs.height and italic_gain(glyphs) > 1.04
     return {"triangle": triangle, "italic": italic, "stemHeight": stem_height}
 
 
@@ -299,7 +323,12 @@ def inspect_layout(pdf_path, jobs):
     with pdfium.PdfDocument(pdf_path) as pdf:
         for number, group in groupby(sorted(jobs, key=lambda job: job["page"]), key=lambda job: job["page"]):
             image = page_image(pdf, number, 160)
-            for job in group:
+            page_jobs = list(group)
+            characters = []
+            if any(job["kind"] == "prose-style" and job.get("label") for job in page_jobs):
+                with closing(pdf[number - 1]) as page:
+                    characters = source_characters(page)
+            for job in page_jobs:
                 if job["kind"] == "columns":
                     layout = code_columns(image, job["bbox"])
                 elif job["kind"] == "trailing-text":
@@ -308,6 +337,14 @@ def inspect_layout(pdf_path, jobs):
                     layout = code_line_regions(image, job)
                 elif job["kind"] == "code-indentation":
                     layout = code_indentation(image, job)
+                elif job["kind"] == "prose-style":
+                    label = job.get("label")
+                    style = (list_label_style(image, pixel_box(image, job["bbox"]), label, characters, ink_mask)
+                             if label else None)
+                    quote = job.get("quote") and margin_rule(image, job["bbox"], ink_mask)
+                    italic = job.get("italicExample") and italic_example(image, pixel_box(image, job["bbox"]), ink_mask)
+                    layout = ({"quote": bool(quote), "italic": bool(italic), **({"label": style} if style else {})}
+                              if style or quote or italic else None)
                 else:
                     layout = heading_style(image, job["bbox"])
                 if layout:

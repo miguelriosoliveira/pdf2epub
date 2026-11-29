@@ -11,12 +11,15 @@ import {
 	parseBBox,
 	type TextBlock,
 } from '../types/domain.ts';
+import { createBookMarkdown } from './book-markdown.ts';
 
 const FRONTMATTER_REGEX = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 const HEADING_REGEX = /^(#{1,6})[ \t]+([^\r\n]+)$/;
 const FLAGGED_ANNOTATION_REGEX = /^<!--\s*@flagged\s+([^>]*?)\s*-->$/;
 const FLAGGED_CLOSE_REGEX = /^<!--\s*\/@flagged\s*-->$/;
 const ATTR_PAIR_REGEX = /([a-zA-Z]+)="([^"]*)"/g;
+const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/m;
+const pageMarkdown = createBookMarkdown();
 
 export function pageMarkdownBody(markdown: string): string {
 	return markdown.match(FRONTMATTER_REGEX)?.[2] ?? markdown;
@@ -180,6 +183,18 @@ export function parsePageDocument(markdown: string): PageDocument {
 
 	const lines = body.split(/\r?\n/);
 	const blocks: TextBlock[] = [];
+	const listEnds = new Map<number, number>();
+	if (LIST_MARKER.test(body)) {
+		for (const token of pageMarkdown.parse(body, {})) {
+			if (
+				token.level === 0 &&
+				token.map &&
+				(token.type === 'bullet_list_open' || token.type === 'ordered_list_open')
+			) {
+				listEnds.set(token.map[0], token.map[1]);
+			}
+		}
+	}
 
 	let index = 0;
 	let blockCounter = 1;
@@ -254,11 +269,25 @@ export function parsePageDocument(markdown: string): PageDocument {
 			continue;
 		}
 
+		const listEnd = listEnds.get(index);
+		if (listEnd !== undefined) {
+			const list = lines.slice(index, listEnd).join('\n');
+			blocks.push(parseTextContentToBlock(list, `p${frontmatter.page}-b${blockCounter}`));
+			blockCounter += 1;
+			index = listEnd;
+			continue;
+		}
+
 		const paraLines: string[] = [];
 		while (index < lines.length) {
 			const line = lines[index] ?? '';
 			const trimmed = line.trim();
-			if (!trimmed || FLAGGED_ANNOTATION_REGEX.test(trimmed) || HEADING_REGEX.test(trimmed)) {
+			if (
+				!trimmed ||
+				listEnds.has(index) ||
+				FLAGGED_ANNOTATION_REGEX.test(trimmed) ||
+				HEADING_REGEX.test(trimmed)
+			) {
 				break;
 			}
 			paraLines.push(line);

@@ -75,3 +75,25 @@ it('repairs a confirmed extra quote and flags differing spaces inside the litera
 		glmOcrSuggestion: `${valid}\n    print(first + "," + second);`,
 	});
 });
+
+it('uses the measured gap when GLM drops the space inside a confirmed delimiter', () => {
+	const source = '    print(left + "", " + right);';
+	const recognized = 'print(left + “,” + right);';
+	for (const space of [true, false]) {
+		const document = page(source);
+		applyCodeLineReadings(
+			[document],
+			[
+				{
+					...finding(0),
+					rows: [{ index: 0, region: bbox, commaSpaceAfter: space }],
+				},
+			],
+			new Map([['p1-b1-line-0', recognized]]),
+		);
+		expect(document.blocks[0]).toMatchObject({
+			text: `    print(left + ",${space ? ' ' : ''}" + right);`,
+			confidence: { flagged: false },
+		});
+	}
+});

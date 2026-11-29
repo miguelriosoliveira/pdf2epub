@@ -5,7 +5,13 @@ export const CodeLineFindingSchema = z.object({
 	id: z.string().regex(/^p\d+-b\d+$/),
 	page: z.number().int().positive(),
 	kind: z.literal('code-lines'),
-	rows: z.array(z.object({ index: z.number().int().nonnegative(), region: NormalizedBBoxSchema })),
+	rows: z.array(
+		z.object({
+			index: z.number().int().nonnegative(),
+			region: NormalizedBBoxSchema,
+			commaSpaceAfter: z.boolean().optional(),
+		}),
+	),
 });
 type CodeLineFinding = z.infer<typeof CodeLineFindingSchema>;
 
@@ -40,6 +46,7 @@ export function selectCodeLineProbes(documents: readonly PageDocument[]) {
 					bbox,
 					lineHasText: lines.map(line => !!line.trim()),
 					targets,
+					separators: targets.filter(index => unmatchedSeparatorQuote(lines[index] ?? '')),
 				},
 			];
 		}),
@@ -63,6 +70,7 @@ export function punctuationCrops(findings: readonly CodeLineFinding[]) {
 function verifiedLine(
 	line: string,
 	reading: string | null | undefined,
+	commaSpaceAfter?: boolean,
 ): { text: string; alternative?: string } | undefined {
 	const text = reading?.trim();
 	if (!text || /[\r\n]/.test(text)) return undefined;
@@ -78,6 +86,14 @@ function verifiedLine(
 			const interior = printed?.[1] ?? printed?.[2];
 			if (interior === undefined) continue;
 			const preserved = quote[1]?.slice(0, -1);
+			if (
+				commaSpaceAfter !== undefined &&
+				/^, ?$/.test(preserved ?? '') &&
+				/^, ?$/.test(interior)
+			) {
+				const literal = commaSpaceAfter ? '", "' : '","';
+				return { text: line.replace(EXTRA_QUOTE, literal) };
+			}
 			const corrected = line.replace(EXTRA_QUOTE, '"$1');
 			return interior === preserved
 				? { text: corrected }
@@ -117,10 +133,10 @@ export function applyCodeLineReadings(
 			const lines = block.text.split('\n');
 			const alternatives = new Map<number, string>();
 			let needsReview = false;
-			for (const { index } of finding.rows) {
+			for (const { index, commaSpaceAfter } of finding.rows) {
 				const line = lines[index];
 				if (line === undefined) continue;
-				const result = verifiedLine(line, readings.get(cropId(block.id, index)));
+				const result = verifiedLine(line, readings.get(cropId(block.id, index)), commaSpaceAfter);
 				if (result) lines[index] = result.text;
 				if (result?.alternative !== undefined) alternatives.set(index, result.alternative);
 				if (!result || result.alternative !== undefined) needsReview = true;
