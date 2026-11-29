@@ -230,6 +230,68 @@ def code_indentation(image, job):
     return {"rows": bodies, **({"introRegion": intro_region} if intro_region else {})}
 
 
+def heading_style(image, box):
+    left, top, right, bottom = pixel_box(image, box)
+    if right <= left or bottom <= top:
+        return None
+    ink = ink_mask(image.crop((left, top, right, bottom)))
+    bounds = ink.getbbox()
+    rows = list(spans(ink.getprojection()[1], 1, image.height * .003))
+    columns = list(spans(ink.getprojection()[0], 1, 1))
+    if not bounds or len(rows) != 1 or len(columns) < 2:
+        return None
+
+    start, end = columns[0]
+    marker = ink.crop((start, 0, end, ink.height))
+    tip = marker.getbbox()
+    triangle = False
+    if tip:
+        height = tip[3] - tip[1]
+        width = end - start
+        text_left = columns[1][0]
+        text_height = bounds[3] - bounds[1]
+        if (.42 * height <= width <= .8 * height and
+                .49 * text_height <= height <= .88 * text_height and
+                width <= text_left - end <= 2.5 * width):
+            pixels = marker.load()
+            column_ink = [sum(bool(pixels[x, y]) for y in range(tip[1], tip[3])) for x in range(width)]
+            third = max(1, width // 3)
+            triangle = (max(column_ink[:third]) >= height * .8
+                        and sum(column_ink[-third:]) <= sum(column_ink[:third]) * .45
+                        and (tip[1] + tip[3]) / 2 >= bounds[1] + text_height * .35
+                        and (tip[1] + tip[3]) / 2 <= bounds[1] + text_height * .65)
+
+    glyphs = ink.crop(((columns[1][0] if triangle else bounds[0]), bounds[1], bounds[2], bounds[3]))
+    pixels = glyphs.load()
+    stems = []
+    for x in range(glyphs.width):
+        column = (bool(pixels[x, y]) for y in range(glyphs.height))
+        length = max((end - start for start, end in spans(column, 1, 1)), default=0)
+        if length:
+            stems.append(length)
+    if not stems:
+        return None
+    # Use the taller continuous strokes without relying on a single glyph or separator.
+    stems.sort()
+    stem_height = stems[int(.98 * len(stems))] / image.height
+
+    italic = False
+    if not triangle and glyphs.width >= 4 * glyphs.height:
+        points = [(x, y) for y in range(glyphs.height) for x in range(glyphs.width) if pixels[x, y]]
+
+        def stroke_alignment(slope):
+            # Deskew the black pixels and measure the alignment of vertical strokes.
+            totals = [0] * (glyphs.width + 2 * glyphs.height)
+            for x, y in points:
+                totals[x + glyphs.height + round(y * slope)] += 1
+            return sum(count * count for count in totals)
+
+        forward = max(stroke_alignment(.125), stroke_alignment(.25))
+        straight = max(stroke_alignment(0), stroke_alignment(-.125))
+        italic = forward > straight * 1.04
+    return {"triangle": triangle, "italic": italic, "stemHeight": stem_height}
+
+
 def inspect_layout(pdf_path, jobs):
     import pypdfium2 as pdfium
 
@@ -244,8 +306,10 @@ def inspect_layout(pdf_path, jobs):
                     layout = trailing_text(image, job["bbox"], job["followingTop"])
                 elif job["kind"] == "code-lines":
                     layout = code_line_regions(image, job)
-                else:
+                elif job["kind"] == "code-indentation":
                     layout = code_indentation(image, job)
+                else:
+                    layout = heading_style(image, job["bbox"])
                 if layout:
                     results.append({"id": job["id"], "page": number, "kind": job["kind"], **layout})
     return results

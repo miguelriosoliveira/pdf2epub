@@ -20,6 +20,11 @@ import {
 } from './code-punctuation.ts';
 import { applyGlmReading, selectGlmCrops } from './glm-ocr.ts';
 import {
+	applyHeadingHierarchy,
+	HeadingStyleSchema,
+	selectHeadingProbes,
+} from './heading-hierarchy.ts';
+import {
 	applyLayoutReadings,
 	LayoutFindingSchema,
 	recoveredRegionCrops,
@@ -33,7 +38,12 @@ import type { OcrRecognizeOptions, RenderPageImageOptions } from './provider.ts'
 const RUNTIME_DIR = fileURLToPath(new URL('../../.cache/', import.meta.url));
 const readingsSchema = z.array(z.object({ id: z.string(), text: z.string().nullable() }));
 const findingsSchema = z.array(
-	z.union([LayoutFindingSchema, CodeLineFindingSchema, CodeIndentationFindingSchema]),
+	z.union([
+		LayoutFindingSchema,
+		CodeLineFindingSchema,
+		CodeIndentationFindingSchema,
+		HeadingStyleSchema,
+	]),
 );
 
 interface MineruScanResult {
@@ -88,6 +98,7 @@ export class MineruOcrProvider {
 			...selectLayoutProbes(documents),
 			...selectCodeLineProbes(documents),
 			...selectCodeIndentationProbes(documents),
+			...selectHeadingProbes(documents),
 		];
 		if (!probes.length) return [];
 		const request = join(dir, 'layout-jobs.json');
@@ -212,6 +223,10 @@ export class MineruOcrProvider {
 			}
 
 			applyCodeIndentation(documents, codeIndentation);
+			applyHeadingHierarchy(
+				documents,
+				findings.filter(finding => finding.kind === 'heading'),
+			);
 			for (const { blocks, frontmatter } of documents) {
 				frontmatter.flaggedBlocks = blocks.filter(block => block.confidence.flagged).length;
 				if (frontmatter.flaggedBlocks) {

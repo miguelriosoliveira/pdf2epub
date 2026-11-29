@@ -84,24 +84,105 @@ function blockText(block: MineruBlock): string {
 	return block.content.map(blockText).join(separator);
 }
 
-function assignHeadingLevels(blocks: TextBlock[]): void {
+const ARABIC_CHAPTER_NUMBER = /^\d{1,3}$/;
+const ROMAN_CHAPTER_NUMBER =
+	/^(?=[MDCLXVI])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$/;
+
+function chapterNumber(text: string): string | undefined {
+	const normalized = text.normalize('NFKC').trim();
+	return ARABIC_CHAPTER_NUMBER.test(normalized) || ROMAN_CHAPTER_NUMBER.test(normalized)
+		? normalized
+		: undefined;
+}
+
+function centeredNearTop({ x, y, width }: NormalizedBBox): boolean {
+	return Math.abs(x + width / 2 - 0.5) < 0.1 && y < 0.35;
+}
+
+function isChapterNumberPosition(number: NormalizedBBox, title: NormalizedBBox): boolean {
+	const gap = title.y - number.y - number.height;
+	return (
+		centeredNearTop(number) &&
+		centeredNearTop(title) &&
+		Math.abs(number.x + number.width / 2 - (title.x + title.width / 2)) < 0.055 &&
+		number.height >= Math.max(0.028, title.height * 1.3) &&
+		gap >= 0.008 &&
+		gap <= 0.12
+	);
+}
+
+function combineChapterHeadings(blocks: TextBlock[]): void {
 	const number = blocks[0];
 	const title = blocks[1];
-	const centeredNearTop = ({ x, y, width }: NormalizedBBox) =>
-		Math.abs(x + width / 2 - 0.5) < 0.1 && y < 0.35;
+	const label = number && chapterNumber(number.text);
 	if (
 		number?.kind === 'heading' &&
-		/^\d{1,3}$/.test(number.text) &&
+		label &&
 		title?.kind === 'heading' &&
 		/\p{L}/u.test(title.text) &&
 		centeredNearTop(number.bbox) &&
 		centeredNearTop(title.bbox) &&
-		title.bbox.y >= number.bbox.y + number.bbox.height
+		title.bbox.y >= number.bbox.y + number.bbox.height &&
+		(ARABIC_CHAPTER_NUMBER.test(label) || isChapterNumberPosition(number.bbox, title.bbox))
 	) {
 		title.headingLevel = 1;
-		title.text = `${number.text}: ${title.text}`;
+		title.text = `${label}: ${title.text}`;
 		blocks.shift();
 	}
+}
+
+function comparableTitle(text: string): string {
+	return text
+		.normalize('NFKC')
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N}]+/gu, ' ')
+		.trim();
+}
+
+function matchingRunningHeader(blocks: readonly MineruBlock[] | undefined, title: string) {
+	for (const block of blocks ?? []) {
+		if (block.type !== 'header' || !block.bbox || block.bbox[1] > 0.075) continue;
+		const text = blockText(block);
+		if (comparableTitle(text) === title) return {};
+		const match = /^([^|│]+)[|│](.+)$/u.exec(text.trim());
+		if (!match?.[1] || !match[2] || comparableTitle(match[2]) !== title) continue;
+		const label = chapterNumber(match[1]);
+		if (label) return { label };
+	}
+	return undefined;
+}
+
+function restoreChapterNumber(
+	title: TextBlock | undefined,
+	page: number,
+	byPage: ReadonlyMap<number, readonly MineruBlock[]>,
+): MineruBlock | undefined {
+	if (title?.kind !== 'heading' || title.headingLevel !== 1 || !centeredNearTop(title.bbox))
+		return undefined;
+	if (chapterNumber(title.text.split(':', 1)[0] ?? '')) return undefined;
+	const headers = (byPage.get(page) ?? []).filter(
+		block =>
+			block.type === 'header' &&
+			block.bbox &&
+			isChapterNumberPosition(toNormalizedBBox(block.bbox), title.bbox),
+	);
+	const [header] = headers;
+	if (headers.length !== 1 || !header) return undefined;
+
+	const text = blockText(header).trim();
+	let label = chapterNumber(text);
+	if (!text) {
+		// Some books alternate a numbered running header with a title-only header.
+		const expected = comparableTitle(title.text);
+		const first = matchingRunningHeader(byPage.get(page + 1), expected);
+		const second = matchingRunningHeader(byPage.get(page + 2), expected);
+		if (!first || !second || (first.label && second.label && first.label !== second.label))
+			return undefined;
+		label = first.label ?? second.label;
+	}
+	if (!label) return undefined;
+	title.text = `${label}: ${title.text}`;
+	return header;
 }
 
 function isDiagramTable(table: string): boolean {
@@ -130,6 +211,7 @@ export async function importMineruArchive(
 	const assets: MineruAsset[] = [];
 	const documents: PageDocument[] = [];
 	for (const page of expectedPages) {
+		const pageBlocks = byPage.get(page) ?? [];
 		const blocks: TextBlock[] = [];
 		const frontmatter: PageDocument['frontmatter'] = {
 			page,
@@ -172,15 +254,13 @@ export async function importMineruArchive(
 			addBlock('paragraph', BOOK_COVER_MARKDOWN, PAGE_BOUNDS);
 		}
 
-		for (const block of byPage.get(page) ?? []) {
+		for (const block of pageBlocks) {
+			if (block.type === 'header') continue;
 			const bbox = block.bbox ? toNormalizedBBox(block.bbox) : PAGE_BOUNDS;
-			if (block.type === 'header' || block.type === 'footer' || block.type === 'page_number') {
+			if (block.type === 'footer' || block.type === 'page_number') {
 				const text = blockText(block).trim();
 				if (!text) continue;
-				if (block.type === 'header') {
-					frontmatter.runningHeaders ??= [];
-					frontmatter.runningHeaders.push(text);
-				} else if (block.type === 'footer') {
+				if (block.type === 'footer') {
 					frontmatter.runningFooters ??= [];
 					frontmatter.runningFooters.push(text);
 				} else {
@@ -231,7 +311,13 @@ export async function importMineruArchive(
 					level !== undefined && level >= 1 && level <= 6 && level !== 2 ? level : inferred;
 			}
 		}
-		assignHeadingLevels(blocks);
+		combineChapterHeadings(blocks);
+		const chapterHeader = restoreChapterNumber(blocks[0], page, byPage);
+		const runningHeaders = pageBlocks
+			.filter(block => block.type === 'header' && block !== chapterHeader)
+			.map(block => blockText(block).trim())
+			.filter(Boolean);
+		if (runningHeaders.length) frontmatter.runningHeaders = runningHeaders;
 		documents.push({ frontmatter, blocks });
 	}
 

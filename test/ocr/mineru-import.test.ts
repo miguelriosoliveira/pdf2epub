@@ -1,0 +1,62 @@
+import JSZip from 'jszip';
+import { expect, it } from 'vitest';
+import { importMineruArchive } from '../../src/ocr/mineru-import.ts';
+
+const numberBox = [0.46, 0.11, 0.54, 0.17];
+const titleBox = [0.31, 0.21, 0.69, 0.235];
+const runningBox = [0.62, 0.025, 0.9, 0.045];
+
+function block(type: string, content: string, bbox: number[]) {
+	return { type, content, bbox };
+}
+
+async function importPages(pages: Record<number, ReturnType<typeof block>[]>) {
+	const entries = Object.entries(pages);
+	const zip = new JSZip();
+	zip.file(
+		'middle_json.json',
+		JSON.stringify({
+			schema: 'docvortex.middle',
+			schema_version: '2.0',
+			pages: entries.map(([page, blocks]) => ({ page_idx: Number(page) - 1, blocks })),
+		}),
+	);
+	const archive = await zip.generateAsync({ type: 'uint8array' });
+	return importMineruArchive(
+		archive,
+		entries.map(([page]) => Number(page)),
+	);
+}
+
+it('combines centered numerals from heading blocks and misclassified headers with the chapter title', async () => {
+	const { documents } = await importPages({
+		10: [block('doc_title', 'Ⅳ', numberBox), block('doc_title', 'Experiments', titleBox)],
+		14: [
+			block('header', 'Ordinary running text', runningBox),
+			block('header', 'V', numberBox),
+			block('doc_title', 'Measurements', titleBox),
+		],
+	});
+	expect(documents[0]?.blocks).toMatchObject([
+		{ kind: 'heading', headingLevel: 1, text: 'IV: Experiments' },
+	]);
+	expect(documents[1]?.blocks).toMatchObject([
+		{ kind: 'heading', headingLevel: 1, text: 'V: Measurements' },
+	]);
+	expect(documents[1]?.frontmatter.runningHeaders).toEqual(['Ordinary running text']);
+});
+
+it('recovers a blank chapter numeral only from consecutive running headers that agree with the title', async () => {
+	const { documents } = await importPages({
+		20: [block('header', '', numberBox), block('doc_title', 'Measurements', titleBox)],
+		21: [block('header', 'II | Measurements', runningBox)],
+		22: [block('header', 'Measurements', runningBox)],
+		25: [block('header', '', numberBox), block('doc_title', 'Results', titleBox)],
+		26: [block('header', 'III | Results', runningBox)],
+		27: [block('header', 'IV | Results', runningBox)],
+		30: [block('header', '', numberBox), block('doc_title', 'Conclusions', titleBox)],
+		32: [block('header', 'Conclusions', runningBox)],
+	});
+	const titles = documents.flatMap(document => document.blocks.map(b => b.text));
+	expect(titles).toEqual(['II: Measurements', 'Results', 'Conclusions']);
+});
