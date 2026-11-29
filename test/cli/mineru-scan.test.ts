@@ -16,6 +16,7 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 	const pdf = join(bookDir, 'source.pdf');
 	const box = [0.08, 0.12, 0.84, 0.23];
 	const code = '    shifted >>= 1;\n    return shifted;';
+	const separator = '    print(left + "", " + right);';
 	const table =
 		'<table><tr><th colspan="2">Result</th></tr><tr><td>A</td><td>&gt; B</td></tr></table>';
 	const zip = new JSZip();
@@ -32,6 +33,7 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 						{ type: 'paragraph_title', bbox: box, content: 'Algorithms' },
 						{ type: 'text', bbox: box, content: 'The runtime is 0(n²) or 0(1).' },
 						{ type: 'code', bbox: box, content: [{ type: 'code_body', content: code }] },
+						{ type: 'code', bbox: box, content: [{ type: 'code_body', content: separator }] },
 						{ type: 'table', bbox: box, content: [{ type: 'table_body', content: table }] },
 						{
 							type: 'image',
@@ -70,9 +72,21 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 				output,
 			]);
 			await writeFile(output, await zip.generateAsync({ type: 'nodebuffer' }));
+		} else if (operation === 'PDF layout probe') {
+			await writeFile(
+				output,
+				JSON.stringify([
+					{
+						id: 'p2-b4',
+						page: 2,
+						kind: 'code-lines',
+						rows: [{ index: 0, region: { x: 0.1, y: 0.15, width: 0.5, height: 0.02 } }],
+					},
+				]),
+			);
 		} else if (operation === 'PDF renderer') {
 			const jobs = JSON.parse(await readFile(output, 'utf8'));
-			expect(jobs).toHaveLength(2);
+			expect(jobs).toHaveLength(3);
 			for (const job of jobs) await writeFile(job.outputPath, 'rendered crop');
 		} else if (operation === 'GLM-OCR') {
 			await writeFile(
@@ -80,6 +94,7 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 				JSON.stringify([
 					{ id: 'p2-b2', text: 'The runtime is O(n²) or O(1).' },
 					{ id: 'p2-b3', text: '    shifted >>>= 1;\n    return shifted;' },
+					{ id: 'p2-b4-line-0', text: '2 print(left + “, ” + right);' },
 				]),
 			);
 		} else {
@@ -103,6 +118,7 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 		'heading',
 		'paragraph',
 		'code',
+		'code',
 		'table',
 		'paragraph',
 		'paragraph',
@@ -113,7 +129,11 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 		confidence: { flagged: true, reasons: ['glm-ocr:disagreement'] },
 		glmOcrSuggestion: '    shifted >>>= 1;\n    return shifted;',
 	});
-	expect(page.blocks[5]?.text).toBe('Source diagram.');
+	expect(page.blocks[3]).toMatchObject({
+		text: '    print(left + ", " + right);',
+		confidence: { flagged: false },
+	});
+	expect(page.blocks[6]?.text).toBe('Source diagram.');
 
 	const epubPath = join(bookDir, 'draft.epub');
 	await createCliProgram().parseAsync(['build', bookDir, '-o', epubPath, '--allow-unreviewed'], {

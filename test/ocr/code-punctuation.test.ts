@@ -1,0 +1,77 @@
+import { expect, it } from 'vitest';
+import { applyCodeLineReadings, selectCodeLineProbes } from '../../src/ocr/code-punctuation.ts';
+import { selectGlmCrops } from '../../src/ocr/glm-ocr.ts';
+import type { PageDocument } from '../../src/types/domain.ts';
+
+const bbox = { x: 0.1, y: 0.1, width: 0.5, height: 0.2 };
+
+function page(text: string): PageDocument {
+	return {
+		frontmatter: {
+			page: 1,
+			status: 'clean',
+			confidence: 1,
+			flaggedBlocks: 0,
+			continuesFromPrev: false,
+			continuesToNext: false,
+		},
+		blocks: [
+			{
+				id: 'p1-b1',
+				kind: 'code',
+				text,
+				bbox,
+				confidence: { composite: 1, ocr: 1, dictionary: 1, garble: 1, flagged: false, reasons: [] },
+			},
+		],
+	};
+}
+
+function finding(...indices: number[]) {
+	return {
+		id: 'p1-b1',
+		page: 1,
+		kind: 'code-lines' as const,
+		rows: indices.map(index => ({ index, region: bbox })),
+	};
+}
+
+it('verifies shifts independently and retains the whole-block fallback without aligned rows', () => {
+	const text = '  a >>= 1;\r\n\r\n    b>>=2;\r\n  c >>= 3;';
+	const document = page(text);
+	expect(selectCodeLineProbes([document])).toMatchObject([
+		{ targets: [0, 2, 3], lineHasText: [true, false, true, true] },
+	]);
+	expect(selectGlmCrops([document], new Map())).toHaveLength(1);
+	expect(selectGlmCrops([document], new Map([['p1-b1', new Set([0, 2, 3])]]))).toEqual([]);
+
+	applyCodeLineReadings(
+		[document],
+		[finding(0, 2, 3)],
+		new Map([
+			['p1-b1-line-0', '1 a >>= 1;'],
+			['p1-b1-line-2', '3 b>>>=2;'],
+			['p1-b1-line-3', '4 c >>>= 9;'],
+		]),
+	);
+	expect(document.blocks[0]).toMatchObject({
+		text: '  a >>= 1;\r\n\r\n    b>>>=2;\r\n  c >>= 3;',
+		confidence: { flagged: true, reasons: ['glm-ocr:code-punctuation'] },
+	});
+});
+
+it('repairs a confirmed extra quote and flags differing spaces inside the literal', () => {
+	const valid = '  print(first + "," + second);';
+	const document = page(`${valid}\n    print(first + "", " + second);`);
+	expect(selectCodeLineProbes([document])).toMatchObject([{ targets: [1] }]);
+	applyCodeLineReadings(
+		[document],
+		[finding(1)],
+		new Map([['p1-b1-line-1', 'print(first + “,” + second);']]),
+	);
+	expect(document.blocks[0]).toMatchObject({
+		text: `${valid}\n    print(first + ", " + second);`,
+		confidence: { flagged: true, reasons: ['glm-ocr:code-punctuation'] },
+		glmOcrSuggestion: `${valid}\n    print(first + "," + second);`,
+	});
+});

@@ -13,18 +13,16 @@ type LayoutProbe = { id: string; page: number; bbox: NormalizedBBox } & (
 );
 
 const identity = { id: z.string().regex(/^p\d+-b\d+$/), page: z.number().int().positive() };
-export const LayoutFindingsSchema = z.array(
-	z.discriminatedUnion('kind', [
-		z.object({
-			...identity,
-			kind: z.literal('columns'),
-			left: NormalizedBBoxSchema,
-			right: NormalizedBBoxSchema,
-		}),
-		z.object({ ...identity, kind: z.literal('trailing-text'), region: NormalizedBBoxSchema }),
-	]),
-);
-type LayoutFinding = z.infer<typeof LayoutFindingsSchema>[number];
+export const LayoutFindingSchema = z.discriminatedUnion('kind', [
+	z.object({
+		...identity,
+		kind: z.literal('columns'),
+		left: NormalizedBBoxSchema,
+		right: NormalizedBBoxSchema,
+	}),
+	z.object({ ...identity, kind: z.literal('trailing-text'), region: NormalizedBBoxSchema }),
+]);
+type LayoutFinding = z.infer<typeof LayoutFindingSchema>;
 
 export function selectLayoutProbes(documents: readonly PageDocument[]): LayoutProbe[] {
 	return documents.flatMap(document =>

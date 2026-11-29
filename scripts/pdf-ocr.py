@@ -158,6 +158,33 @@ def trailing_text(image, box, following_top):
     return {"region": region(image, x0 + row[0], y0 + start, x0 + row[2], y0 + end)}
 
 
+def code_line_regions(image, job):
+    x0, y0, x1, y1 = pixel_box(image, job["bbox"])
+    if x1 <= x0 or y1 <= y0:
+        return None
+    ink = ink_mask(image.crop((x0, y0, x1, y1)))
+    indices = [index for index, present in enumerate(job["lineHasText"]) if present]
+    rows = []
+    for start, end in spans(ink.getprojection()[1], 1, image.height * .003):
+        bounds = ink.crop((0, start, ink.width, end)).getbbox()
+        if bounds:
+            rows.append((bounds[0], start, bounds[2], end))
+
+    if len(rows) == len(job["lineHasText"]) and all(
+        present or (right <= image.width * .035)
+        for present, (_, _, right, _) in zip(job["lineHasText"], rows)
+    ):
+        # Printed line numbers can leave a small mark on otherwise blank rows.
+        rows = [rows[index] for index in indices]
+    if len(rows) != len(indices):
+        return None
+    targets = set(job["targets"])
+    return {"rows": [
+        {"index": index, "region": region(image, x0 + left, y0 + top, x0 + right, y0 + bottom)}
+        for index, (left, top, right, bottom) in zip(indices, rows) if index in targets
+    ]}
+
+
 def inspect_layout(pdf_path, jobs):
     import pypdfium2 as pdfium
 
@@ -168,8 +195,10 @@ def inspect_layout(pdf_path, jobs):
             for job in group:
                 if job["kind"] == "columns":
                     layout = code_columns(image, job["bbox"])
-                else:
+                elif job["kind"] == "trailing-text":
                     layout = trailing_text(image, job["bbox"], job["followingTop"])
+                else:
+                    layout = code_line_regions(image, job)
                 if layout:
                     results.append({"id": job["id"], "page": number, "kind": job["kind"], **layout})
     return results

@@ -7,10 +7,16 @@ import { z } from 'zod';
 import { linkCodeContinuations } from '../nlp/code-structure.ts';
 import { linkParagraphContinuations } from '../nlp/layout-reconstructor.ts';
 import type { PageDocument } from '../types/domain.ts';
+import {
+	applyCodeLineReadings,
+	CodeLineFindingSchema,
+	punctuationCrops,
+	selectCodeLineProbes,
+} from './code-punctuation.ts';
 import { applyGlmReading, selectGlmCrops } from './glm-ocr.ts';
 import {
 	applyLayoutReadings,
-	LayoutFindingsSchema,
+	LayoutFindingSchema,
 	recoveredRegionCrops,
 	selectLayoutProbes,
 } from './layout-recovery.ts';
@@ -21,6 +27,7 @@ import type { OcrRecognizeOptions, RenderPageImageOptions } from './provider.ts'
 
 const RUNTIME_DIR = fileURLToPath(new URL('../../.cache/', import.meta.url));
 const readingsSchema = z.array(z.object({ id: z.string(), text: z.string().nullable() }));
+const findingsSchema = z.array(z.union([LayoutFindingSchema, CodeLineFindingSchema]));
 
 interface MineruScanResult {
 	totalPages: number;
@@ -70,7 +77,7 @@ export class MineruOcrProvider {
 	}
 
 	private async inspectLayout(pdfPath: string, documents: readonly PageDocument[], dir: string) {
-		const probes = selectLayoutProbes(documents);
+		const probes = [...selectLayoutProbes(documents), ...selectCodeLineProbes(documents)];
 		if (!probes.length) return [];
 		const request = join(dir, 'layout-jobs.json');
 		const response = join(dir, 'layout-results.json');
@@ -82,7 +89,7 @@ export class MineruOcrProvider {
 			request,
 			response,
 		]);
-		return LayoutFindingsSchema.parse(JSON.parse(await readFile(response, 'utf8')));
+		return findingsSchema.parse(JSON.parse(await readFile(response, 'utf8')));
 	}
 
 	async renderPageImage({ pdfPath, ...job }: RenderPageImageOptions): Promise<string> {
@@ -142,11 +149,17 @@ export class MineruOcrProvider {
 			const { documents, assets } = await importMineruArchive(await readFile(archivePath), pages);
 			options.onPageProgress?.(documents.length, pages.length);
 
-			const crops = selectGlmCrops(documents);
-			const layout = await this.inspectLayout(pdfPath, documents, dir);
+			const findings = await this.inspectLayout(pdfPath, documents, dir);
+			const layout = findings.filter(finding => finding.kind !== 'code-lines');
+			const codeLines = findings.filter(finding => finding.kind === 'code-lines');
+			const focusedLines = new Map(
+				codeLines.map(finding => [finding.id, new Set(finding.rows.map(row => row.index))]),
+			);
+			const crops = selectGlmCrops(documents, focusedLines);
 			const cropJobs = [
 				...crops.map(({ page, block }) => ({ id: block.id, page, crop: block.bbox })),
 				...recoveredRegionCrops(layout),
+				...punctuationCrops(codeLines),
 			].map(job => ({ ...job, outputPath: join(dir, `${job.id}.png`), dpi: options.dpi ?? 220 }));
 			const renderAssets = assets.flatMap(asset =>
 				'data' in asset
@@ -181,6 +194,7 @@ export class MineruOcrProvider {
 				const readings = new Map(readingsSchema.parse(raw).map(result => [result.id, result.text]));
 				for (const { block } of crops) applyGlmReading(block, readings.get(block.id) ?? null);
 				applyLayoutReadings(documents, layout, readings);
+				applyCodeLineReadings(documents, codeLines, readings);
 			}
 
 			for (const { blocks, frontmatter } of documents) {
