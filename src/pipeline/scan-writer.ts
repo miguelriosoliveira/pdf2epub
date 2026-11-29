@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { writePageFile } from '../markdown/page-serializer.ts';
 import {
 	BOOK_COVER_ASSET_PATH,
@@ -13,7 +14,7 @@ export async function writeOcrPagesToWorkspace(options: {
 	bookDir: string;
 	pdfPath: string;
 	pages: readonly OcrPageResult[];
-	provider: OcrProvider;
+	provider: Pick<OcrProvider, 'renderPageImage'>;
 	dpi?: number;
 	threshold?: number;
 	profile?: LayoutProfile;
@@ -74,4 +75,17 @@ export async function writeOcrPagesToWorkspace(options: {
 	}
 
 	return documents;
+}
+
+export function writeStructuredOcrToWorkspace(
+	bookDir: string,
+	documents: readonly PageDocument[],
+	assets: readonly { path: string; data: Uint8Array }[],
+): void {
+	for (const asset of assets) {
+		const path = join(bookDir, 'pages', asset.path);
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, asset.data);
+	}
+	for (const document of documents) writePageFile(bookDir, document);
 }

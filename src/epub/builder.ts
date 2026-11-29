@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import JSZip from 'jszip';
+import { createBookMarkdown, renderMathBlock } from '../markdown/book-markdown.ts';
+import { escapeXml, sanitizeHtmlTable } from '../markdown/html-table.ts';
 import { loadAllPageDocuments, readBookManifest } from '../markdown/page-serializer.ts';
 import { indentCodeContinuation, unclosedBraceDepth } from '../nlp/code-structure.ts';
 import {
@@ -12,9 +14,12 @@ import {
 import { isTocEntryLine, TOC_ENTRY_LINE_REGEX } from '../nlp/layout-reconstructor.ts';
 import type { BookManifest, PageDocument } from '../types/domain.ts';
 
+const bookMarkdown = createBookMarkdown();
+
 export interface EpubParagraphItem {
 	kind: 'heading' | 'paragraph' | 'code' | 'table' | 'figure';
 	text: string;
+	headingLevel?: number | undefined;
 	sourcePages: number[];
 }
 
@@ -36,15 +41,6 @@ export interface BuildEpubResult {
 	chapterCount: number;
 	pageCount: number;
 	stitchedCrossPageParagraphs: number;
-}
-
-function escapeXml(raw: string): string {
-	return raw
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&apos;');
 }
 
 export function stitchPagesAndGroupChapters(
@@ -85,6 +81,7 @@ export function stitchPagesAndGroupChapters(
 				isTocEntryLine(block.text) || (prevItem ? isTocEntryLine(prevItem.text) : false);
 			const shouldStitchWithPrevious =
 				!isToc &&
+				prevPageDoc?.frontmatter.page === pageDoc.frontmatter.page - 1 &&
 				isFirstBlockOnPage &&
 				itemKind === 'paragraph' &&
 				prevItem?.kind === 'paragraph' &&
@@ -117,7 +114,8 @@ export function stitchPagesAndGroupChapters(
 			} else {
 				mergedItems.push({
 					kind: itemKind,
-					text: block.text.trim(),
+					text: block.kind === 'code' ? block.text.trimEnd() : block.text.trim(),
+					...(itemKind === 'heading' ? { headingLevel: block.headingLevel ?? 1 } : {}),
 					sourcePages: [pageDoc.frontmatter.page],
 				});
 			}
@@ -143,7 +141,7 @@ export function stitchPagesAndGroupChapters(
 	};
 
 	for (const item of mergedItems) {
-		if (item.kind === 'heading') {
+		if (item.kind === 'heading' && item.headingLevel === 1) {
 			if (currentItems.length > 0) {
 				flushChapter();
 			}
@@ -168,11 +166,12 @@ export function stitchPagesAndGroupChapters(
 }
 
 function renderFigureXhtml(markdown: string): string {
-	const match = markdown.match(/^!\[([^\]]+)\]\((figures\/page-\d{4}-figure-\d+\.png)\)$/);
-	if (!match?.[1] || !match[2]) {
+	const path = figureAssetPathFromMarkdown(markdown);
+	if (!path) {
 		return `\t\t<p>${escapeXml(markdown)}</p>`;
 	}
-	return `\t\t<figure><img src="${escapeXml(match[2])}" alt="${escapeXml(match[1])}" /></figure>`;
+	const alt = markdown.slice(2, markdown.indexOf(']'));
+	return `\t\t<figure><img src="${escapeXml(path)}" alt="${escapeXml(alt)}" /></figure>`;
 }
 
 function renderParagraphOrTocXhtml(text: string): string {
@@ -192,7 +191,7 @@ function renderParagraphOrTocXhtml(text: string): string {
 			.join('\n');
 	}
 
-	return `\t\t<p>${escapeXml(text)}</p>`;
+	return bookMarkdown.render(text).trimEnd();
 }
 
 function renderNumberedCode(escapedCode: string): string {
@@ -204,7 +203,8 @@ function renderNumberedCode(escapedCode: string): string {
 }
 
 function renderTableXhtml(markdown: string): string {
-	const comparisonTable = markdown.match(
+	const htmlTable = sanitizeHtmlTable(markdown);
+	const comparisonTable = htmlTable?.match(
 		/^<table>\s*<thead><tr><th>([^<]*)<\/th><th>([^<]*)<\/th><\/tr><\/thead>\s*<tbody><tr>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<\/tr><\/tbody>\s*<\/table>$/,
 	);
 	if (comparisonTable?.slice(1).every(value => value !== undefined && !/[<>]/.test(value))) {
@@ -219,6 +219,8 @@ function renderTableXhtml(markdown: string): string {
 			'\t\t</table>',
 		].join('\n');
 	}
+
+	if (htmlTable) return `\t\t${htmlTable}`;
 
 	const rows = markdown
 		.split(/\r?\n/)
@@ -260,13 +262,14 @@ function renderChapterXhtml(chapter: EpubChapter, language: string): string {
 	const bodyHtml = chapter.items
 		.map(item => {
 			if (item.kind === 'heading') {
-				return `\t\t<h1>${escapeXml(item.text)}</h1>`;
+				const level = item.headingLevel ?? 1;
+				return `\t\t<h${level}>${bookMarkdown.renderInline(item.text)}</h${level}>`;
 			}
 			if (item.kind === 'figure') {
 				return renderFigureXhtml(item.text);
 			}
 			if (item.kind === 'code') {
-				return `\t\t${renderNumberedCode(escapeXml(item.text))}`;
+				return renderMathBlock(item.text) ?? `\t\t${renderNumberedCode(escapeXml(item.text))}`;
 			}
 			if (item.kind === 'table') {
 				return renderTableXhtml(item.text);
@@ -365,7 +368,7 @@ function renderContentOpf(
 		),
 		...figurePaths.map(
 			(path, index) =>
-				`\t\t<item id="figure-${String(index + 1).padStart(3, '0')}" href="${escapeXml(path)}" media-type="image/png" />`,
+				`\t\t<item id="figure-${String(index + 1).padStart(3, '0')}" href="${escapeXml(path)}" media-type="${path.endsWith('.jpg') ? 'image/jpeg' : 'image/png'}" />`,
 		),
 	].join('\n');
 
@@ -421,6 +424,7 @@ const DEFAULT_STYLES_CSS = [
 	'\tmargin: 0 0 0.85em 0;',
 	'\ttext-align: justify;',
 	'}',
+	'.formula { text-align: center; }',
 	'pre.numbered-code {',
 	'\tcounter-reset: code-line;',
 	'\toverflow-x: auto;',
@@ -460,9 +464,15 @@ const DEFAULT_STYLES_CSS = [
 	'\ttext-align: center;',
 	'}',
 	'figure img {',
+	'\tdisplay: block;',
+	'\tmargin-left: auto;',
+	'\tmargin-right: auto;',
 	'\tmax-width: 100%;',
 	'\theight: auto;',
 	'}',
+	'table { border-collapse: collapse; }',
+	'th, td { padding: 0.25em 0.5em; border: 1px solid currentColor; vertical-align: top; }',
+	'td pre { overflow-x: auto; }',
 	'.cover-page {',
 	'\tmargin: 0;',
 	'\tpadding: 0;',

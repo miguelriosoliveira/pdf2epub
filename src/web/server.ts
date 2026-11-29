@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path';
 import { z } from 'zod';
 import { repairFlaggedBlocks } from '../llm/repair.ts';
+import { FIGURE_ASSET_NAME } from '../markdown/book-markdown.ts';
 import {
 	formatPageFilename,
 	loadAllPageDocuments,
@@ -15,7 +16,9 @@ import { type AlternativeOcr, LocalTesseractAlternative } from '../ocr/alternati
 import { createOcrProvider } from '../ocr/index.ts';
 import { resolveTesseractLang } from '../ocr/tesseract-provider.ts';
 import { PAGE_STATUSES } from '../types/domain.ts';
+import { renderMarkdownPreview } from './markdown-preview.ts';
 
+const PreviewBodySchema = z.object({ markdown: z.string() });
 const SavePageBodySchema = z.object({
 	markdown: z.string(),
 	status: z.enum(PAGE_STATUSES).optional(),
@@ -117,6 +120,7 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 		overflow: hidden;
 	}
 	.pane {
+		min-width: 0;
 		height: 100%;
 		overflow: auto;
 		padding: 16px;
@@ -159,6 +163,44 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 		font-size: 13px;
 		line-height: 1.55;
 		resize: none;
+	}
+	.view-switch button[aria-pressed="true"] {
+		border-color: var(--accent);
+		background: #18324a;
+	}
+	.markdown-preview {
+		flex: 1;
+		overflow: auto;
+		min-height: 0;
+		padding: 4px 16px 16px;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: #090d16;
+		font-size: 15px;
+		line-height: 1.65;
+		overflow-wrap: anywhere;
+	}
+	.markdown-preview h1, .markdown-preview h2, .markdown-preview h3 { line-height: 1.25; }
+	.markdown-preview .formula { text-align: center; }
+	.markdown-preview a { color: var(--accent); }
+	.markdown-preview img { display: block; margin-inline: auto; max-width: 100%; height: auto; }
+	.markdown-preview pre {
+		padding: 10px 12px;
+		border-radius: 6px;
+		background: var(--bg);
+		overflow: auto;
+	}
+	.markdown-preview code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+	.markdown-preview table { border-collapse: collapse; margin: 12px 0; }
+	.markdown-preview th, .markdown-preview td {
+		padding: 6px 10px;
+		border: 1px solid var(--border);
+		vertical-align: top;
+	}
+	.markdown-preview blockquote {
+		margin-left: 0;
+		padding-left: 12px;
+		border-left: 3px solid var(--border);
 	}
 	.flagged-list {
 		display: flex;
@@ -226,18 +268,28 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 	</section>
 	<section class="pane">
 		<div id="flagged-container" class="flagged-list"></div>
+		<div class="toolbar view-switch" role="group" aria-label="Markdown view">
+			<button id="edit-view-btn" aria-pressed="true">Edit</button>
+			<button id="preview-view-btn" aria-pressed="false">Preview</button>
+		</div>
 		<textarea id="md-editor" spellcheck="true" aria-label="Page Markdown editor"></textarea>
+		<article id="md-preview" class="markdown-preview" aria-label="Rendered Markdown" hidden></article>
 	</section>
 </main>
 <script>
 	let pages = [];
 	let currentPage = null;
 	let loadedMarkdown = '';
+	let previewVisible = false;
+	let previewRequest = 0;
 
 	const pageSelect = document.getElementById('page-select');
 	const pdfImg = document.getElementById('pdf-img');
 	const bboxOverlay = document.getElementById('bbox-overlay');
 	const mdEditor = document.getElementById('md-editor');
+	const mdPreview = document.getElementById('md-preview');
+	const editViewButton = document.getElementById('edit-view-btn');
+	const previewViewButton = document.getElementById('preview-view-btn');
 	const pageBadge = document.getElementById('page-badge');
 	const flaggedContainer = document.getElementById('flagged-container');
 	const toast = document.getElementById('toast');
@@ -245,6 +297,39 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 	function showToast(msg) {
 		toast.textContent = msg;
 		setTimeout(() => { if (toast.textContent === msg) toast.textContent = ''; }, 3000);
+	}
+
+	async function refreshMarkdownPreview() {
+		if (!previewVisible || currentPage === null) return;
+		const request = ++previewRequest;
+		mdPreview.textContent = 'Rendering preview…';
+		try {
+			const response = await fetch('/api/preview', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ markdown: mdEditor.value }),
+			});
+			if (!response.ok) throw new Error('Preview failed');
+			const { html } = await response.json();
+			if (request !== previewRequest) return;
+			if (html.trim()) {
+				mdPreview.innerHTML = html;
+			} else {
+				mdPreview.textContent = 'This page has no Markdown content.';
+			}
+		} catch {
+			if (request === previewRequest) mdPreview.textContent = 'Could not render this page.';
+		}
+	}
+
+	function setMarkdownView(showPreview) {
+		previewVisible = showPreview;
+		previewRequest += 1;
+		mdEditor.hidden = showPreview;
+		mdPreview.hidden = !showPreview;
+		editViewButton.setAttribute('aria-pressed', String(!showPreview));
+		previewViewButton.setAttribute('aria-pressed', String(showPreview));
+		return refreshMarkdownPreview();
 	}
 
 	async function loadBookOverview() {
@@ -277,12 +362,15 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 			showToast('Save Markdown before changing pages');
 			return;
 		}
-		currentPage = Number(pageNum);
+		const page = Number(pageNum);
+		currentPage = page;
+		previewRequest += 1;
 		pageSelect.value = String(currentPage);
 		pdfImg.src = '/api/pages/' + currentPage + '/image';
 
 		const res = await fetch('/api/pages/' + currentPage);
 		const data = await res.json();
+		if (currentPage !== page) return;
 		mdEditor.value = data.markdown;
 		loadedMarkdown = data.markdown;
 
@@ -332,6 +420,7 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 			row.appendChild(alternative);
 			flaggedContainer.appendChild(row);
 		}
+		await refreshMarkdownPreview();
 	}
 
 	async function savePage(statusOverride) {
@@ -356,7 +445,7 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 		const page = currentPage;
 		button.disabled = true;
 		output.hidden = false;
-		output.textContent = 'Running local Tesseract OCR; first use may download language data...';
+		output.textContent = 'Checking local OCR. Tesseract may download language data on first use.';
 		try {
 			const res = await fetch('/api/pages/' + page + '/ocr-alternative', {
 				method: 'POST',
@@ -364,8 +453,9 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 				body: JSON.stringify({ blockId }),
 			});
 			const data = await res.json();
+			const engine = data.engine === 'glm-ocr' ? 'GLM-OCR' : 'Tesseract';
 			output.textContent = res.ok
-				? 'Tesseract alternative (verify against the source):\\n' + (data.text || '[No text recognized]')
+				? engine + ' alternative (verify against the source):\\n' + (data.text || '[No text recognized]')
 				: 'Alternative OCR unavailable: ' + (data.error || 'Unknown error');
 		} catch {
 			output.textContent = 'Alternative OCR unavailable. Check the review server logs.';
@@ -422,6 +512,8 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 	}
 
 	pageSelect.onchange = () => selectPage(Number(pageSelect.value));
+	editViewButton.onclick = () => setMarkdownView(false);
+	previewViewButton.onclick = () => setMarkdownView(true);
 	document.getElementById('prev-btn').onclick = () => {
 		const idx = pages.findIndex(p => p.page === currentPage);
 		if (idx > 0) selectPage(pages[idx - 1].page);
@@ -506,6 +598,34 @@ export async function startReviewServer(options: {
 				return;
 			}
 
+			if (req.method === 'POST' && pathname === '/api/preview') {
+				const body = PreviewBodySchema.safeParse(await readJsonBody(req));
+				if (!body.success) {
+					sendJson(res, 400, { error: 'Markdown text is required' });
+					return;
+				}
+				sendJson(res, 200, { html: renderMarkdownPreview(body.data.markdown) });
+				return;
+			}
+
+			const figureName = pathname.startsWith('/api/figures/')
+				? pathname.slice('/api/figures/'.length)
+				: '';
+			if (req.method === 'GET' && FIGURE_ASSET_NAME.test(figureName)) {
+				const path = join(bookDir, 'pages', 'figures', figureName);
+				if (!existsSync(path)) {
+					sendJson(res, 404, { error: 'Figure file not found' });
+					return;
+				}
+				const image = readFileSync(path);
+				res.writeHead(200, {
+					'content-type': figureName.endsWith('.jpg') ? 'image/jpeg' : 'image/png',
+					'content-length': image.length,
+				});
+				res.end(image);
+				return;
+			}
+
 			const pageImageMatch = pathname.match(/^\/api\/pages\/(\d+)\/image$/);
 			if (req.method === 'GET' && pageImageMatch?.[1]) {
 				const pageNum = Number.parseInt(pageImageMatch[1], 10);
@@ -541,6 +661,14 @@ export async function startReviewServer(options: {
 				}
 				if (!block.confidence.flagged) {
 					sendJson(res, 409, { error: 'Block is not flagged' });
+					return;
+				}
+				if (block.glmOcrSuggestion) {
+					sendJson(res, 200, {
+						blockId: block.id,
+						engine: 'glm-ocr',
+						text: block.glmOcrSuggestion,
+					});
 					return;
 				}
 				const manifest = readBookManifest(bookDir);
@@ -664,12 +792,18 @@ export async function startReviewServer(options: {
 		}
 	});
 
-	await new Promise<void>(resolvePromise => {
-		server.listen(port, '127.0.0.1', () => resolvePromise());
+	await new Promise<void>((resolveListen, rejectListen) => {
+		server.once('error', rejectListen);
+		server.listen(port, '127.0.0.1', () => {
+			server.off('error', rejectListen);
+			resolveListen();
+		});
 	});
+	const address = server.address();
+	if (!address || typeof address === 'string') throw new Error('Review server has no TCP address.');
 
 	return {
-		url: `http://127.0.0.1:${port}`,
+		url: `http://127.0.0.1:${address.port}`,
 		close: async () => {
 			await new Promise<void>((resolveClose, rejectClose) => {
 				server.close(err => (err ? rejectClose(err) : resolveClose()));

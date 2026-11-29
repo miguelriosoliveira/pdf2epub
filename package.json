@@ -26,6 +26,7 @@
 		"commander": "^15.1.0",
 		"dictionary-en": "^4.0.0",
 		"jszip": "^3.10.2",
+		"markdown-it": "^15.0.3",
 		"nspell": "^2.1.5",
 		"tesseract.js": "^7.0.0",
 		"yaml": "^2.9.1",

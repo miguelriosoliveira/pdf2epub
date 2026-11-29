@@ -322,12 +322,18 @@ export function detectInkFigureRegions(
 	return regions.sort((a, b) => a.bbox.y - b.bbox.y);
 }
 
-export function figureAssetPath(page: number, figureIndex: number): string {
-	return `figures/page-${String(page).padStart(4, '0')}-figure-${String(figureIndex + 1).padStart(2, '0')}.png`;
+export function figureAssetPath(
+	page: number,
+	figureIndex: number,
+	format: 'jpg' | 'png' = 'png',
+): string {
+	return `figures/page-${String(page).padStart(4, '0')}-figure-${String(figureIndex + 1).padStart(2, '0')}.${format}`;
 }
 
 export function figureAssetPathFromMarkdown(text: string): string | undefined {
-	return text.match(/^!\[Figure from page \d+\]\((figures\/page-\d{4}-figure-\d+\.png)\)$/)?.[1];
+	return text.match(
+		/^!\[Figure from page \d+\]\((figures\/page-\d{4,}-figure-\d+\.(?:png|jpg))\)$/,
+	)?.[1];
 }
 
 export function isBookCoverMarkdown(text: string): boolean {

@@ -1,3 +1,5 @@
+import type { PageDocument } from '../types/domain.ts';
+
 /** Count unclosed braces without interpreting braces in strings or comments as code. */
 export function unclosedBraceDepth(text: string): number {
 	let depth = 0;
@@ -56,4 +58,24 @@ export function indentCodeContinuation(text: string, initialDepth: number): stri
 			return result;
 		})
 		.join('\n');
+}
+
+export function linkCodeContinuations(documents: readonly PageDocument[]): void {
+	const documentsByPage = new Map(documents.map(document => [document.frontmatter.page, document]));
+	for (const current of documents) {
+		const previous = documentsByPage.get(current.frontmatter.page - 1);
+		const previousCode = previous?.blocks.at(-1);
+		const currentCode = current.blocks[0];
+		if (
+			previous &&
+			previousCode?.kind === 'code' &&
+			currentCode?.kind === 'code' &&
+			previousCode.bbox.y + previousCode.bbox.height >= 0.85 &&
+			currentCode.bbox.y <= 0.16 &&
+			unclosedBraceDepth(previousCode.text) > 0
+		) {
+			previous.frontmatter.codeContinuesToNext = true;
+			current.frontmatter.codeContinuesFromPrev = true;
+		}
+	}
 }

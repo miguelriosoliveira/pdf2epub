@@ -10,8 +10,9 @@ export const LAYOUT_PROFILES = ['auto', 'narrative', 'technical'] as const;
 export type LayoutProfile = (typeof LAYOUT_PROFILES)[number];
 export const LayoutProfileSchema = z.enum(LAYOUT_PROFILES);
 
-export const OCR_ENGINES = ['macos-vision', 'tesseract'] as const;
+export const OCR_ENGINES = ['mineru', 'macos-vision', 'tesseract'] as const;
 export type OcrEngine = (typeof OCR_ENGINES)[number];
+export const OcrEngineSchema = z.enum(OCR_ENGINES);
 
 export const NormalizedBBoxSchema = z.object({
 	x: z.number().min(0).max(1),
@@ -59,10 +60,12 @@ export type ConfidenceBreakdown = z.infer<typeof ConfidenceBreakdownSchema>;
 export const TextBlockSchema = z.object({
 	id: z.string().min(1),
 	kind: z.enum(BLOCK_KINDS),
+	headingLevel: z.number().int().min(1).max(6).optional(),
 	text: z.string(),
 	bbox: NormalizedBBoxSchema,
 	confidence: ConfidenceBreakdownSchema,
 	repairedByLlm: z.boolean().optional(),
+	glmOcrSuggestion: z.string().optional(),
 });
 export type TextBlock = z.infer<typeof TextBlockSchema>;
 
@@ -103,7 +106,7 @@ export const BookManifestSchema = z.object({
 	totalPages: z.number().int().positive(),
 	scannedPages: z.array(z.number().int().positive()),
 	threshold: z.number().min(0).max(1),
-	ocrEngine: z.enum(OCR_ENGINES),
+	ocrEngine: OcrEngineSchema,
 	layoutProfile: LayoutProfileSchema.optional(),
 	createdAt: z.string(),
 	updatedAt: z.string(),

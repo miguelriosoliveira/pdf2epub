@@ -1,5 +1,5 @@
 import type { LayoutProfile, OcrPageResult, PageDocument, PageStatus } from '../types/domain.ts';
-import { unclosedBraceDepth } from './code-structure.ts';
+import { linkCodeContinuations } from './code-structure.ts';
 import { buildBookVocabulary, scorePageBlocks } from './confidence-scorer.ts';
 import {
 	detectGraphFigureRegions,
@@ -107,23 +107,7 @@ export function processOcrPagesToDocuments(
 			blocks,
 		};
 	});
-	const documentsByPage = new Map(documents.map(document => [document.frontmatter.page, document]));
-	for (const current of documents) {
-		const previous = documentsByPage.get(current.frontmatter.page - 1);
-		const previousCode = previous?.blocks.at(-1);
-		const currentCode = current.blocks[0];
-		if (
-			previous &&
-			previousCode?.kind === 'code' &&
-			currentCode?.kind === 'code' &&
-			previousCode.bbox.y + previousCode.bbox.height >= 0.85 &&
-			currentCode.bbox.y <= 0.16 &&
-			unclosedBraceDepth(previousCode.text) > 0
-		) {
-			previous.frontmatter.codeContinuesToNext = true;
-			current.frontmatter.codeContinuesFromPrev = true;
-		}
-	}
+	linkCodeContinuations(documents);
 	return documents;
 }
 

@@ -1,0 +1,69 @@
+import type { PageDocument, TextBlock } from '../types/domain.ts';
+
+const AMBIGUOUS_BIG_O = /\b0(?=\s*\(\s*(?:1|\p{L}|2\s*\^?\s*\p{L})[\p{L}\p{N}_\s+*^/().{}−-]*\))/gu;
+const SHIFT_OPERATOR = /(?:[\w)\]][ \t]+)(?:>{2,3}|<{2})=?[ \t]+(?=[\w(])/;
+
+export function selectGlmCrops(documents: readonly PageDocument[]) {
+	return documents.flatMap(document =>
+		document.blocks.flatMap(block => {
+			const { width, height } = block.bbox;
+			if (width <= 0 || height <= 0) return [];
+			const suspiciousCode =
+				block.kind === 'code' &&
+				(SHIFT_OPERATOR.test(block.text) ||
+					/[�“”‘’]/.test(block.text) ||
+					(width >= 0.55 && /^[A-Z][^{}\r\n]{3,60}:\s+/.test(block.text)) ||
+					(width >= 0.75 && height >= 0.5));
+			const ambiguousNotation =
+				(block.kind === 'paragraph' || block.kind === 'heading') &&
+				block.text.replace(AMBIGUOUS_BIG_O, 'O') !== block.text;
+			return suspiciousCode || ambiguousNotation
+				? [{ page: document.frontmatter.page, block }]
+				: [];
+		}),
+	);
+}
+
+function cropText(text: string, kind: TextBlock['kind']): string {
+	const content = text.trimEnd();
+	if (kind !== 'code') return content.trim();
+	const fenced = content.match(/^\s*(`{3,})[^\r\n]*\r?\n([\s\S]*)\r?\n\1$/);
+	return (fenced?.[2] ?? content).replace(/^(?:[ \t]*\r?\n)+/, '');
+}
+
+function plainComparison(text: string): string {
+	return text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, '');
+}
+
+function comparison(text: string, kind: TextBlock['kind']): string {
+	return kind === 'code'
+		? text
+				.split(/\r?\n/)
+				.map(line => line.trimEnd())
+				.join('\n')
+				.trimEnd()
+		: plainComparison(text);
+}
+
+export function applyGlmReading(block: TextBlock, reading: string | null): void {
+	const alternative = reading ? cropText(reading, block.kind) : '';
+	const original = comparison(block.text, block.kind);
+	if (alternative && comparison(alternative, block.kind) === original) return;
+
+	if (alternative && block.kind !== 'code') {
+		// Keep all original wording. Accept only a confirmed O/0 change across a matching crop.
+		const corrected = block.text.replace(AMBIGUOUS_BIG_O, 'O');
+		if (comparison(alternative, block.kind) === comparison(corrected, block.kind)) {
+			block.text = corrected;
+			return;
+		}
+	}
+
+	block.confidence = {
+		...block.confidence,
+		composite: 0.5,
+		flagged: true,
+		reasons: [alternative ? 'glm-ocr:disagreement' : 'glm-ocr:unreadable-crop'],
+	};
+	if (alternative) block.glmOcrSuggestion = alternative;
+}

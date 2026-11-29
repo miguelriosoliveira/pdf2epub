@@ -13,9 +13,14 @@ import {
 } from '../types/domain.ts';
 
 const FRONTMATTER_REGEX = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+const HEADING_REGEX = /^(#{1,6})[ \t]+([^\r\n]+)$/;
 const FLAGGED_ANNOTATION_REGEX = /^<!--\s*@flagged\s+([^>]*?)\s*-->$/;
 const FLAGGED_CLOSE_REGEX = /^<!--\s*\/@flagged\s*-->$/;
 const ATTR_PAIR_REGEX = /([a-zA-Z]+)="([^"]*)"/g;
+
+export function pageMarkdownBody(markdown: string): string {
+	return markdown.match(FRONTMATTER_REGEX)?.[2] ?? markdown;
+}
 
 export function formatPageFilename(page: number): string {
 	return `page-${String(page).padStart(4, '0')}.md`;
@@ -27,11 +32,22 @@ function escapeAttrValue(value: string): string {
 
 function renderBlockMarkdown(block: TextBlock): string {
 	const trimmed = block.text.trim();
+	const codeFenceLength =
+		block.kind === 'code'
+			? Math.max(
+					3,
+					...Array.from(
+						block.text.matchAll(/^ {0,3}(`{3,})/gm),
+						match => match[0].trim().length + 1,
+					),
+				)
+			: 3;
+	const fence = '`'.repeat(codeFenceLength);
 	const content =
 		block.kind === 'heading'
-			? `# ${trimmed}`
+			? `${'#'.repeat(block.headingLevel ?? 1)} ${trimmed}`
 			: block.kind === 'code'
-				? `\`\`\`\n${trimmed}\n\`\`\``
+				? `${fence}\n${block.text.trimEnd()}\n${fence}`
 				: trimmed;
 	if (!block.confidence.flagged) {
 		return content;
@@ -47,6 +63,9 @@ function renderBlockMarkdown(block: TextBlock): string {
 		`garble="${block.confidence.garble.toFixed(2)}"`,
 		`reasons="${reasons}"`,
 		`bbox="${formatBBox(block.bbox)}"`,
+		...(block.glmOcrSuggestion
+			? [`glm="${Buffer.from(block.glmOcrSuggestion, 'utf8').toString('base64url')}"`]
+			: []),
 		'-->',
 	].join(' ');
 
@@ -82,18 +101,16 @@ function parseTextContentToBlock(
 	const codeMatch = trimmed.match(/^(`{3,})[^\r\n]*\r?\n([\s\S]*?)\r?\n\1$/);
 	const isCode = codeMatch?.[2] !== undefined;
 	const isTable = !isCode && isMarkdownTable(trimmed);
-	const isHeading = !isCode && !isTable && /^#{1,3}\s+/.test(trimmed);
-	const kind = isCode ? 'code' : isTable ? 'table' : isHeading ? 'heading' : 'paragraph';
-	const text = isCode
-		? (codeMatch?.[2] ?? '')
-		: isHeading
-			? trimmed.replace(/^#{1,3}\s+/, '').trim()
-			: trimmed;
+	const heading = !isCode && !isTable ? HEADING_REGEX.exec(trimmed) : null;
+	const kind = isCode ? 'code' : isTable ? 'table' : heading ? 'heading' : 'paragraph';
+	const text = isCode ? (codeMatch?.[2] ?? '') : (heading?.[2]?.trim() ?? trimmed);
+	const headingInfo = heading?.[1] ? { headingLevel: heading[1].length } : {};
 
 	if (!attrs) {
 		return {
 			id: fallbackId,
 			kind,
+			...headingInfo,
 			text,
 			bbox: { x: 0, y: 0, width: 1, height: 0.05 },
 			confidence: {
@@ -120,8 +137,12 @@ function parseTextContentToBlock(
 	return {
 		id: attrs.id || fallbackId,
 		kind,
+		...headingInfo,
 		text,
 		bbox,
+		...(attrs.glm
+			? { glmOcrSuggestion: Buffer.from(attrs.glm, 'base64url').toString('utf8') }
+			: {}),
 		confidence: {
 			composite: Number.isNaN(score) ? 0.5 : score,
 			ocr: Number.isNaN(ocr) ? 0.5 : ocr,
@@ -134,10 +155,8 @@ function parseTextContentToBlock(
 }
 
 function isMarkdownTable(markdown: string): boolean {
+	if (/^<table>[\s\S]*<\/table>$/.test(markdown)) return true;
 	const lines = markdown.split(/\r?\n/).map(line => line.trim());
-	if (lines[0] === '<table>' && lines[lines.length - 1] === '</table>') {
-		return true;
-	}
 	return (
 		lines.length >= 2 &&
 		/^\|.*\|$/.test(lines[0] ?? '') &&
@@ -215,11 +234,31 @@ export function parsePageDocument(markdown: string): PageDocument {
 			continue;
 		}
 
+		if (currentLine.startsWith('<table>')) {
+			const end = lines.findIndex(
+				(line, lineIndex) => lineIndex >= index && line.trimEnd().endsWith('</table>'),
+			);
+			if (end >= index) {
+				const table = lines.slice(index, end + 1).join('\n');
+				blocks.push(parseTextContentToBlock(table, `p${frontmatter.page}-b${blockCounter}`));
+				index = end + 1;
+				blockCounter += 1;
+				continue;
+			}
+		}
+
+		if (HEADING_REGEX.test(currentLine)) {
+			blocks.push(parseTextContentToBlock(currentLine, `p${frontmatter.page}-b${blockCounter}`));
+			blockCounter += 1;
+			index += 1;
+			continue;
+		}
+
 		const paraLines: string[] = [];
 		while (index < lines.length) {
 			const line = lines[index] ?? '';
 			const trimmed = line.trim();
-			if (!trimmed || FLAGGED_ANNOTATION_REGEX.test(trimmed)) {
+			if (!trimmed || FLAGGED_ANNOTATION_REGEX.test(trimmed) || HEADING_REGEX.test(trimmed)) {
 				break;
 			}
 			paraLines.push(line);

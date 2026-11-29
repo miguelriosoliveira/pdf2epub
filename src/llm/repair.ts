@@ -365,6 +365,7 @@ export async function repairFlaggedBlocks(options: LlmRepairOptions): Promise<Ll
 				if (!retainedReasons.includes(damageReason)) retainedReasons.push(damageReason);
 			}
 			targetBlock.text = repairedText;
+			delete targetBlock.glmOcrSuggestion;
 			targetBlock.repairedByLlm = true;
 			targetBlock.confidence = {
 				...targetBlock.confidence,

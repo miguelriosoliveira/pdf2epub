@@ -5,6 +5,7 @@
 		"noUncheckedIndexedAccess": true,
 		"exactOptionalPropertyTypes": true,
 		"allowImportingTsExtensions": true,
+		"erasableSyntaxOnly": true,
 		"types": ["node"]
 	},
 	"include": ["src", "test"]

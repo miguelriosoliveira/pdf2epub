@@ -23,5 +23,7 @@ pnpm-debug.log*
 
 # sample/workspace outputs
 /books
-test/*
-!test/*.test.ts
+/test/**
+!/test/**/
+!/test/**/*.test.ts
+!/test/support/temporary-directory.ts

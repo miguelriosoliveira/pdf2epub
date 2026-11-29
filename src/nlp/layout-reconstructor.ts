@@ -1,4 +1,10 @@
-import type { BlockKind, NormalizedBBox, OcrLine, OcrPageResult } from '../types/domain.ts';
+import type {
+	BlockKind,
+	NormalizedBBox,
+	OcrLine,
+	OcrPageResult,
+	PageDocument,
+} from '../types/domain.ts';
 
 export interface RawReconstructedBlock {
 	id: string;
@@ -510,7 +516,9 @@ function shouldStartNewBlock(
 	return false;
 }
 
-export function detectContinuesFromPrev(firstBlock: RawReconstructedBlock | undefined): boolean {
+export function detectContinuesFromPrev(
+	firstBlock: Pick<RawReconstructedBlock, 'kind' | 'text'> | undefined,
+): boolean {
 	if (firstBlock?.kind !== 'paragraph') {
 		return false;
 	}
@@ -521,7 +529,12 @@ export function detectContinuesFromPrev(firstBlock: RawReconstructedBlock | unde
 	return /^[a-z,;—–-]/.test(trimmed);
 }
 
-export function detectContinuesToNext(lastBlock: RawReconstructedBlock | undefined): boolean {
+export function detectContinuesToNext(
+	lastBlock:
+		| (Pick<RawReconstructedBlock, 'kind' | 'text' | 'bbox'> &
+				Partial<Pick<RawReconstructedBlock, 'lines'>>)
+		| undefined,
+): boolean {
 	if (lastBlock?.kind !== 'paragraph') {
 		return false;
 	}
@@ -530,10 +543,33 @@ export function detectContinuesToNext(lastBlock: RawReconstructedBlock | undefin
 		return false;
 	}
 	// Short trailing signature or caption lines at the bottom of a page do not continue
-	if (trimmed.length < 45 && lastBlock.lines.length === 1 && lastBlock.bbox.width < 0.45) {
+	if (trimmed.length < 45 && (lastBlock.lines?.length ?? 1) === 1 && lastBlock.bbox.width < 0.45) {
 		return false;
 	}
 	return !/[.!?:"”’)\]]$/.test(trimmed);
+}
+
+export function linkParagraphContinuations(documents: readonly PageDocument[]): void {
+	for (let i = 1; i < documents.length; i += 1) {
+		const current = documents[i];
+		const previous = documents[i - 1];
+		const first = current?.blocks[0];
+		const last = previous?.blocks.at(-1);
+		if (
+			current &&
+			previous &&
+			first &&
+			last &&
+			current.frontmatter.page === previous.frontmatter.page + 1 &&
+			first.bbox.y <= 0.2 &&
+			last.bbox.y + last.bbox.height >= 0.8 &&
+			detectContinuesFromPrev(first) &&
+			detectContinuesToNext(last)
+		) {
+			previous.frontmatter.continuesToNext = true;
+			current.frontmatter.continuesFromPrev = true;
+		}
+	}
 }
 
 export function reconstructPageLayout(

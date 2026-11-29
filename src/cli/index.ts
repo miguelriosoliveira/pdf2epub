@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { basename, extname, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, extname, join, resolve } from 'node:path';
 import { Command } from 'commander';
 import { buildEpubFromWorkspace } from '../epub/builder.ts';
 import {
@@ -14,8 +15,16 @@ import {
 	writeBookManifest,
 } from '../markdown/page-serializer.ts';
 import { createOcrProvider } from '../ocr/index.ts';
-import { writeOcrPagesToWorkspace } from '../pipeline/scan-writer.ts';
-import { type BookManifest, LayoutProfileSchema, type OcrEngine } from '../types/domain.ts';
+import {
+	writeOcrPagesToWorkspace,
+	writeStructuredOcrToWorkspace,
+} from '../pipeline/scan-writer.ts';
+import {
+	type BookManifest,
+	LayoutProfileSchema,
+	OCR_ENGINES,
+	OcrEngineSchema,
+} from '../types/domain.ts';
 import { startReviewServer } from '../web/server.ts';
 
 export function parseBatchSizeOption(raw?: string): number | 'all' {
@@ -90,20 +99,20 @@ export function createCliProgram(): Command {
 
 	program
 		.command('scan')
-		.description('Run local OCR + NLP confidence scoring and generate per-page Markdown files')
+		.description('Run local OCR and generate per-page Markdown files for review')
 		.argument('<pdf>', 'Path to scanned PDF file')
 		.requiredOption('-o, --out <dir>', 'Output book workspace directory')
 		.option('--pages <range>', 'Page range to scan, e.g. "1-25" or "1,5,10-15"', 'all')
-		.option('--lang <lang>', 'OCR language code', 'en')
-		.option('--threshold <score>', 'Confidence score threshold [0..1]', '0.82')
-		.option('--dpi <dpi>', 'Render DPI for OCR', '220')
+		.option('--lang <lang>', 'Book language code and legacy OCR language hint', 'en')
+		.option('--threshold <score>', 'Legacy confidence score threshold [0..1]', '0.82')
+		.option('--dpi <dpi>', 'Render DPI for OCR crops and legacy OCR', '220')
 		.option(
 			'--batch-size <n|all>',
 			'Pages per Vision OCR process. Use "all" to read the whole selection in one process',
 			'10',
 		)
-		.option('--engine <engine>', 'Force OCR engine (macos-vision | tesseract)')
-		.option('--profile <profile>', 'Layout profile (auto | narrative | technical)', 'auto')
+		.option('--engine <engine>', `OCR engine (${OCR_ENGINES.join(' | ')})`, 'mineru')
+		.option('--profile <profile>', 'Legacy layout profile (auto | narrative | technical)', 'auto')
 		.option('--title <title>', 'Book title override')
 		.option('--author <author>', 'Book author override')
 		.option('--auto-llm', 'Automatically repair flagged blocks via LLM after scanning', false)
@@ -114,17 +123,34 @@ export function createCliProgram(): Command {
 			const pages = parsePagesOption(typeof opts.pages === 'string' ? opts.pages : 'all');
 			const threshold = Number.parseFloat(String(opts.threshold ?? '0.82'));
 			const dpi = Number.parseInt(String(opts.dpi ?? '220'), 10);
+			if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+				throw new Error('The confidence threshold must be between 0 and 1.');
+			}
+			if (!Number.isSafeInteger(dpi) || dpi < 1) {
+				throw new Error('The render DPI must be a positive integer.');
+			}
 			const lang = String(opts.lang ?? 'en');
 			const batchSize = parseBatchSizeOption(
 				typeof opts.batchSize === 'string' ? opts.batchSize : undefined,
 			);
 			const layoutProfile = LayoutProfileSchema.parse(opts.profile ?? 'auto');
-			const preferredEngine =
-				opts.engine === 'tesseract' || opts.engine === 'macos-vision'
-					? (opts.engine satisfies OcrEngine)
-					: undefined;
-
-			const provider = createOcrProvider(preferredEngine);
+			const preferredEngine = OcrEngineSchema.safeParse(opts.engine);
+			if (!preferredEngine.success) {
+				throw new Error(
+					`Unknown OCR engine "${opts.engine}". Choose one of ${OCR_ENGINES.join(', ')}.`,
+				);
+			}
+			const provider = createOcrProvider(preferredEngine.data);
+			const existing = existsSync(join(outDir, 'book.json')) ? readBookManifest(outDir) : undefined;
+			if (
+				existing &&
+				(provider.engine === 'mineru' || existing.ocrEngine === 'mineru') &&
+				(existing.sourcePdf !== pdfPath || existing.ocrEngine !== provider.engine)
+			) {
+				throw new Error(
+					'Choose a separate workspace when changing the source PDF or switching OCR engines.',
+				);
+			}
 			console.log(`[pdf2epub] Using OCR engine: ${provider.engine}`);
 			if (provider.engine === 'macos-vision') {
 				console.log(
@@ -146,15 +172,19 @@ export function createCliProgram(): Command {
 			});
 			process.stdout.write('\n');
 
-			await writeOcrPagesToWorkspace({
-				bookDir: outDir,
-				pdfPath,
-				pages: ocrBatch.pages,
-				provider,
-				dpi,
-				threshold,
-				profile: layoutProfile,
-			});
+			if ('documents' in ocrBatch) {
+				writeStructuredOcrToWorkspace(outDir, ocrBatch.documents, ocrBatch.assets);
+			} else {
+				await writeOcrPagesToWorkspace({
+					bookDir: outDir,
+					pdfPath,
+					pages: ocrBatch.pages,
+					provider,
+					dpi,
+					threshold,
+					profile: layoutProfile,
+				});
+			}
 
 			const allDocs = loadAllPageDocuments(outDir);
 			const stats = computeBookStats(allDocs);
@@ -170,8 +200,8 @@ export function createCliProgram(): Command {
 				scannedPages: allDocs.map(d => d.frontmatter.page),
 				threshold,
 				ocrEngine: provider.engine,
-				layoutProfile,
-				createdAt: now,
+				...(provider.engine === 'mineru' ? {} : { layoutProfile }),
+				createdAt: existing?.createdAt ?? now,
 				updatedAt: now,
 				stats,
 			};
@@ -186,6 +216,11 @@ export function createCliProgram(): Command {
 			console.log(
 				`[pdf2epub] Pages: ${allDocs.length} scanned | ${stats.cleanPages} clean | ${stats.flaggedPages} needs-review (${stats.totalFlaggedBlocks} flagged blocks)`,
 			);
+			if (provider.engine === 'mineru') {
+				console.log(
+					'[pdf2epub] GLM-OCR checks selected regions. Spot-check the output against the PDF, including clean pages.',
+				);
+			}
 			if (candidates.length > 0) {
 				console.log(
 					`[pdf2epub] Estimated LLM fallback cost for ${estimate.selectedBlocks}/${estimate.candidateBlocks} flagged blocks: ~$${estimate.estimatedCostUsd.toFixed(5)} (${estimate.estimatedInputTokens} in / ${estimate.estimatedOutputTokens} out tokens)`,
@@ -220,14 +255,20 @@ export function createCliProgram(): Command {
 			const stats = computeBookStats(docs);
 
 			console.log(`Book: ${manifest.title} (${manifest.author})`);
-			console.log(`OCR Engine: ${manifest.ocrEngine} | Threshold: ${manifest.threshold}`);
+			console.log(
+				manifest.ocrEngine === 'mineru'
+					? 'OCR Engine: MinerU + GLM-OCR'
+					: `OCR Engine: ${manifest.ocrEngine} | Threshold: ${manifest.threshold}`,
+			);
 			console.log(
 				`Scanned Pages: ${docs.length}/${manifest.totalPages} | Clean: ${stats.cleanPages} | Reviewed: ${stats.reviewedPages} | Needs Review: ${stats.flaggedPages} (${stats.totalFlaggedBlocks} blocks)`,
 			);
 
 			const flaggedDocs = docs.filter(d => d.frontmatter.status === 'needs-review');
 			if (flaggedDocs.length === 0) {
-				console.log('\nAll scanned pages are clean or reviewed. Ready to build EPUB!');
+				console.log(
+					'\nNo scanned pages are waiting for review. Spot-check the output against the PDF before sharing or relying on it.',
+				);
 				return;
 			}
 
