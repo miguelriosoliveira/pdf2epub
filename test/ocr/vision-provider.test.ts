@@ -337,14 +337,15 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 		);
 	}, 90_000);
 
-	it('reconstructs incomplete code, comparisons and similarly spaced prose', async () => {
+	it('reconstructs standalone code, comparisons and similarly spaced prose', async () => {
 		const pdfPath = join(createTempDir(), 'vision-code.pdf');
-		const snippet = (closed: boolean) => [
+		const snippet = (notation: string) => [
 			pdfText('int count() {', 42, 301, true),
 			pdfText('int sum = 0;', 56, 289, true),
 			pdfText('sum += items[i];', 56, 277, true),
 			pdfText('product *= items[i];', 56, 265, true),
-			pdfText(closed ? 'return sum; }' : 'return sum;', 56, 253, true),
+			pdfText(`print("${notation}");`, 56, 253, true),
+			pdfText('return sum;', 56, 241, true),
 		];
 		const pair = (code: boolean) => {
 			const columns = code
@@ -364,25 +365,25 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 				),
 			];
 		};
-		writeSyntheticPdf(pdfPath, [[cover], snippet(false), snippet(true), pair(true), pair(false)]);
+		writeSyntheticPdf(pdfPath, [[cover], snippet('O(N?)'), snippet('O(N)'), pair(true), pair(false)]);
 		const result = await new VisionOcrProvider().recognizePages({
 			pdfPath,
 			pages: [2, 3, 4, 5],
 			dpi: 220,
 		});
 		const documents = processOcrPagesToDocuments(result.pages);
-		const [incomplete, complete, comparison, narrative] = documents;
-		for (const doc of [incomplete, complete, comparison, narrative]) {
+		const [damaged, clean, comparison, narrative] = documents;
+		for (const doc of [damaged, clean, comparison, narrative]) {
 			expect(doc?.blocks.some(block => block.text.startsWith('![Figure from page'))).toBe(false);
 		}
-		const fragment = incomplete?.blocks.find(block => block.kind === 'code');
+		const fragment = damaged?.blocks.find(block => block.kind === 'code');
 		expect(fragment?.text).toMatch(/sum\s*\+=\s*items\s*\[i\]/);
 		expect(fragment?.text).toMatch(/product\s*\*=\s*items\s*\[i\]/);
 		expect(fragment?.confidence.flagged).toBe(true);
-		expect(fragment?.confidence.reasons).toContain('code:verify');
-		const repaired = complete?.blocks.find(block => block.kind === 'code');
-		expect(repaired?.text).toContain('}');
-		expect(repaired?.confidence.reasons).not.toContain('code:verify');
+		expect(fragment?.confidence.reasons, fragment?.text).toContain('code:verify');
+		const repaired = clean?.blocks.find(block => block.kind === 'code');
+		expect(repaired?.text).toContain('O(N)');
+		expect(repaired?.confidence.reasons, repaired?.text).not.toContain('code:verify');
 		const examples = comparison?.blocks.find(block => block.kind === 'table');
 		expect(examples?.text).toContain('<th>First approach</th><th>Second approach</th>');
 		expect(examples?.text).toMatch(/print\s*\(first\)/);
