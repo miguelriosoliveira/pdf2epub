@@ -100,18 +100,24 @@ const caption = 'BT /F1 18 Tf 25 330 Td (Sample diagram caption) Tj ET';
 const plot = '4 w 100 160 m 135 210 l 175 180 l 220 260 l S';
 const paragraph = 'BT /F1 18 Tf 25 80 Td (The quick brown fox jumps.) Tj ET';
 
+function pdfText(text: string, x: number, y: number, code = false): string {
+	const escaped = text.replace(/[\\()]/g, '\\$&');
+	return `BT /${code ? 'F2' : 'F1'} 11 Tf ${x} ${y} Td (${escaped}) Tj ET`;
+}
+
 // Generate original PDF pages so native CI never needs the local book fixture.
 function writeSyntheticPdf(path: string, pages: readonly string[][]): void {
 	const stream = (content: string) =>
 		`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`;
 	const page = (contentId: number) =>
-		`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`;
-	const pageIds = pages.map((_, index) => `${index + 4} 0 R`).join(' ');
+		`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`;
+	const pageIds = pages.map((_, index) => `${index + 5} 0 R`).join(' ');
 	const objects = [
 		'<< /Type /Catalog /Pages 2 0 R >>',
 		`<< /Type /Pages /Kids [${pageIds}] /Count ${pages.length} >>`,
 		'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-		...pages.map((_, index) => page(index + 4 + pages.length)),
+		'<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
+		...pages.map((_, index) => page(index + 5 + pages.length)),
 		...pages.map(commands => stream(commands.join('\n'))),
 	];
 
@@ -282,6 +288,111 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 		expect(branches.y + branches.height).toBeGreaterThan(0.6);
 		const clipped = bounds(5);
 		expect(clipped.y + clipped.height).toBeLessThan(0.5);
+	}, 90_000);
+
+	it('reconstructs grid tables and flags only the damaged notation', async () => {
+		const pdfPath = join(createTempDir(), 'vision-tables.pdf');
+		const table = (notation: string) => {
+			const rows = [
+				['Level', 'Count', 'Runtime'],
+				['First', 'One', notation],
+				['Second', 'Two', 'Logarithmic'],
+				['Third', 'Four', 'Linear'],
+				['Fourth', 'Eight', 'Constant'],
+			];
+			const columns = [43, 134, 218];
+			const rules = [0, 1, 2, 3, 4, 5].map(i => {
+				const y = 309 - i * 10;
+				return `38 ${y} m 292 ${y} l S`;
+			});
+			return [
+				'0.5 w',
+				...rules,
+				...[38, 126, 212, 292].map(x => `${x} 259 m ${x} 309 l S`),
+				...rows.flatMap((row, i) =>
+					row.map((label, j) => pdfText(label, columns[j] ?? 0, 301 - i * 10)),
+				),
+			];
+		};
+		writeSyntheticPdf(pdfPath, [[cover], table('O(N?)'), table('O(N)')]);
+		const result = await new VisionOcrProvider().recognizePages({
+			pdfPath,
+			pages: [2, 3],
+			dpi: 220,
+		});
+		const [damaged, clean] = processOcrPagesToDocuments(result.pages);
+		const tableOn = (blocks: readonly { kind: string; text: string }[]) => {
+			expect(blocks.some(block => block.text.startsWith('![Figure from page'))).toBe(false);
+			expect(blocks.filter(block => block.kind === 'table')).toHaveLength(1);
+		};
+		tableOn(damaged?.blocks ?? []);
+		tableOn(clean?.blocks ?? []);
+		const checked = damaged?.blocks.find(block => block.kind === 'table');
+		expect(checked?.text).toContain('| Level | Count | Runtime |');
+		expect(checked?.text).toContain('| Third | Four | Linear |');
+		expect(checked?.confidence.flagged).toBe(true);
+		expect(checked?.confidence.reasons).toContain('table:verify');
+		expect(clean?.blocks.find(block => block.kind === 'table')?.confidence.reasons).not.toContain(
+			'table:verify',
+		);
+	}, 90_000);
+
+	it('reconstructs incomplete code, comparisons and similarly spaced prose', async () => {
+		const pdfPath = join(createTempDir(), 'vision-code.pdf');
+		const snippet = (closed: boolean) => [
+			pdfText('int count() {', 42, 301, true),
+			pdfText('int sum = 0;', 56, 289, true),
+			pdfText('sum += items[i];', 56, 277, true),
+			pdfText('product *= items[i];', 56, 265, true),
+			pdfText(closed ? 'return sum; }' : 'return sum;', 56, 253, true),
+		];
+		const pair = (code: boolean) => {
+			const columns = code
+				? [
+						['void show() {', 'int first = 1;', 'print(first); }'],
+						['void show() {', 'int second = 2;', 'print(second); }'],
+					]
+				: [
+						['She waited; dawn broke.', 'Birds sang; she smiled.', 'She went home.'],
+						['He waited; it rained.', 'It cleared; he smiled.', 'He went home.'],
+					];
+			return [
+				pdfText('First approach', 38, 308),
+				pdfText('Second approach', 178, 308),
+				...columns.flatMap((lines, j) =>
+					lines.map((line, i) => pdfText(line, j === 0 ? 38 : 178, 288 - i * 12, code)),
+				),
+			];
+		};
+		writeSyntheticPdf(pdfPath, [[cover], snippet(false), snippet(true), pair(true), pair(false)]);
+		const result = await new VisionOcrProvider().recognizePages({
+			pdfPath,
+			pages: [2, 3, 4, 5],
+			dpi: 220,
+		});
+		const documents = processOcrPagesToDocuments(result.pages);
+		const [incomplete, complete, comparison, narrative] = documents;
+		for (const doc of [incomplete, complete, comparison, narrative]) {
+			expect(doc?.blocks.some(block => block.text.startsWith('![Figure from page'))).toBe(false);
+		}
+		const fragment = incomplete?.blocks.find(block => block.kind === 'code');
+		expect(fragment?.text).toMatch(/sum\s*\+=\s*items\s*\[i\]/);
+		expect(fragment?.text).toMatch(/product\s*\*=\s*items\s*\[i\]/);
+		expect(fragment?.confidence.flagged).toBe(true);
+		expect(fragment?.confidence.reasons).toContain('code:verify');
+		const repaired = complete?.blocks.find(block => block.kind === 'code');
+		expect(repaired?.text).toContain('}');
+		expect(repaired?.confidence.reasons).not.toContain('code:verify');
+		const examples = comparison?.blocks.find(block => block.kind === 'table');
+		expect(examples?.text).toContain('<th>First approach</th><th>Second approach</th>');
+		expect(examples?.text).toMatch(/print\s*\(first\)/);
+		expect(examples?.text).toMatch(/print\s*\(second\)/);
+		expect(examples?.confidence.flagged).toBe(true);
+		expect(examples?.confidence.reasons).toContain('table:verify');
+		expect(narrative?.blocks.some(block => block.text.includes('Birds sang'))).toBe(true);
+		expect(narrative?.blocks.some(block => block.kind === 'code' || block.kind === 'table')).toBe(
+			false,
+		);
 	}, 90_000);
 });
 

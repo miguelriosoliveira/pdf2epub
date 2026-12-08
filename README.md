@@ -129,4 +129,10 @@ pnpm start build ./books/my-book -o ./books/my-book/my-book.epub
 pnpm lint        # Format and lint with Biome
 pnpm typecheck   # TypeScript strict type-checking
 pnpm test        # Run Vitest unit & integration test suite
+pnpm test:vision # Run the same generated-PDF integration suite as macOS CI
 ```
+
+On macOS, install the Xcode Command Line Tools (`xcode-select --install`) for Apple Vision.
+The generated-PDF suite needs no download or credentials. The original book-specific
+regressions are still available with `pnpm test` if you already have the local fixture
+at `test/ctci.pdf`. Do not commit the book to the repository.
