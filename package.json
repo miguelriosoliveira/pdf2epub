@@ -18,6 +18,7 @@
 		"lint:check": "biome check",
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
+		"test:vision": "vitest run test/ocr/vision-provider.test.ts -t \"Apple Vision with generated PDFs\"",
 		"test:watch": "vitest",
 		"test:cov": "vitest run --coverage",
 		"prepare": "husky"

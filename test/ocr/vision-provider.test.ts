@@ -2,7 +2,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
+import { processOcrPagesToDocuments } from '../../src/nlp/index.ts';
 import { resolveOcrBatchSize, VisionOcrProvider } from '../../src/ocr/vision-provider.ts';
+import { writeOcrPagesToWorkspace } from '../../src/pipeline/scan-writer.ts';
 import { createTempDir } from '../support/temporary-directory.ts';
 
 function paethPredictor(a: number, b: number, c: number): number {
@@ -93,26 +95,24 @@ function readPngInkMargins(imagePath: string): number[] {
 	return [minX, width - maxX - 1, minY, height - maxY - 1];
 }
 
-// Generate two original PDF pages so native CI never needs the local book fixture.
-function writeSyntheticPdf(path: string): void {
-	const firstPage = 'BT /F1 20 Tf 25 340 Td (Synthetic OCR cover) Tj ET';
-	const secondPage = [
-		'BT /F1 18 Tf 25 330 Td (Sample diagram caption) Tj ET',
-		'4 w 100 160 m 135 210 l 175 180 l 220 260 l S',
-		'BT /F1 18 Tf 25 80 Td (The quick brown fox jumps.) Tj ET',
-	].join('\n');
+const cover = 'BT /F1 20 Tf 25 340 Td (Synthetic OCR cover) Tj ET';
+const caption = 'BT /F1 18 Tf 25 330 Td (Sample diagram caption) Tj ET';
+const plot = '4 w 100 160 m 135 210 l 175 180 l 220 260 l S';
+const paragraph = 'BT /F1 18 Tf 25 80 Td (The quick brown fox jumps.) Tj ET';
+
+// Generate original PDF pages so native CI never needs the local book fixture.
+function writeSyntheticPdf(path: string, pages: readonly string[][]): void {
 	const stream = (content: string) =>
 		`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`;
 	const page = (contentId: number) =>
-		`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] /Resources << /Font << /F1 5 0 R >> >> /Contents ${contentId} 0 R >>`;
+		`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`;
+	const pageIds = pages.map((_, index) => `${index + 4} 0 R`).join(' ');
 	const objects = [
 		'<< /Type /Catalog /Pages 2 0 R >>',
-		'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-		page(6),
-		page(7),
+		`<< /Type /Pages /Kids [${pageIds}] /Count ${pages.length} >>`,
 		'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-		stream(firstPage),
-		stream(secondPage),
+		...pages.map((_, index) => page(index + 4 + pages.length)),
+		...pages.map(commands => stream(commands.join('\n'))),
 	];
 
 	let pdf = '%PDF-1.4\n';
@@ -128,10 +128,10 @@ function writeSyntheticPdf(path: string): void {
 	writeFileSync(path, pdf);
 }
 
-describe.skipIf(process.platform !== 'darwin')('Apple Vision with a synthetic PDF', () => {
+describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs', () => {
 	it('recognizes text on multiple pages in separate batches', async () => {
 		const pdfPath = join(createTempDir(), 'vision-fixture.pdf');
-		writeSyntheticPdf(pdfPath);
+		writeSyntheticPdf(pdfPath, [[cover], [caption, plot, paragraph]]);
 		const progress: number[] = [];
 		const result = await new VisionOcrProvider().recognizePages({
 			pdfPath,
@@ -156,7 +156,7 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with a synthetic PD
 		const dir = createTempDir();
 		const pdfPath = join(dir, 'vision-fixture.pdf');
 		const imagePath = join(dir, 'diagram.png');
-		writeSyntheticPdf(pdfPath);
+		writeSyntheticPdf(pdfPath, [[cover], [caption, plot, paragraph]]);
 
 		await new VisionOcrProvider().renderPageImage({
 			pdfPath,
@@ -177,6 +177,111 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with a synthetic PD
 		expect(height).toBeLessThan(125);
 		expect(Math.min(...margins)).toBeGreaterThanOrEqual(4);
 		expect(Math.max(...margins) - Math.min(...margins)).toBeLessThanOrEqual(2);
+	}, 90_000);
+
+	it('finds and crops the captioned graph while leaving adjacent prose', async () => {
+		const dir = createTempDir();
+		const pdfPath = join(dir, 'vision-captioned-graph.pdf');
+		writeSyntheticPdf(pdfPath, [[cover], [caption, plot, paragraph], [caption, paragraph]]);
+		const provider = new VisionOcrProvider();
+		const scan = await provider.recognizePages({ pdfPath, pages: [2, 3], dpi: 144 });
+		const documents = await writeOcrPagesToWorkspace({
+			bookDir: dir,
+			pdfPath,
+			pages: scan.pages,
+			provider,
+			dpi: 72,
+		});
+		const [withPlot, withoutPlot] = documents;
+		const isFigure = (block: { text: string }) => block.text.startsWith('![Figure from page');
+		const figures = withPlot?.blocks.filter(isFigure);
+		expect(figures).toHaveLength(1);
+		expect(withoutPlot?.blocks.filter(isFigure)).toHaveLength(0);
+		expect(withPlot?.blocks.some(block => block.text.includes('Sample diagram caption'))).toBe(
+			true,
+		);
+		expect(withPlot?.blocks.some(block => block.text.includes('The quick brown fox jumps'))).toBe(
+			true,
+		);
+		const path = join(dir, 'pages', 'figures', 'page-0002-figure-01.png');
+		const png = readFileSync(path);
+		const width = png.readUInt32BE(16);
+		const height = png.readUInt32BE(20);
+		expect(width).toBeGreaterThan(115);
+		expect(width).toBeLessThan(145);
+		expect(height).toBeGreaterThan(95);
+		expect(height).toBeLessThan(125);
+
+		// The same page without a crop exposes the caption/prose to the renderer.
+		const uncropped = join(dir, 'uncropped.png');
+		await provider.renderPageImage({ pdfPath, page: 2, outputPath: uncropped, dpi: 72 });
+		expect(readFileSync(uncropped).readUInt32BE(20)).toBeGreaterThan(2 * height);
+	}, 90_000);
+
+	it('finds complete flowcharts and a branching tree rather than clipped diagrams', async () => {
+		const pdfPath = join(createTempDir(), 'vision-drawings.pdf');
+		const upperFlow = [
+			'4 w 124 330 72 22 re S',
+			'160 330 m 160 290 l S',
+			'160 290 m 200 262 l 160 234 l 120 262 l h S',
+		];
+		const lowerFlow = [
+			'120 262 m 70 262 l 70 95 l S',
+			'200 262 m 250 262 l 250 95 l S',
+			'42 65 56 30 re S',
+			'222 65 56 30 re S',
+		];
+		const alternateFlow = [
+			'4 w 52 280 72 28 re S',
+			'124 294 m 220 294 l 220 240 l S',
+			'178 210 84 30 re S',
+			'220 210 m 220 152 l 90 152 l 90 112 l S',
+			'58 84 64 28 re S',
+		];
+		const tree = [
+			'5 w 160 272 m 160 242 l 80 192 l 46 150 l S',
+			'160 242 m 240 192 l 274 150 l S',
+			'80 192 m 115 150 l S',
+			'240 192 m 205 150 l S',
+		];
+		writeSyntheticPdf(pdfPath, [
+			[cover],
+			[...upperFlow, ...lowerFlow],
+			alternateFlow,
+			tree,
+			upperFlow,
+		]);
+		const result = await new VisionOcrProvider().recognizePages({
+			pdfPath,
+			pages: [2, 3, 4, 5],
+			dpi: 144,
+		});
+		const documents = processOcrPagesToDocuments(result.pages);
+		const figuresOn = (page: number) =>
+			documents
+				.find(doc => doc.frontmatter.page === page)
+				?.blocks.filter(block => block.text.startsWith('![Figure from page'));
+		const bounds = (page: number) => {
+			const figures = figuresOn(page);
+			expect(figures).toHaveLength(1);
+			const box = figures?.[0]?.bbox;
+			if (!box) throw new Error(`No figure bounds on page ${page}`);
+			return box;
+		};
+
+		const full = bounds(2);
+		expect(full.y).toBeLessThan(0.16);
+		expect(full.y + full.height).toBeGreaterThan(0.8);
+		const alternate = bounds(3);
+		expect(alternate.y).toBeLessThan(0.25);
+		expect(alternate.y + alternate.height).toBeGreaterThan(0.75);
+		const branches = bounds(4);
+		expect(branches.x).toBeLessThan(0.18);
+		expect(branches.x + branches.width).toBeGreaterThan(0.82);
+		expect(branches.y).toBeLessThan(0.35);
+		expect(branches.y + branches.height).toBeGreaterThan(0.6);
+		const clipped = bounds(5);
+		expect(clipped.y + clipped.height).toBeLessThan(0.5);
 	}, 90_000);
 });
 
