@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
@@ -92,6 +92,101 @@ function readPngInkMargins(imagePath: string): number[] {
 
 	return [minX, width - maxX - 1, minY, height - maxY - 1];
 }
+
+// Generate two original PDF pages so native CI never needs the local book fixture.
+function writeSyntheticPdf(path: string): void {
+	const firstPage = 'BT /F1 20 Tf 25 340 Td (Synthetic OCR cover) Tj ET';
+	const secondPage = [
+		'BT /F1 18 Tf 25 330 Td (Sample diagram caption) Tj ET',
+		'4 w 100 160 m 135 210 l 175 180 l 220 260 l S',
+		'BT /F1 18 Tf 25 80 Td (The quick brown fox jumps.) Tj ET',
+	].join('\n');
+	const stream = (content: string) =>
+		`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`;
+	const page = (contentId: number) =>
+		`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] /Resources << /Font << /F1 5 0 R >> >> /Contents ${contentId} 0 R >>`;
+	const objects = [
+		'<< /Type /Catalog /Pages 2 0 R >>',
+		'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+		page(6),
+		page(7),
+		'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+		stream(firstPage),
+		stream(secondPage),
+	];
+
+	let pdf = '%PDF-1.4\n';
+	const offsets = objects.map((object, index) => {
+		const offset = Buffer.byteLength(pdf);
+		pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+		return offset;
+	});
+	const xref = Buffer.byteLength(pdf);
+	pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+	for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+	pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+	writeFileSync(path, pdf);
+}
+
+describe.skipIf(process.platform !== 'darwin')('Apple Vision with a synthetic PDF', () => {
+	it(
+		'recognizes text on multiple pages in separate batches',
+		async () => {
+			const pdfPath = join(createTempDir(), 'vision-fixture.pdf');
+			writeSyntheticPdf(pdfPath);
+			const progress: number[] = [];
+			const result = await new VisionOcrProvider().recognizePages({
+				pdfPath,
+				pages: 'all',
+				dpi: 144,
+				batchSize: 1,
+				onPageProgress: pages => progress.push(pages),
+			});
+
+			expect(result.totalPages).toBe(2);
+			expect(result.pages.map(page => page.page)).toEqual([1, 2]);
+			expect(progress).toEqual([1, 2]);
+			expect(result.pages[0]?.lines.map(line => line.text).join(' ')).toContain(
+				'Synthetic OCR cover',
+			);
+			expect(result.pages[1]?.lines.map(line => line.text).join(' ')).toContain(
+				'The quick brown fox jumps',
+			);
+		},
+		90_000,
+	);
+
+	it(
+		'crops the diagram without surrounding prose and pads the ink evenly',
+		async () => {
+			const dir = createTempDir();
+			const pdfPath = join(dir, 'vision-fixture.pdf');
+			const imagePath = join(dir, 'diagram.png');
+			writeSyntheticPdf(pdfPath);
+
+			await new VisionOcrProvider().renderPageImage({
+				pdfPath,
+				page: 2,
+				outputPath: imagePath,
+				dpi: 72,
+				crop: { x: 0.25, y: 0.3, width: 0.5, height: 0.35 },
+				trimWhitespace: true,
+			});
+
+			const png = readFileSync(imagePath);
+			const width = png.readUInt32BE(16);
+			const height = png.readUInt32BE(20);
+			const margins = readPngInkMargins(imagePath);
+			expect(width).toBeGreaterThan(120);
+			expect(width).toBeLessThan(145);
+			expect(height).toBeGreaterThan(100);
+			expect(height).toBeLessThan(125);
+			expect(Math.min(...margins)).toBeGreaterThanOrEqual(4);
+			expect(Math.max(...margins) - Math.min(...margins)).toBeLessThanOrEqual(2);
+		},
+		90_000,
+	);
+});
 
 describe('Apple Vision rendering and batching', () => {
 	it.skipIf(process.platform !== 'darwin' || !existsSync(join(process.cwd(), 'test/ctci.pdf')))(

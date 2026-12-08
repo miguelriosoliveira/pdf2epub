@@ -40,3 +40,30 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+  macos-vision:
+    name: macOS Vision integration
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      HUSKY: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Apple Vision integration tests
+        run: pnpm test test/ocr/vision-provider.test.ts -t 'Apple Vision with a synthetic PDF'
