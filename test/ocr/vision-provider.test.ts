@@ -103,15 +103,17 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 		const progress: number[] = [];
 		const result = await new VisionOcrProvider().recognizePages({
 			pdfPath,
-			pages: [1, 2],
+			pages: 'all',
 			dpi: 144,
-			batchSize: 1,
+			batchSize: 4,
 			onPageProgress: pages => progress.push(pages),
 		});
 
 		expect(result.totalPages).toBe(13);
-		expect(result.pages.map(page => page.page)).toEqual([1, 2]);
-		expect(progress).toEqual([1, 2]);
+		expect(result.pages.map(page => page.page)).toEqual(
+			Array.from({ length: 13 }, (_, index) => index + 1),
+		);
+		expect(progress).toEqual([4, 8, 12, 13]);
 		expect(result.pages[0]?.lines.map(line => line.text).join(' ')).toContain(
 			'Synthetic OCR cover',
 		);
