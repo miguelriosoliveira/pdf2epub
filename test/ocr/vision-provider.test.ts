@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
@@ -95,59 +95,21 @@ function readPngInkMargins(imagePath: string): number[] {
 	return [minX, width - maxX - 1, minY, height - maxY - 1];
 }
 
-const cover = 'BT /F1 20 Tf 25 340 Td (Synthetic OCR cover) Tj ET';
-const caption = 'BT /F1 18 Tf 25 330 Td (Sample diagram caption) Tj ET';
-const plot = '4 w 100 160 m 135 210 l 175 180 l 220 260 l S';
-const paragraph = 'BT /F1 18 Tf 25 80 Td (The quick brown fox jumps.) Tj ET';
-
-function pdfText(text: string, x: number, y: number, code = false): string {
-	const escaped = text.replace(/[\\()]/g, '\\$&');
-	return `BT /${code ? 'F2' : 'F1'} 11 Tf ${x} ${y} Td (${escaped}) Tj ET`;
-}
-
-// Generate original PDF pages so native CI never needs the local book fixture.
-function writeSyntheticPdf(path: string, pages: readonly string[][]): void {
-	const stream = (content: string) =>
-		`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`;
-	const page = (contentId: number) =>
-		`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`;
-	const pageIds = pages.map((_, index) => `${index + 5} 0 R`).join(' ');
-	const objects = [
-		'<< /Type /Catalog /Pages 2 0 R >>',
-		`<< /Type /Pages /Kids [${pageIds}] /Count ${pages.length} >>`,
-		'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-		'<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
-		...pages.map((_, index) => page(index + 5 + pages.length)),
-		...pages.map(commands => stream(commands.join('\n'))),
-	];
-
-	let pdf = '%PDF-1.4\n';
-	const offsets = objects.map((object, index) => {
-		const offset = Buffer.byteLength(pdf);
-		pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-		return offset;
-	});
-	const xref = Buffer.byteLength(pdf);
-	pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-	for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
-	pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-	writeFileSync(path, pdf);
-}
+const visionFixture = join(import.meta.dirname, '..', 'fixtures', 'vision-regressions.pdf');
 
 describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs', () => {
 	it('recognizes text on multiple pages in separate batches', async () => {
-		const pdfPath = join(createTempDir(), 'vision-fixture.pdf');
-		writeSyntheticPdf(pdfPath, [[cover], [caption, plot, paragraph]]);
+		const pdfPath = visionFixture;
 		const progress: number[] = [];
 		const result = await new VisionOcrProvider().recognizePages({
 			pdfPath,
-			pages: 'all',
+			pages: [1, 2],
 			dpi: 144,
 			batchSize: 1,
 			onPageProgress: pages => progress.push(pages),
 		});
 
-		expect(result.totalPages).toBe(2);
+		expect(result.totalPages).toBe(13);
 		expect(result.pages.map(page => page.page)).toEqual([1, 2]);
 		expect(progress).toEqual([1, 2]);
 		expect(result.pages[0]?.lines.map(line => line.text).join(' ')).toContain(
@@ -160,9 +122,8 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 
 	it('crops the diagram without surrounding prose and pads the ink evenly', async () => {
 		const dir = createTempDir();
-		const pdfPath = join(dir, 'vision-fixture.pdf');
+		const pdfPath = visionFixture;
 		const imagePath = join(dir, 'diagram.png');
-		writeSyntheticPdf(pdfPath, [[cover], [caption, plot, paragraph]]);
 
 		await new VisionOcrProvider().renderPageImage({
 			pdfPath,
@@ -187,8 +148,7 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 
 	it('finds and crops the captioned graph while leaving adjacent prose', async () => {
 		const dir = createTempDir();
-		const pdfPath = join(dir, 'vision-captioned-graph.pdf');
-		writeSyntheticPdf(pdfPath, [[cover], [caption, plot, paragraph], [caption, paragraph]]);
+		const pdfPath = visionFixture;
 		const provider = new VisionOcrProvider();
 		const scan = await provider.recognizePages({ pdfPath, pages: [2, 3], dpi: 144 });
 		const documents = await writeOcrPagesToWorkspace({
@@ -225,41 +185,10 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 	}, 90_000);
 
 	it('finds complete flowcharts and a branching tree rather than clipped diagrams', async () => {
-		const pdfPath = join(createTempDir(), 'vision-drawings.pdf');
-		const upperFlow = [
-			'4 w 124 330 72 22 re S',
-			'160 330 m 160 290 l S',
-			'160 290 m 200 262 l 160 234 l 120 262 l h S',
-		];
-		const lowerFlow = [
-			'120 262 m 70 262 l 70 95 l S',
-			'200 262 m 250 262 l 250 95 l S',
-			'42 65 56 30 re S',
-			'222 65 56 30 re S',
-		];
-		const alternateFlow = [
-			'4 w 52 280 72 28 re S',
-			'124 294 m 220 294 l 220 240 l S',
-			'178 210 84 30 re S',
-			'220 210 m 220 152 l 90 152 l 90 112 l S',
-			'58 84 64 28 re S',
-		];
-		const tree = [
-			'5 w 160 272 m 160 242 l 80 192 l 46 150 l S',
-			'160 242 m 240 192 l 274 150 l S',
-			'80 192 m 115 150 l S',
-			'240 192 m 205 150 l S',
-		];
-		writeSyntheticPdf(pdfPath, [
-			[cover],
-			[...upperFlow, ...lowerFlow],
-			alternateFlow,
-			tree,
-			upperFlow,
-		]);
+		const pdfPath = visionFixture;
 		const result = await new VisionOcrProvider().recognizePages({
 			pdfPath,
-			pages: [2, 3, 4, 5],
+			pages: [4, 5, 6, 7],
 			dpi: 144,
 		});
 		const documents = processOcrPagesToDocuments(result.pages);
@@ -275,49 +204,26 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 			return box;
 		};
 
-		const full = bounds(2);
+		const full = bounds(4);
 		expect(full.y).toBeLessThan(0.16);
 		expect(full.y + full.height).toBeGreaterThan(0.8);
-		const alternate = bounds(3);
+		const alternate = bounds(5);
 		expect(alternate.y).toBeLessThan(0.25);
 		expect(alternate.y + alternate.height).toBeGreaterThan(0.75);
-		const branches = bounds(4);
+		const branches = bounds(6);
 		expect(branches.x).toBeLessThan(0.18);
 		expect(branches.x + branches.width).toBeGreaterThan(0.82);
 		expect(branches.y).toBeLessThan(0.35);
 		expect(branches.y + branches.height).toBeGreaterThan(0.6);
-		const clipped = bounds(5);
+		const clipped = bounds(7);
 		expect(clipped.y + clipped.height).toBeLessThan(0.5);
 	}, 90_000);
 
 	it('reconstructs grid tables and flags only the damaged notation', async () => {
-		const pdfPath = join(createTempDir(), 'vision-tables.pdf');
-		const table = (notation: string) => {
-			const rows = [
-				['Level', 'Count', 'Runtime'],
-				['First', 'One', notation],
-				['Second', 'Two', 'Logarithmic'],
-				['Third', 'Four', 'Linear'],
-				['Fourth', 'Eight', 'Constant'],
-			];
-			const columns = [43, 134, 218];
-			const rules = [0, 1, 2, 3, 4, 5].map(i => {
-				const y = 309 - i * 10;
-				return `38 ${y} m 292 ${y} l S`;
-			});
-			return [
-				'0.5 w',
-				...rules,
-				...[38, 126, 212, 292].map(x => `${x} 259 m ${x} 309 l S`),
-				...rows.flatMap((row, i) =>
-					row.map((label, j) => pdfText(label, columns[j] ?? 0, 301 - i * 10)),
-				),
-			];
-		};
-		writeSyntheticPdf(pdfPath, [[cover], table('O(N?)'), table('O(N)')]);
+		const pdfPath = visionFixture;
 		const result = await new VisionOcrProvider().recognizePages({
 			pdfPath,
-			pages: [2, 3],
+			pages: [8, 9],
 			dpi: 220,
 		});
 		const [damaged, clean] = processOcrPagesToDocuments(result.pages);
@@ -338,43 +244,10 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 	}, 90_000);
 
 	it('reconstructs standalone code, comparisons and similarly spaced prose', async () => {
-		const pdfPath = join(createTempDir(), 'vision-code.pdf');
-		const snippet = (notation: string) => [
-			pdfText('int count() {', 42, 301, true),
-			pdfText('int sum = 0;', 56, 289, true),
-			pdfText('sum += items[i];', 56, 277, true),
-			pdfText('product *= items[i];', 56, 265, true),
-			pdfText(`print("${notation}");`, 56, 253, true),
-			pdfText('return sum;', 56, 241, true),
-		];
-		const pair = (code: boolean) => {
-			const columns = code
-				? [
-						['void show() {', 'int first = 1;', 'print(first); }'],
-						['void show() {', 'int second = 2;', 'print(second); }'],
-					]
-				: [
-						['She waited; dawn broke.', 'Birds sang; she smiled.', 'She went home.'],
-						['He waited; it rained.', 'It cleared; he smiled.', 'He went home.'],
-					];
-			return [
-				pdfText('First approach', 38, 308),
-				pdfText('Second approach', 178, 308),
-				...columns.flatMap((lines, j) =>
-					lines.map((line, i) => pdfText(line, j === 0 ? 38 : 178, 288 - i * 12, code)),
-				),
-			];
-		};
-		writeSyntheticPdf(pdfPath, [
-			[cover],
-			snippet('O(N?)'),
-			snippet('O(N)'),
-			pair(true),
-			pair(false),
-		]);
+		const pdfPath = visionFixture;
 		const result = await new VisionOcrProvider().recognizePages({
 			pdfPath,
-			pages: [2, 3, 4, 5],
+			pages: [10, 11, 12, 13],
 			dpi: 220,
 		});
 		const documents = processOcrPagesToDocuments(result.pages);

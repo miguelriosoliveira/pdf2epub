@@ -133,6 +133,11 @@ pnpm test:vision # Run the same generated-PDF integration suite as macOS CI
 ```
 
 On macOS, install the Xcode Command Line Tools (`xcode-select --install`) for Apple Vision.
-The generated-PDF suite needs no download or credentials. The original book-specific
-regressions are still available with `pnpm test` if you already have the local fixture
+The integration suite reads the checked-in [`test/fixtures/vision-regressions.pdf`](test/fixtures/vision-regressions.pdf).
+Tests do not regenerate or download the fixture. To intentionally change it, edit
+[`scripts/generate-vision-fixture.mjs`](scripts/generate-vision-fixture.mjs) and run
+`node scripts/generate-vision-fixture.mjs` from the repository root. The script documents
+what each page covers, including the negative controls.
+
+The original book-specific regressions are still available with `pnpm test` if you already have the local fixture
 at `test/ctci.pdf`. Do not commit the book to the repository.

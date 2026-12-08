@@ -28,3 +28,4 @@ pnpm-debug.log*
 !/test/**/
 !/test/**/*.test.ts
 !/test/support/temporary-directory.ts
+!/test/fixtures/vision-regressions.pdf
