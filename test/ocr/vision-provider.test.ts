@@ -129,63 +129,55 @@ function writeSyntheticPdf(path: string): void {
 }
 
 describe.skipIf(process.platform !== 'darwin')('Apple Vision with a synthetic PDF', () => {
-	it(
-		'recognizes text on multiple pages in separate batches',
-		async () => {
-			const pdfPath = join(createTempDir(), 'vision-fixture.pdf');
-			writeSyntheticPdf(pdfPath);
-			const progress: number[] = [];
-			const result = await new VisionOcrProvider().recognizePages({
-				pdfPath,
-				pages: 'all',
-				dpi: 144,
-				batchSize: 1,
-				onPageProgress: pages => progress.push(pages),
-			});
+	it('recognizes text on multiple pages in separate batches', async () => {
+		const pdfPath = join(createTempDir(), 'vision-fixture.pdf');
+		writeSyntheticPdf(pdfPath);
+		const progress: number[] = [];
+		const result = await new VisionOcrProvider().recognizePages({
+			pdfPath,
+			pages: 'all',
+			dpi: 144,
+			batchSize: 1,
+			onPageProgress: pages => progress.push(pages),
+		});
 
-			expect(result.totalPages).toBe(2);
-			expect(result.pages.map(page => page.page)).toEqual([1, 2]);
-			expect(progress).toEqual([1, 2]);
-			expect(result.pages[0]?.lines.map(line => line.text).join(' ')).toContain(
-				'Synthetic OCR cover',
-			);
-			expect(result.pages[1]?.lines.map(line => line.text).join(' ')).toContain(
-				'The quick brown fox jumps',
-			);
-		},
-		90_000,
-	);
+		expect(result.totalPages).toBe(2);
+		expect(result.pages.map(page => page.page)).toEqual([1, 2]);
+		expect(progress).toEqual([1, 2]);
+		expect(result.pages[0]?.lines.map(line => line.text).join(' ')).toContain(
+			'Synthetic OCR cover',
+		);
+		expect(result.pages[1]?.lines.map(line => line.text).join(' ')).toContain(
+			'The quick brown fox jumps',
+		);
+	}, 90_000);
 
-	it(
-		'crops the diagram without surrounding prose and pads the ink evenly',
-		async () => {
-			const dir = createTempDir();
-			const pdfPath = join(dir, 'vision-fixture.pdf');
-			const imagePath = join(dir, 'diagram.png');
-			writeSyntheticPdf(pdfPath);
+	it('crops the diagram without surrounding prose and pads the ink evenly', async () => {
+		const dir = createTempDir();
+		const pdfPath = join(dir, 'vision-fixture.pdf');
+		const imagePath = join(dir, 'diagram.png');
+		writeSyntheticPdf(pdfPath);
 
-			await new VisionOcrProvider().renderPageImage({
-				pdfPath,
-				page: 2,
-				outputPath: imagePath,
-				dpi: 72,
-				crop: { x: 0.25, y: 0.3, width: 0.5, height: 0.35 },
-				trimWhitespace: true,
-			});
+		await new VisionOcrProvider().renderPageImage({
+			pdfPath,
+			page: 2,
+			outputPath: imagePath,
+			dpi: 72,
+			crop: { x: 0.25, y: 0.3, width: 0.5, height: 0.35 },
+			trimWhitespace: true,
+		});
 
-			const png = readFileSync(imagePath);
-			const width = png.readUInt32BE(16);
-			const height = png.readUInt32BE(20);
-			const margins = readPngInkMargins(imagePath);
-			expect(width).toBeGreaterThan(120);
-			expect(width).toBeLessThan(145);
-			expect(height).toBeGreaterThan(100);
-			expect(height).toBeLessThan(125);
-			expect(Math.min(...margins)).toBeGreaterThanOrEqual(4);
-			expect(Math.max(...margins) - Math.min(...margins)).toBeLessThanOrEqual(2);
-		},
-		90_000,
-	);
+		const png = readFileSync(imagePath);
+		const width = png.readUInt32BE(16);
+		const height = png.readUInt32BE(20);
+		const margins = readPngInkMargins(imagePath);
+		expect(width).toBeGreaterThan(120);
+		expect(width).toBeLessThan(145);
+		expect(height).toBeGreaterThan(100);
+		expect(height).toBeLessThan(125);
+		expect(Math.min(...margins)).toBeGreaterThanOrEqual(4);
+		expect(Math.max(...margins) - Math.min(...margins)).toBeLessThanOrEqual(2);
+	}, 90_000);
 });
 
 describe('Apple Vision rendering and batching', () => {
