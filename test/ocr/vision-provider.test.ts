@@ -365,7 +365,13 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 				),
 			];
 		};
-		writeSyntheticPdf(pdfPath, [[cover], snippet('O(N?)'), snippet('O(N)'), pair(true), pair(false)]);
+		writeSyntheticPdf(pdfPath, [
+			[cover],
+			snippet('O(N?)'),
+			snippet('O(N)'),
+			pair(true),
+			pair(false),
+		]);
 		const result = await new VisionOcrProvider().recognizePages({
 			pdfPath,
 			pages: [2, 3, 4, 5],
