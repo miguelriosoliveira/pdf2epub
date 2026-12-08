@@ -12,9 +12,9 @@ function pdfText(text, x, y, code = false) {
 
 // Generate original PDF pages so native CI never needs the local book fixture.
 function writeSyntheticPdf(path, pages) {
-	const stream = (content) =>
+	const stream = content =>
 		`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`;
-	const page = (contentId) =>
+	const page = contentId =>
 		`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`;
 	const pageIds = pages.map((_, index) => `${index + 5} 0 R`).join(' ');
 	const objects = [
@@ -64,7 +64,7 @@ const tree = [
 	'240 192 m 205 150 l S',
 ];
 
-const table = (notation) => {
+const table = notation => {
 	const rows = [
 		['Level', 'Count', 'Runtime'],
 		['First', 'One', notation],
@@ -87,7 +87,7 @@ const table = (notation) => {
 	];
 };
 
-const snippet = (notation) => [
+const snippet = notation => [
 	pdfText('int count() {', 42, 301, true),
 	pdfText('int sum = 0;', 56, 289, true),
 	pdfText('sum += items[i];', 56, 277, true),
@@ -95,7 +95,7 @@ const snippet = (notation) => [
 	pdfText(`print("${notation}");`, 56, 253, true),
 	pdfText('return sum;', 56, 241, true),
 ];
-const pair = (code) => {
+const pair = code => {
 	const columns = code
 		? [
 				['void show() {', 'int first = 1;', 'print(first); }'],
