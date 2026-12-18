@@ -99,3 +99,55 @@ it('preserves whitespace around mathematical ellipses and separates numbered pla
 		'<table><tr><td>1. ...<br />2. ...<br />3. ...</td><td>See steps 1. ... and 2. ...</td></tr></table>',
 	]);
 });
+
+it('preserves separate display equations and the spaces around inline operators', async () => {
+	const { documents } = await importPages({
+		4: [
+			block(
+				'code',
+				[
+					block(
+						'algorithm_body',
+						[
+							block('equation_inline', '2^{3} = 8 -> \\log_{2}8 = 3', titleBox),
+							block('text', ' ', titleBox),
+							block('equation_inline', '\\log_{2}x = y -> 2^{y} = x', titleBox),
+						],
+						titleBox,
+					),
+				],
+				titleBox,
+			),
+			block(
+				'text',
+				[
+					block('text', 'For ', titleBox),
+					block('equation_inline', 'x \\leq 10', titleBox),
+					block('text', '.', titleBox),
+				],
+				titleBox,
+			),
+		],
+	});
+	expect(documents[0]?.blocks.map(entry => entry.text)).toEqual([
+		'$2^{3} = 8 -> \\log_{2}8 = 3$\n$\\log_{2}x = y -> 2^{y} = x$',
+		'For x ≤ 10.',
+	]);
+});
+
+it('aligns a one-column OCR drift in technical examples while keeping ordinary code indentation', async () => {
+	const code = 'if (condition) {\n  emit(value);\n}';
+	const annotated =
+		'N = 2         /* double */\nN = 4         /* double */\nN = 16         /* double */';
+	const flow = 'Input:    1 -> 2\nOutput:    2 -> 1';
+	const { documents } = await importPages({
+		4: [annotated, flow, code].map(text =>
+			block('code', [block('code_body', text, titleBox)], titleBox),
+		),
+	});
+	expect(documents[0]?.blocks.map(entry => entry.text)).toEqual([
+		'N = 2         /* double */\nN = 4         /* double */\nN = 16        /* double */',
+		'Input:    1 -> 2\nOutput:   2 -> 1',
+		code,
+	]);
+});

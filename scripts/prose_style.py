@@ -80,7 +80,7 @@ def layer_label(characters, line_box, label):
     if row and row[0][0] in "•-*+":
         row = row[1:]
     marker = label.get("marker", "")
-    if marker.endswith((".", ")")) and "".join(ch[0] for ch in row[:len(marker)]) == marker:
+    if (marker.endswith((".", ")")) or label.get("exercise")) and "".join(ch[0] for ch in row[:len(marker)]) == marker:
         row = row[len(marker):]
     source = "".join(ch[0] for ch in row)
     prefix = compact(label["text"])
@@ -141,6 +141,8 @@ def list_label_style(image, region, label, characters, make_ink):
 
     # With no matching text layer, sample inside the label and further into the body.
     runs = list(spans(ink.getprojection()[0]))
+    if label.get("exercise"):
+        return None
     if len(runs) < 2:
         return None
     (bullet_left, bullet_right), (start, _) = runs[:2]

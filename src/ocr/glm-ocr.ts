@@ -4,6 +4,7 @@ import {
 	needsCodeLineRead,
 	unmatchedSeparatorQuote,
 } from './code-punctuation.ts';
+import { numericFlow } from './technical-examples.ts';
 
 const AMBIGUOUS_BIG_O = /\b0(?=\s*\(\s*(?:1|\p{L}|2\s*\^?\s*\p{L})[\p{L}\p{N}_\s+*^/().{}−-]*\))/gu;
 const SHIFT_OPERATOR = /(?:[\w)\]][ \t]+)(?:>{2,3}|<{2})=?[ \t]+(?=[\w(])/;
@@ -49,14 +50,21 @@ function plainComparison(text: string): string {
 	return text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, '');
 }
 
+function codeComparison(text: string): string {
+	const quotedOrComment =
+		/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g;
+	return text
+		.replace(quotedOrComment, token =>
+			token.startsWith('/') ? token.replace(/(?<=\p{L})[‘’](?=\p{L})/gu, "'") : token,
+		)
+		.split(/\r?\n/)
+		.map(line => line.trimEnd())
+		.join('\n')
+		.trimEnd();
+}
+
 function comparison(text: string, kind: TextBlock['kind']): string {
-	return kind === 'code'
-		? text
-				.split(/\r?\n/)
-				.map(line => line.trimEnd())
-				.join('\n')
-				.trimEnd()
-		: plainComparison(text);
+	return kind === 'code' ? (numericFlow(text) ?? codeComparison(text)) : plainComparison(text);
 }
 
 export function applyGlmReading(block: TextBlock, reading: string | null): void {

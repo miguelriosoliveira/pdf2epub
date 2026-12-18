@@ -90,7 +90,8 @@ it('adds a separately corroborated prose line between its code and the following
 	expect(document.blocks).toEqual([code, heading]);
 
 	readings.set(code.id, `${code.text}\n${sentence}`);
-	applyLayoutReadings([document], [finding], readings);
+	const codeReadings = applyLayoutReadings([document], [finding], readings);
+	expect(codeReadings.get(code.id)).toBe(code.text);
 	applyLayoutReadings([document], [finding], readings);
 	expect(document.blocks).toHaveLength(3);
 	expect(document.blocks[0]).toBe(code);

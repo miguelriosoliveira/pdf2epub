@@ -1,0 +1,79 @@
+import { expect, it } from 'vitest';
+import { parsePageDocument, serializePageDocument } from '../../src/markdown/page-serializer.ts';
+import {
+	correctContextualComplexity,
+	formatInlineIdentifiers,
+} from '../../src/ocr/technical-prose.ts';
+
+function page(number: number, body: string) {
+	return parsePageDocument(
+		[
+			'---',
+			`page: ${number}`,
+			'status: clean',
+			'confidence: 1',
+			'flaggedBlocks: 0',
+			'continuesFromPrev: false',
+			'continuesToNext: false',
+			'---',
+			'',
+			body,
+		].join('\n'),
+	);
+}
+
+it('corrects corroborated Big O zeros and preserves zeros in other contexts', () => {
+	const first = page(
+		1,
+		[
+			'## Time Complexity',
+			'- Transfer over the network: 0(s), where time increases linearly with size.',
+			'- Transfer over a fixed link: 0(1) because the time is constant.',
+			'- Timer reading: 0(s) is shown on the display. The counter is 0.',
+			'The runtime is $0(n)$. The literal `runtime is 0(n)` documents the typo.',
+		].join('\n\n'),
+	);
+	const next = page(
+		2,
+		'The runtime is 0(1).\n\n## Measurements\n\n- Timer: 0(s) with a constant time delay.\n\n## Space Complexity',
+	);
+	const gap = page(4, 'The runtime is 0(1).');
+	correctContextualComplexity([first, next, gap]);
+	const markdown = serializePageDocument(first);
+	expect(markdown).toContain('- Transfer over the network: O(s)');
+	expect(markdown).toContain('- Transfer over a fixed link: O(1)');
+	expect(markdown).toContain('- Timer reading: 0(s) is shown on the display. The counter is 0.');
+	expect(markdown).toContain('The runtime is $O(n)$. The literal `runtime is 0(n)`');
+	const nextMarkdown = serializePageDocument(next);
+	expect(nextMarkdown).toContain('The runtime is O(1).');
+	expect(nextMarkdown).toContain('- Timer: 0(s)');
+	expect(serializePageDocument(gap)).toContain('The runtime is 0(1).');
+});
+
+it('marks program identifiers in prose and preserves code, links, and ordinary prose', () => {
+	const technical = page(
+		1,
+		[
+			'The sampleArray variable is passed to the read_chunk function.',
+			'The compiler adds a vptr that points to the vtable of the derived class.',
+			'The array `sampleArray` is documented at [sampleArray](guide.md) and https://sampleArray.test.',
+			'Inside the formula $index_value^{2}$, preserve the variable syntax.',
+			'The perimeter is a virtual method in the Shape class and its derived classes (Polygon, etc). An ordinary sentence can also mention the perimeter.',
+			'```\nclass Shape { int perimeter() { return 0; } };\nclass Polygon : Shape {};\nconst sampleArray = read_chunk();\n```',
+		].join('\n\n'),
+	);
+	const ordinary = page(2, 'I read about macOS, iPhone, and a screen name user_name.');
+	formatInlineIdentifiers([technical, ordinary]);
+	formatInlineIdentifiers([technical, ordinary]);
+	const markdown = serializePageDocument(technical);
+	expect(markdown).toContain('The `sampleArray` variable is passed to the `read_chunk` function.');
+	expect(markdown).toContain('The compiler adds a `vptr` that points to the `vtable`');
+	expect(markdown).toContain('`sampleArray` is documented at [sampleArray](guide.md)');
+	expect(markdown).toContain('https://sampleArray.test.');
+	expect(markdown).toContain('$index_value^{2}$');
+	expect(markdown).toContain('const sampleArray = read_chunk();');
+	expect(markdown).toContain('The `perimeter` is a virtual method in the Shape class');
+	expect(markdown).toContain('its derived classes (`Polygon`, etc)');
+	expect(markdown).toContain('can also mention the perimeter.');
+	expect(serializePageDocument(ordinary)).toContain('macOS, iPhone, and a screen name user_name.');
+});

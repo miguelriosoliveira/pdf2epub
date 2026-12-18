@@ -260,6 +260,7 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 		const fragment = damaged?.blocks.find(block => block.kind === 'code');
 		expect(fragment?.text).toMatch(/sum\s*\+=\s*items\s*\[i\]/);
 		expect(fragment?.text).toMatch(/product\s*\*=\s*items\s*\[i\]/);
+		expect(fragment?.text).toContain('O(N?)');
 		expect(fragment?.confidence.flagged).toBe(true);
 		expect(fragment?.confidence.reasons, fragment?.text).toContain('code:verify');
 		const repaired = clean?.blocks.find(block => block.kind === 'code');

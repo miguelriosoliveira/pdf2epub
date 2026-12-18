@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { repairFlaggedBlocks } from '../llm/repair.ts';
 import { FIGURE_ASSET_NAME } from '../markdown/book-markdown.ts';
+import { MATH_FRACTION_CSS } from '../markdown/math.ts';
 import {
 	formatPageFilename,
 	loadAllPageDocuments,
@@ -182,6 +183,7 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 	}
 	.markdown-preview h1, .markdown-preview h2, .markdown-preview h3 { line-height: 1.25; }
 	.markdown-preview .formula { text-align: center; }
+	${MATH_FRACTION_CSS}
 	.markdown-preview a { color: var(--accent); }
 	.markdown-preview img { display: block; margin-inline: auto; max-width: 100%; height: auto; }
 	.markdown-preview pre {

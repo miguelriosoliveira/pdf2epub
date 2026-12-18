@@ -87,7 +87,10 @@ function escapeTableText(text: string): string {
 }
 
 /** Convert a structured OCR table to the small XHTML subset the EPUB builder accepts. */
-export function sanitizeHtmlTable(html: string): string | undefined {
+export function sanitizeHtmlTable(
+	html: string,
+	renderCellText?: (escaped: string) => string,
+): string | undefined {
 	const source = html.trim();
 	if (!/^<table\b[^>]*>[\s\S]*<\/table>$/i.test(source)) return undefined;
 	const stack: string[] = [];
@@ -96,7 +99,12 @@ export function sanitizeHtmlTable(html: string): string | undefined {
 	for (const token of source.match(/<[^>]*>|[^<]+|</g) ?? []) {
 		if (!token.startsWith('<')) {
 			if (!stack.length && token.trim()) return undefined;
-			result.push(escapeTableText(token));
+			const escaped = escapeTableText(token);
+			const inCell = stack.includes('td') || stack.includes('th');
+			const literal = stack.some(
+				tag => tag === 'code' || tag === 'pre' || tag === 'sup' || tag === 'sub',
+			);
+			result.push(renderCellText && inCell && !literal ? renderCellText(escaped) : escaped);
 			continue;
 		}
 		const tag = token.match(/^<(\/?)([a-z]+)([\s\S]*?)>$/i);

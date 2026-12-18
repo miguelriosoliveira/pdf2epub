@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import JSZip from 'jszip';
 import { createBookMarkdown, renderMathBlock } from '../markdown/book-markdown.ts';
 import { escapeXml, sanitizeHtmlTable } from '../markdown/html-table.ts';
+import { MATH_FRACTION_CSS, renderEscapedPowers, renderPowers } from '../markdown/math.ts';
 import { loadAllPageDocuments, readBookManifest } from '../markdown/page-serializer.ts';
 import { indentCodeContinuation, unclosedBraceDepth } from '../nlp/code-structure.ts';
 import {
@@ -206,7 +207,7 @@ function renderNumberedCode(escapedCode: string): string {
 }
 
 function renderTableXhtml(markdown: string): string {
-	const htmlTable = sanitizeHtmlTable(markdown);
+	const htmlTable = sanitizeHtmlTable(markdown, renderEscapedPowers);
 	const comparisonTable = htmlTable?.match(
 		/^<table>\s*<thead><tr><th>([^<]*)<\/th><th>([^<]*)<\/th><\/tr><\/thead>\s*<tbody><tr>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<\/tr><\/tbody>\s*<\/table>$/,
 	);
@@ -244,7 +245,7 @@ function renderTableXhtml(markdown: string): string {
 			.split(/<br\s*\/?\s*>/i)
 			.map(value => {
 				const code = value.match(/^`([^`]*)`$/);
-				return code?.[1] !== undefined ? `<code>${escapeXml(code[1])}</code>` : escapeXml(value);
+				return code?.[1] !== undefined ? `<code>${escapeXml(code[1])}</code>` : renderPowers(value);
 			})
 			.join('<br />');
 	const headerCells = rows[0] ?? [];
@@ -433,6 +434,8 @@ const DEFAULT_STYLES_CSS = [
 	'\tborder-left: 0.18em solid currentColor;',
 	'}',
 	'.formula { text-align: center; }',
+	MATH_FRACTION_CSS,
+	'code { font-family: monospace; }',
 	'pre.numbered-code {',
 	'\tcounter-reset: code-line;',
 	'\toverflow-x: auto;',

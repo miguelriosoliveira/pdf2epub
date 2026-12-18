@@ -3,6 +3,7 @@ import type { PageDocument } from '../types/domain.ts';
 import type { HeadingStyleSchema } from './heading-hierarchy.ts';
 
 const LIST_MARKER = /^(?:[-*+•]|\d{1,9}[.)])[ \t]+/u;
+const EXERCISE_MARKER = /^\d{1,3}(?:\.\d{1,3})+[ \t]+/u;
 const LABEL = /^([^:*_`\\\r\n]{3,84}:)[ \t]+(\S[\s\S]*)$/u;
 const QUOTED_EXAMPLE = /^[\p{L}][\p{L} -]{1,32}:[ \t]+(?:"[^\r\n]+"|“[^\r\n]+”)$/u;
 
@@ -17,20 +18,32 @@ export const ProseStyleSchema = z.object({
 type ProseStyle = z.infer<typeof ProseStyleSchema>;
 type HeadingStyle = z.infer<typeof HeadingStyleSchema>;
 
-function listLabel(source: string) {
-	const lead = LIST_MARKER.exec(source)?.[0];
+function proseLabel(source: string) {
+	const exercise = EXERCISE_MARKER.exec(source)?.[0];
+	const lead = exercise ?? LIST_MARKER.exec(source)?.[0];
 	const match = lead ? LABEL.exec(source.slice(lead.length)) : null;
 	return lead && match?.[1] && match[2] && /\p{L}/u.test(match[1]) && !/\][([]/.test(match[1])
-		? { marker: lead.trim(), text: match[1], after: match[2] }
+		? {
+				marker: lead.trim(),
+				text: match[1],
+				after: match[2],
+				...(exercise ? { exercise: true } : {}),
+			}
 		: undefined;
 }
 
 export function selectProseStyleProbes(documents: readonly PageDocument[]) {
 	return documents.flatMap(document =>
 		document.blocks.flatMap(block => {
-			if (block.kind !== 'paragraph' || block.bbox.width <= 0 || block.bbox.height <= 0) return [];
-			const label = listLabel(block.text);
+			if (block.bbox.width <= 0 || block.bbox.height <= 0) return [];
+			const label = proseLabel(block.text);
+			if (
+				block.kind !== 'paragraph' &&
+				!(block.kind === 'heading' && block.headingLevel === 2 && label?.exercise)
+			)
+				return [];
 			const quote =
+				block.kind === 'paragraph' &&
 				!LIST_MARKER.test(block.text) &&
 				!/^(?:>|!\[)/.test(block.text) &&
 				block.bbox.width >= 0.45 &&
@@ -107,11 +120,23 @@ export function applyProseStyles(
 	const italics = new Set(headings.filter(style => style.italic).map(style => style.id));
 	for (const { frontmatter, blocks } of documents) {
 		for (const block of blocks) {
+			const style = styles.get(block.id);
+			const label =
+				style?.page === frontmatter.page && style.label ? proseLabel(block.text) : undefined;
+			if (
+				label?.exercise &&
+				style?.label === 'bold' &&
+				(block.kind === 'paragraph' || (block.kind === 'heading' && block.headingLevel === 2))
+			) {
+				block.kind = 'paragraph';
+				delete block.headingLevel;
+				block.text = `${label.marker} **${label.text}** ${label.after}`;
+				continue;
+			}
 			if (block.kind === 'heading' && (block.headingLevel ?? 0) >= 3 && italics.has(block.id)) {
 				if (!/[*_`[\]\\]/.test(block.text)) block.text = `*${block.text}*`;
 			}
 			if (block.kind !== 'paragraph') continue;
-			const style = styles.get(block.id);
 			if (style?.page === frontmatter.page) {
 				if (style.quote && !block.text.startsWith('>')) {
 					block.text = block.text
@@ -121,8 +146,7 @@ export function applyProseStyles(
 					continue;
 				}
 				if (style.italic && QUOTED_EXAMPLE.test(block.text)) block.text = `*${block.text}*`;
-				const label = style.label && listLabel(block.text);
-				if (label) {
+				if (label && !label.exercise) {
 					const marker = style.label === 'italic' ? '_' : '**';
 					block.text = `${label.marker === '•' ? '-' : label.marker} ${marker}${label.text}${marker} ${label.after}`;
 				}

@@ -109,8 +109,9 @@ export function applyLayoutReadings(
 	documents: readonly PageDocument[],
 	findings: readonly LayoutFinding[],
 	readings: ReadonlyMap<string, string | null>,
-): void {
+): ReadonlyMap<string, string> {
 	const byId = new Map(findings.map(finding => [finding.id, finding]));
+	const codeReadings = new Map<string, string>();
 	for (const document of documents) {
 		document.blocks = document.blocks.flatMap(block => {
 			const finding = byId.get(block.id);
@@ -161,6 +162,10 @@ export function applyLayoutReadings(
 			) {
 				return [block];
 			}
+			const lastLine = whole.lastIndexOf('\n');
+			if (lastLine >= 0 && normalizedText(whole.slice(lastLine + 1)) === normalizedText(sentence)) {
+				codeReadings.set(block.id, whole.slice(0, lastLine).trimEnd());
+			}
 			return [
 				block,
 				{
@@ -174,4 +179,5 @@ export function applyLayoutReadings(
 			];
 		});
 	}
+	return codeReadings;
 }

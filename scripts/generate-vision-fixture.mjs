@@ -87,8 +87,9 @@ const table = notation => {
 	];
 };
 
+// Keep braces out of this pair: Vision can read `}` as `›`, triggering review on its own.
 const snippet = notation => [
-	pdfText('int count() {', 42, 301, true),
+	pdfText('int product = 1;', 56, 301, true),
 	pdfText('int sum = 0;', 56, 289, true),
 	pdfText('sum += items[i];', 56, 277, true),
 	pdfText('product *= items[i];', 56, 265, true),

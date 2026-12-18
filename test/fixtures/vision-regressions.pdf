@@ -173,9 +173,9 @@ BT /F1 11 Tf 218 261 Td (Constant) Tj ET
 endstream
 endobj
 27 0 obj
-<< /Length 284 >>
+<< /Length 285 >>
 stream
-BT /F2 11 Tf 42 301 Td (int count\(\) {) Tj ET
+BT /F2 11 Tf 56 301 Td (int product = 1;) Tj ET
 BT /F2 11 Tf 56 289 Td (int sum = 0;) Tj ET
 BT /F2 11 Tf 56 277 Td (sum += items[i];) Tj ET
 BT /F2 11 Tf 56 265 Td (product *= items[i];) Tj ET
@@ -184,9 +184,9 @@ BT /F2 11 Tf 56 241 Td (return sum;) Tj ET
 endstream
 endobj
 28 0 obj
-<< /Length 283 >>
+<< /Length 284 >>
 stream
-BT /F2 11 Tf 42 301 Td (int count\(\) {) Tj ET
+BT /F2 11 Tf 56 301 Td (int product = 1;) Tj ET
 BT /F2 11 Tf 56 289 Td (int sum = 0;) Tj ET
 BT /F2 11 Tf 56 277 Td (sum += items[i];) Tj ET
 BT /F2 11 Tf 56 265 Td (product *= items[i];) Tj ET
@@ -250,11 +250,11 @@ xref
 0000003319 00000 n 
 0000004164 00000 n 
 0000005008 00000 n 
-0000005344 00000 n 
-0000005679 00000 n 
-0000006113 00000 n 
+0000005345 00000 n 
+0000005681 00000 n 
+0000006115 00000 n 
 trailer
 << /Size 31 /Root 1 0 R >>
 startxref
-6569
+6571
 %%EOF

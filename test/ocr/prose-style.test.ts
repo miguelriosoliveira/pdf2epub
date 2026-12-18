@@ -126,3 +126,22 @@ it('keeps the numbered marker and formats the label or complete quoted example',
 		'*Example: "Can you describe a project?"*',
 	]);
 });
+
+it('formats visually confirmed exercise labels as prose and preserves unconfirmed headings', () => {
+	const document = page([
+		['heading', '2.4 Rotation: Explain how the matrix is rotated.'],
+		['heading', '2.5 An actual heading: Cases and examples'],
+	]);
+	for (const block of document.blocks) block.headingLevel = 2;
+	expect(selectProseStyleProbes([document])).toHaveLength(2);
+	applyProseStyles(
+		[document],
+		[{ id: 'p4-b1', page: 4, kind: 'prose-style', quote: false, label: 'bold' }],
+		[],
+	);
+	expect(document.blocks).toMatchObject([
+		{ kind: 'paragraph', text: '2.4 **Rotation:** Explain how the matrix is rotated.' },
+		{ kind: 'heading', headingLevel: 2 },
+	]);
+	expect(document.blocks[0]?.headingLevel).toBeUndefined();
+});

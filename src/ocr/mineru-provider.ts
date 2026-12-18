@@ -22,6 +22,7 @@ import { applyGlmReading, selectGlmCrops } from './glm-ocr.ts';
 import {
 	applyHeadingHierarchy,
 	HeadingStyleSchema,
+	headingContextPages,
 	selectHeadingProbes,
 } from './heading-hierarchy.ts';
 import {
@@ -35,6 +36,7 @@ import { importMineruArchive } from './mineru-import.ts';
 import { PDF_HELPER, prepareOcrModels } from './model-setup.ts';
 import { applyProseStyles, ProseStyleSchema, selectProseStyleProbes } from './prose-style.ts';
 import type { OcrRecognizeOptions, RenderPageImageOptions } from './provider.ts';
+import { correctContextualComplexity, formatInlineIdentifiers } from './technical-prose.ts';
 
 const RUNTIME_DIR = fileURLToPath(new URL('../../.cache/', import.meta.url));
 const readingsSchema = z.array(z.object({ id: z.string(), text: z.string().nullable() }));
@@ -95,13 +97,22 @@ export class MineruOcrProvider {
 		]);
 	}
 
-	private async inspectLayout(pdfPath: string, documents: readonly PageDocument[], dir: string) {
+	private async inspectLayout(
+		pdfPath: string,
+		documents: readonly PageDocument[],
+		dir: string,
+		headingsOnly = false,
+	) {
 		const probes = [
-			...selectLayoutProbes(documents),
-			...selectCodeLineProbes(documents),
-			...selectCodeIndentationProbes(documents),
 			...selectHeadingProbes(documents),
-			...selectProseStyleProbes(documents),
+			...(headingsOnly
+				? []
+				: [
+						...selectLayoutProbes(documents),
+						...selectCodeLineProbes(documents),
+						...selectCodeIndentationProbes(documents),
+						...selectProseStyleProbes(documents),
+					]),
 		];
 		if (!probes.length) return [];
 		const request = join(dir, 'layout-jobs.json');
@@ -115,6 +126,35 @@ export class MineruOcrProvider {
 			response,
 		]);
 		return findingsSchema.parse(JSON.parse(await readFile(response, 'utf8')));
+	}
+
+	private async readMineruPages(
+		mineru: string,
+		pdfPath: string,
+		archivePath: string,
+		pages: readonly number[],
+		all = false,
+	) {
+		await runLocalOcr(
+			'MinerU Standard',
+			mineru,
+			[
+				'parse',
+				pdfPath,
+				'--tier',
+				'standard',
+				'--ocr-mode',
+				'ocr',
+				'--pages',
+				all ? 'all' : pages.join(','),
+				'--format',
+				'zip',
+				'-o',
+				archivePath,
+			],
+			{ showProgress: true },
+		);
+		return importMineruArchive(await readFile(archivePath), pages);
 	}
 
 	async renderPageImage({ pdfPath, ...job }: RenderPageImageOptions): Promise<string> {
@@ -151,27 +191,14 @@ export class MineruOcrProvider {
 		await prepareOcrModels(mineru, this.glmPython);
 		const dir = await mkdtemp(join(tmpdir(), 'pdf2epub-mineru-'));
 		try {
-			const archivePath = join(dir, 'mineru.zip');
-			await runLocalOcr(
-				'MinerU Standard',
+			const { documents, assets } = await this.readMineruPages(
 				mineru,
-				[
-					'parse',
-					pdfPath,
-					'--tier',
-					'standard',
-					'--ocr-mode',
-					'ocr',
-					'--pages',
-					requested === 'all' ? 'all' : pages.join(','),
-					'--format',
-					'zip',
-					'-o',
-					archivePath,
-				],
-				{ showProgress: true },
+				pdfPath,
+				join(dir, 'mineru.zip'),
+				pages,
+				requested === 'all',
 			);
-			const { documents, assets } = await importMineruArchive(await readFile(archivePath), pages);
+			correctContextualComplexity(documents);
 			options.onPageProgress?.(documents.length, pages.length);
 
 			const findings = await this.inspectLayout(pdfPath, documents, dir);
@@ -220,19 +247,34 @@ export class MineruOcrProvider {
 				});
 				const raw: unknown = JSON.parse(await readFile(response, 'utf8'));
 				const readings = new Map(readingsSchema.parse(raw).map(result => [result.id, result.text]));
-				for (const { block } of crops) applyGlmReading(block, readings.get(block.id) ?? null);
-				applyLayoutReadings(documents, layout, readings);
+				const codeReadings = applyLayoutReadings(documents, layout, readings);
+				for (const { block } of crops)
+					applyGlmReading(block, codeReadings.get(block.id) ?? readings.get(block.id) ?? null);
 				applyCodeLineReadings(documents, codeLines, readings);
 			}
 
 			applyCodeIndentation(documents, codeIndentation);
 			const headings = findings.filter(finding => finding.kind === 'heading');
-			applyHeadingHierarchy(documents, headings);
+			const priorPages = headingContextPages(documents, headings);
+			let headingDocuments = documents;
+			if (priorPages.length) {
+				const context = await this.readMineruPages(
+					mineru,
+					pdfPath,
+					join(dir, 'heading-context.zip'),
+					priorPages,
+				);
+				const contextStyles = await this.inspectLayout(pdfPath, context.documents, dir, true);
+				headingDocuments = [...context.documents, ...documents];
+				headings.push(...contextStyles.filter(style => style.kind === 'heading'));
+			}
+			applyHeadingHierarchy(headingDocuments, headings);
 			applyProseStyles(
 				documents,
 				findings.filter(finding => finding.kind === 'prose-style'),
 				headings,
 			);
+			formatInlineIdentifiers(documents);
 			for (const { blocks, frontmatter } of documents) {
 				frontmatter.flaggedBlocks = blocks.filter(block => block.confidence.flagged).length;
 				if (frontmatter.flaggedBlocks) {

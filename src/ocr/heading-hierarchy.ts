@@ -13,6 +13,25 @@ export const HeadingStyleSchema = z.object({
 });
 type HeadingStyle = z.infer<typeof HeadingStyleSchema>;
 
+export function headingContextPages(
+	documents: readonly PageDocument[],
+	styles: readonly HeadingStyle[],
+): number[] {
+	const selected = new Set(documents.map(document => document.frontmatter.page));
+	const italicHeadings = new Set(
+		styles.filter(style => style.italic && !style.triangle).map(style => style.id),
+	);
+	return documents.flatMap(({ frontmatter: { page }, blocks }) => {
+		if (page <= 1 || selected.has(page - 1)) return [];
+		const heading = blocks.find(block => block.kind === 'heading');
+		return heading?.headingLevel === 2 &&
+			!SECTION_MARKER.test(heading.text) &&
+			italicHeadings.has(heading.id)
+			? [page - 1]
+			: [];
+	});
+}
+
 export function selectHeadingProbes(documents: readonly PageDocument[]) {
 	return documents.flatMap(document =>
 		document.blocks.flatMap(block =>

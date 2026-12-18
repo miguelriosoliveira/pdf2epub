@@ -13,7 +13,7 @@ import type { OcrPageResult, PageDocument } from '../../src/types/domain.ts';
 import { createTempDir } from '../support/temporary-directory.ts';
 
 describe('EPUB 3 stitching and archive builder', () => {
-	it('preserves reviewed heading levels, Markdown formatting, and mathematical scripts', async () => {
+	it('preserves reviewed headings, inline code, and typeset math in the EPUB', async () => {
 		const workspace = createTempDir();
 		const now = new Date().toISOString();
 		const page = parsePageDocument(
@@ -35,10 +35,15 @@ describe('EPUB 3 stitching and archive builder', () => {
 				'',
 				'> An _aside_: $\\log_{2}N = k -> 2^k = N$.',
 				'',
-				'Use `x^n` in code.',
+				'Use `sampleArray` to store $\\frac{N}{4}$ elements, or use `x^n` in code.',
+				'',
+				'The sum is $X + \\frac{x}{2} + \\frac{x}{4} + \\frac{x}{8} + \\ldots + 1$.',
+				'',
+				'A compound fraction is $\\frac{x+1}{2}$.',
 				'',
 				'```',
-				'$2^{4} = 16 -> \\log_{2}16 = 4$',
+				'$2^{4} = 16 -> \\log_{2}16 = 4$ $\\log_{2}N = k -> 2^k = N$',
+				'$\\frac{1}{2}$',
 				'```',
 			].join('\n'),
 		);
@@ -70,7 +75,24 @@ describe('EPUB 3 stitching and archive builder', () => {
 		expect(chapter).toContain('<blockquote>');
 		expect(chapter).toContain('<em>aside</em>: log<sub>2</sub>N = k → 2<sup>k</sup> = N.');
 		expect(chapter).toContain('<code>x^n</code>');
+		expect(chapter).toContain(
+			'<code>sampleArray</code> to store <span class="math-fraction-inline"><sup>N</sup>⁄<sub>4</sub></span> elements',
+		);
+		expect(chapter).toContain(
+			`The sum is X + ${[2, 4, 8].map(n => `<span class="math-fraction-inline"><sup>x</sup>⁄<sub>${n}</sub></span>`).join(' + ')} + … + 1.`,
+		);
+		expect(chapter).toContain(
+			'A compound fraction is <span class="math-fraction"><span>x+1</span><span>2</span></span>.',
+		);
 		expect(chapter).toContain('<p class="formula">2<sup>4</sup> = 16 → log<sub>2</sub>16 = 4</p>');
+		expect(chapter).toContain('<p class="formula">log<sub>2</sub>N = k → 2<sup>k</sup> = N</p>');
+		expect(chapter).toContain(
+			'<p class="formula"><span class="math-fraction"><span>1</span><span>2</span></span></p>',
+		);
+		const css = await zip.file('OEBPS/styles.css')?.async('string');
+		expect(css).toContain('.math-fraction-inline { white-space: nowrap; }');
+		expect(css).toContain('.math-fraction > span:first-child');
+		expect(css).toContain('code { font-family: monospace; }');
 	});
 
 	it('stitches cross-page paragraphs, splits chapters at headings, and outputs valid EPUB zip', async () => {

@@ -8,6 +8,7 @@ import {
 	figureAssetPath,
 } from '../nlp/figure-detector.ts';
 import type { BlockKind, NormalizedBBox, PageDocument, TextBlock } from '../types/domain.ts';
+import { alignTechnicalExample } from './technical-examples.ts';
 
 const coordinate = z.number().min(0).max(1);
 const boxSchema = z
@@ -43,8 +44,7 @@ const documentSchema = z.object({
 });
 
 export type MineruAsset =
-	| { path: string; data: Uint8Array }
-	| { path: string; page: number; crop?: NormalizedBBox };
+	{ path: string; data: Uint8Array } | { path: string; page: number; crop?: NormalizedBBox };
 
 const PAGE_BOUNDS: NormalizedBBox = { x: 0, y: 0, width: 1, height: 1 };
 
@@ -60,7 +60,7 @@ function inlineEquation(tex: string): string {
 		.replace(/\\(?:log|min|max)\b/g, value => value.slice(1))
 		.replace(/\\ldots\b/g, '…')
 		.replace(
-			/\\(?:theta|Theta|Omega|omega|times|to|leq|geq)\b\s*/g,
+			/\\(?:theta|Theta|Omega|omega|times|to|leq|geq)\b/g,
 			value =>
 				({
 					theta: 'θ',
@@ -79,6 +79,16 @@ function inlineEquation(tex: string): string {
 function blockText(block: MineruBlock): string {
 	if (typeof block.content === 'string') {
 		return block.type === 'equation_inline' ? inlineEquation(block.content) : block.content;
+	}
+	if (block.type === 'algorithm_body') {
+		const children = block.content.filter(
+			child => typeof child.content !== 'string' || child.content.trim(),
+		);
+		if (children.length > 1 && children.every(child => child.type === 'equation_inline')) {
+			const expressions = children.map(blockText);
+			if (expressions.every(expression => /^\$[^$\r\n]+\$$/.test(expression)))
+				return expressions.join('\n');
+		}
 	}
 	const separator = ['index', 'list'].includes(block.type) ? '\n' : '';
 	return block.content.map(blockText).join(separator);
@@ -295,7 +305,12 @@ export async function importMineruArchive(
 						await addFigure(part, partBox);
 					} else {
 						const code = ['code_body', 'algorithm_body', 'code'].includes(part.type);
-						addBlock(code ? 'code' : 'paragraph', blockText(part), partBox);
+						const text = blockText(part);
+						addBlock(
+							code ? 'code' : 'paragraph',
+							part.type === 'code_body' ? alignTechnicalExample(text) : text,
+							partBox,
+						);
 					}
 				}
 				continue;

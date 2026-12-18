@@ -7,6 +7,7 @@ import { readBookManifest, readPageFile } from '../../src/markdown/page-serializ
 import { createOcrProvider } from '../../src/ocr/index.ts';
 import { runLocalOcr } from '../../src/ocr/local-runner.ts';
 import { importMineruArchive } from '../../src/ocr/mineru-import.ts';
+import { renderMarkdownPreview } from '../../src/web/markdown-preview.ts';
 import { createTempDir } from '../support/temporary-directory.ts';
 
 vi.mock('../../src/ocr/local-runner.ts', () => ({ runLocalOcr: vi.fn() }));
@@ -18,7 +19,8 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 	const code = '    shifted >>= 1;\n    return shifted;';
 	const separator = '    print(left + "", " + right);';
 	const table =
-		'<table><tr><th colspan="2">Result</th></tr><tr><td>A</td><td>&gt; B</td></tr></table>';
+		'<table><tr><th colspan="2">Result</th></tr><tr><td><span>2^{1}</span></td><td>&gt; B</td></tr><tr><td><code>2^1</code></td><td>Literal code</td></tr></table>';
+	const expectedTable = table.replace('2^{1}', '2<sup>1</sup>');
 	const zip = new JSZip();
 	zip.file(
 		'middle_json.json',
@@ -30,7 +32,7 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 					page_idx: 1,
 					blocks: [
 						{ type: 'header', bbox: box, content: 'Running header' },
-						{ type: 'paragraph_title', bbox: box, content: 'Algorithms' },
+						{ type: 'paragraph_title', bbox: [0.08, 0.12, 0.38, 0.137], content: 'Algorithms' },
 						{ type: 'text', bbox: box, content: 'The runtime is 0(n²) or 0(1).' },
 						{ type: 'code', bbox: box, content: [{ type: 'code_body', content: code }] },
 						{ type: 'code', bbox: box, content: [{ type: 'code_body', content: separator }] },
@@ -49,6 +51,23 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 		}),
 	);
 	zip.file('images/figure.jpg', 'figure bytes');
+	const contextZip = new JSZip();
+	contextZip.file(
+		'middle_json.json',
+		JSON.stringify({
+			schema: 'docvortex.middle',
+			schema_version: '2.0',
+			pages: [
+				{
+					page_idx: 0,
+					blocks: [
+						{ type: 'paragraph_title', bbox: [0.08, 0.2, 0.4, 0.23], content: '▶ Concepts' },
+						{ type: 'paragraph_title', bbox: [0.08, 0.6, 0.36, 0.62], content: 'Tools' },
+					],
+				},
+			],
+		}),
+	);
 
 	vi.mocked(runLocalOcr).mockImplementation(async (operation, _, args) => {
 		const output = args.at(-1);
@@ -57,6 +76,7 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 		if (operation === 'MinerU model check') return 'weights present';
 		if (!output) throw new Error(`Missing output for ${operation}`);
 		if (operation === 'MinerU Standard') {
+			const context = output.endsWith('heading-context.zip');
 			expect(args).toEqual([
 				'parse',
 				pdf,
@@ -65,17 +85,56 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 				'--ocr-mode',
 				'ocr',
 				'--pages',
-				'2',
+				context ? '1' : '2',
 				'--format',
 				'zip',
 				'-o',
 				output,
 			]);
-			await writeFile(output, await zip.generateAsync({ type: 'nodebuffer' }));
+			await writeFile(
+				output,
+				await (context ? contextZip : zip).generateAsync({ type: 'nodebuffer' }),
+			);
 		} else if (operation === 'PDF layout probe') {
+			const requestPath = args.at(-2);
+			if (!requestPath) throw new Error('Missing layout jobs');
+			const jobs = JSON.parse(await readFile(requestPath, 'utf8'));
+			if (jobs[0]?.page === 1) {
+				expect(jobs.map((job: { id: string }) => job.id)).toEqual(['p1-b2', 'p1-b3']);
+				await writeFile(
+					output,
+					JSON.stringify([
+						{
+							id: 'p1-b2',
+							page: 1,
+							kind: 'heading',
+							triangle: true,
+							italic: false,
+							stemHeight: 0.012,
+						},
+						{
+							id: 'p1-b3',
+							page: 1,
+							kind: 'heading',
+							triangle: false,
+							italic: false,
+							stemHeight: 0.009,
+						},
+					]),
+				);
+				return '';
+			}
 			await writeFile(
 				output,
 				JSON.stringify([
+					{
+						id: 'p2-b1',
+						page: 2,
+						kind: 'heading',
+						triangle: false,
+						italic: true,
+						stemHeight: 0.008,
+					},
 					{
 						id: 'p2-b4',
 						page: 2,
@@ -113,6 +172,7 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 		stats: { flaggedPages: 1, totalFlaggedBlocks: 1 },
 	});
 	const page = readPageFile(bookDir, 2);
+	expect(page.blocks[0]).toMatchObject({ text: '*Algorithms*', headingLevel: 4 });
 	expect(page.frontmatter.runningHeaders).toEqual(['Running header']);
 	expect(page.blocks.map(block => block.kind)).toEqual([
 		'heading',
@@ -142,7 +202,9 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 	const epub = await JSZip.loadAsync(await readFile(epubPath));
 	const chapter = await epub.file('OEBPS/chapter-001.xhtml')?.async('string');
 	expect(chapter).toContain('    shifted &gt;&gt;= 1;');
-	expect(chapter).toContain(table);
+	expect(chapter).toContain('<h4><em>Algorithms</em></h4>');
+	expect(chapter).toContain(expectedTable);
+	expect(renderMarkdownPreview(table)).toContain(expectedTable);
 	expect(chapter).toContain('figures/page-0002-figure-01.jpg');
 	expect(await epub.file('OEBPS/figures/page-0002-figure-01.jpg')?.async('string')).toBe(
 		'figure bytes',
