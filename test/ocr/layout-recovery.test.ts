@@ -103,3 +103,32 @@ it('adds a separately corroborated prose line between its code and the following
 	});
 	expect(document.blocks[2]).toBe(heading);
 });
+
+it('separates a page-final paragraph only when the whole reading and the tail crop agree', () => {
+	const code = block('p1-b1', 'code', 'int compute() {\n    return 42;\n}', {
+		x: 0.1,
+		y: 0.2,
+		width: 0.8,
+		height: 0.68,
+	});
+	const document = page([code]);
+	expect(selectLayoutProbes([document])).toMatchObject([
+		{ kind: 'trailing-text', lineHasText: [true, true, true] },
+	]);
+	const sentence = 'This is the final paragraph. It takes O(1) time.';
+	const finding = { id: code.id, page: 1, kind: 'trailing-text', region: bbox } as const;
+	const readings = new Map([
+		[code.id, `\`\`\`java\n${code.text}\n\n${sentence}\n\`\`\``],
+		[`${code.id}-tail`, sentence.replace('O(1)', 'O(n)')],
+	]);
+	applyLayoutReadings([document], [finding], readings);
+	expect(document.blocks).toEqual([code]);
+	readings.set(`${code.id}-tail`, sentence.replace('. It', '.\nIt'));
+	const result = applyLayoutReadings([document], [finding], readings);
+	expect(result.get(code.id)).toBe(code.text);
+	expect(document.blocks[1]).toMatchObject({
+		kind: 'paragraph',
+		text: sentence,
+		confidence: { flagged: true },
+	});
+});

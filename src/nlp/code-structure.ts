@@ -78,7 +78,11 @@ export function codeContinuationPairs(documents: readonly PageDocument[]) {
 			currentCode?.kind === 'code' &&
 			previousCode.bbox.y + previousCode.bbox.height >= 0.85 &&
 			currentCode.bbox.y <= 0.16 &&
-			unclosedBraceDepth(previousCode.text) > 0
+			(unclosedBraceDepth(previousCode.text) > 0 ||
+				// A listing can break between a function's introductory comment
+				// and its declaration, even when the preceding braces balance.
+				(/\*\/\s*$/.test(previousCode.text) &&
+					current.frontmatter.leadingCodeLine === previousCode.text.split('\n').length + 1))
 		) {
 			return [{ previous, current, previousCode, currentCode }];
 		}

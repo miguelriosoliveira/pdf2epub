@@ -36,6 +36,25 @@ function finding(...indices: number[]) {
 	};
 }
 
+it('changes a repeated bit only when GLM and the measured glyph count agree', () => {
+	const original = 'Value: x = 1000000000, shift = 3';
+	const corrected = 'Value: x = 100000000, shift = 3';
+	const document = page(original);
+	expect(selectCodeLineProbes([document])).toMatchObject([{ targets: [0] }]);
+	for (const [digits, reading] of [
+		[10, corrected],
+		[9, corrected.replace('3', '4')],
+		[9, corrected],
+	] as const) {
+		const sample = page(original);
+		const probe = { ...finding(0), rows: [{ index: 0, region: bbox, binaryDigits: digits }] };
+		applyCodeLineReadings([sample], [probe], new Map([['p1-b1-line-0', reading]]));
+		const accepted = digits === 9 && reading === corrected;
+		expect(sample.blocks[0]?.text).toBe(accepted ? corrected : original);
+		expect(sample.blocks[0]?.confidence.flagged).toBe(!accepted);
+	}
+});
+
 it('verifies shifts independently and retains the whole-block fallback without aligned rows', () => {
 	const text = '  a >>= 1;\r\n\r\n    b>>=2;\r\n  c >>= 3;';
 	const document = page(text);

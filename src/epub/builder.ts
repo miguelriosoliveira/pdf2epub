@@ -21,6 +21,7 @@ export interface EpubParagraphItem {
 	kind: 'heading' | 'paragraph' | 'code' | 'table' | 'figure';
 	text: string;
 	headingLevel?: number | undefined;
+	firstLine?: number;
 	sourcePages: number[];
 }
 
@@ -120,6 +121,9 @@ export function stitchPagesAndGroupChapters(
 					kind: itemKind,
 					text: block.kind === 'code' ? block.text.trimEnd() : block.text.trim(),
 					...(itemKind === 'heading' ? { headingLevel: block.headingLevel ?? 1 } : {}),
+					...(isFirstBlockOnPage && itemKind === 'code' && pageDoc.frontmatter.leadingCodeLine
+						? { firstLine: pageDoc.frontmatter.leadingCodeLine }
+						: {}),
 					sourcePages: [pageDoc.frontmatter.page],
 				});
 			}
@@ -198,12 +202,25 @@ function renderParagraphOrTocXhtml(text: string): string {
 	return bookMarkdown.render(text).trimEnd();
 }
 
-function renderNumberedCode(escapedCode: string): string {
+function renderNumberedCode(escapedCode: string, firstLine = 1): string {
+	const start = firstLine > 1 ? ` style="counter-reset: code-line ${firstLine - 1}"` : '';
 	const lines = escapedCode
 		.split(/\r?\n/)
 		.map(line => `<span class="code-line">${line}</span>`)
 		.join('\n');
-	return `<pre class="numbered-code"><code>${lines}</code></pre>`;
+	return `<pre class="numbered-code"${start}><code>${lines}</code></pre>`;
+}
+
+function renderListing(text: string, firstLine?: number): string {
+	const math = renderMathBlock(text);
+	if (math) return math;
+	// OCR also uses fences to preserve columns in arithmetic and derivations.
+	const sum = /^ *\d+(\n[+-] +\d+)+\n= +\d+$/.test(text);
+	const derivation = text.split('\n').every(line => /^O\([^;{}]+\)$/.test(line));
+	const series = /^\([^)]+\)(?: \+ (?:\([^)]+\)|\.\.\.|…)){2,}$/.test(text);
+	if (!firstLine && (sum || derivation || series))
+		return `<pre><code>${escapeXml(text)}</code></pre>`;
+	return renderNumberedCode(escapeXml(text), firstLine);
 }
 
 function renderTableXhtml(markdown: string): string {
@@ -273,7 +290,7 @@ function renderChapterXhtml(chapter: EpubChapter, language: string): string {
 				return renderFigureXhtml(item.text);
 			}
 			if (item.kind === 'code') {
-				return renderMathBlock(item.text) ?? `\t\t${renderNumberedCode(escapeXml(item.text))}`;
+				return `\t\t${renderListing(item.text, item.firstLine)}`;
 			}
 			if (item.kind === 'table') {
 				return renderTableXhtml(item.text);
@@ -436,9 +453,9 @@ const DEFAULT_STYLES_CSS = [
 	'.formula { text-align: center; }',
 	MATH_FRACTION_CSS,
 	'code { font-family: monospace; }',
+	'pre { overflow-x: auto; }',
 	'pre.numbered-code {',
 	'\tcounter-reset: code-line;',
-	'\toverflow-x: auto;',
 	'}',
 	'.numbered-code .code-line::before {',
 	'\tcounter-increment: code-line;',

@@ -151,3 +151,48 @@ it('aligns a one-column OCR drift in technical examples while keeping ordinary c
 		code,
 	]);
 });
+
+it('places a displaced figure after its explanation only in an unambiguous single column', async () => {
+	const diagram = block(
+		'image',
+		[block('image_body', '', [0.3, 0.6, 0.7, 0.7])],
+		[0.3, 0.6, 0.7, 0.7],
+	);
+	const intro = block('text', 'Before', [0.1, 0.1, 0.9, 0.18]);
+	const explanation = block('text', 'Explanation', [0.1, 0.4, 0.9, 0.5]);
+	const column = block('text', 'Other column', [0.72, 0.4, 0.99, 0.8]);
+	const { documents } = await importPages({
+		1: [intro, diagram, explanation],
+		2: [intro, diagram, column],
+	});
+	expect(documents[0]?.blocks.slice(-2).map(b => b.text)).toEqual([
+		'Explanation',
+		expect.stringContaining('![Figure'),
+	]);
+	expect(documents[1]?.blocks.at(-1)?.text).toBe('Other column');
+});
+
+it('keeps detached subscript tokens with their base and aligns vertical arithmetic', async () => {
+	const { documents } = await importPages({
+		3: [
+			block(
+				'text',
+				[
+					block('text', 'Compare itemCount', titleBox),
+					block('equation_inline', '_{x}', titleBox),
+					block('text', ' with ', titleBox),
+					block('equation_inline', 'k_{2}', titleBox),
+					block('text', ' .', titleBox),
+				],
+				titleBox,
+			),
+			block('code', [block('code_body', '001\n+ 010\n= 011', titleBox)], titleBox),
+			block('code', [block('code_body', '001\n+ 010\nend', titleBox)], titleBox),
+		],
+	});
+	expect(documents[0]?.blocks.map(b => b.text)).toEqual([
+		'Compare $itemCount_{x}$ with $k_{2}$.',
+		'  001\n+ 010\n= 011',
+		'001\n+ 010\nend',
+	]);
+});

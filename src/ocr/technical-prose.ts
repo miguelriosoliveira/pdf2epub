@@ -11,7 +11,7 @@ const RUNTIME_ZERO = new RegExp(
 	'giu',
 );
 const PROSE_TOKEN =
-	/(`+)[^`\r\n]*\1|\$[^$\r\n]+\$|!?\[[^\]\r\n]*\]\([^\r\n)]*\)|(?:https?:\/\/|www\.)\S+|(?<![\p{L}\p{N}_])([A-Za-z][\w]*)(?![\p{L}\p{N}_])/gu;
+	/(`+)[^`\r\n]*\1|\$[^$\r\n]+\$|!?\[[^\]\r\n]*\]\([^\r\n)]*\)|(?:https?:\/\/|www\.)\S+|(?<![\p{L}\p{N}_])([A-Za-z]\w*(?:\.[A-Za-z]\w*)?)(?![\p{L}\p{N}_])/gu;
 const PROGRAMMING_CONTEXT =
 	/\b(?:arrays?|class(?:es)?|functions?|variables?|pointers?|arguments?|parameters?|code|methods?|elements?|compiler)\b/i;
 const CPP_CONTEXT = /\b(?:virtual|derived|compiler)\b|\bC\+\+/i;
@@ -54,17 +54,39 @@ export function correctContextualComplexity(documents: readonly PageDocument[]):
 	}
 }
 
+function formatExamplePairs(blocks: PageDocument['blocks']) {
+	for (const [index, input] of blocks.entries()) {
+		const output = blocks[index + 1];
+		if (
+			input.kind !== 'code' ||
+			output?.kind !== 'paragraph' ||
+			input.confidence.flagged ||
+			output.confidence.flagged
+		)
+			continue;
+		const args = /^Input:\s+(\w+\s*=\s*-?\d+(?:,\s*\w+\s*=\s*-?\d+)*)$/i.exec(input.text);
+		const result = /^Output:\s+(\w+\s*=\s*-?\d+)$/i.exec(output.text);
+		if (!args?.[1] || !result?.[1]) continue;
+		input.kind = 'paragraph';
+		input.text = input.text.replace(args[1], '`$&`');
+		output.text = output.text.replace(result[1], '`$&`');
+	}
+}
+
 export function formatInlineIdentifiers(documents: readonly PageDocument[]): void {
 	for (const { blocks } of documents) {
+		formatExamplePairs(blocks);
 		const code = blocks
 			.filter(block => block.kind === 'code')
 			.map(block => block.text)
 			.join('\n');
 		const callables = new Set([...code.matchAll(CODE_CALLABLE)].map(match => match[1]));
 		const types = new Set([...code.matchAll(CODE_TYPE)].map(match => match[1]));
+		const receivers = new Set([...code.matchAll(/\b([a-z]\w*)\.\w+/g)].map(match => match[1]));
 		for (const block of blocks) {
 			if (block.kind !== 'paragraph' || block.text.startsWith('<')) continue;
-			const technical = Boolean(code) || PROGRAMMING_CONTEXT.test(block.text);
+			const technical =
+				Boolean(code) || PROGRAMMING_CONTEXT.test(block.text) || /\$\w+_\{\w+\}\$/.test(block.text);
 			const cpp = CPP_CONTEXT.test(block.text);
 			if (!technical && !cpp) continue;
 			block.text = block.text.replace(
@@ -73,6 +95,7 @@ export function formatInlineIdentifiers(documents: readonly PageDocument[]): voi
 					if (!word) return literal;
 					if (
 						(technical && IDENTIFIER_STYLE.test(word)) ||
+						(word.includes('.') && receivers.has(word.split('.')[0])) ||
 						(cpp && (word === 'vptr' || word === 'vtable')) ||
 						(callables.has(word) && CALLABLE_REFERENCE.test(prose.slice(offset + word.length))) ||
 						(types.has(word) && TYPE_EXAMPLE.test(prose.slice(0, offset)))

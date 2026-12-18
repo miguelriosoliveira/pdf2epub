@@ -122,7 +122,36 @@ def code_columns(image, box):
     return None
 
 
-def trailing_text(image, box, following_top):
+def numbered_code_tail(image, job):
+    # The last paragraph can be inside the code box. Require a continuous
+    # line-number gutter up to the final code row, then prose crossing it.
+    x0, y0, x1, y1 = pixel_box(image, job["bbox"])
+    ink = ink_mask(image.crop((x0, y0, x1, y1)))
+    rows = ink_rows(ink, image.height)
+    present = job["lineHasText"]
+    count = len(present)
+    if not 1 <= len(rows) - count <= 8:
+        return None
+    code = [(i, rows[i]) for i, has_text in enumerate(present) if has_text]
+    if len(code) < 3 or any(not value and rows[i][2] > image.width * .035
+                            for i, value in enumerate(present)):
+        return None
+    gutter = line_number_gutter(ink, code, image.width)
+    if not gutter:
+        return None
+    first = rows[count]
+    if (first[1] - rows[count - 1][3] < image.height * .004 or
+            first[2] - first[0] < ink.width * .45 or
+            not ink.crop((gutter[0], first[1], gutter[1], first[3])).getbbox()):
+        return None
+    return {"region": region(image, x0, y0 + first[1], x1, y0 + rows[-1][3])}
+
+
+def trailing_text(image, job):
+    embedded = numbered_code_tail(image, job)
+    if embedded or "followingTop" not in job:
+        return embedded
+    box, following_top = job["bbox"], job["followingTop"]
     # Inspect the last few rows of a large code box and the gap to the next
     # recognized block. MinerU may include a missed line inside the code box.
     bottom = box["y"] + box["height"]
@@ -151,17 +180,24 @@ def trailing_text(image, box, following_top):
     return {"region": region(image, x0 + row[0], y0 + start, x0 + row[2], y0 + end)}
 
 
+def ink_rows(ink, page_height):
+    rows = []
+    for start, end in spans(ink.getprojection()[1], 1, page_height * .003):
+        bounds = ink.crop((0, start, ink.width, end)).getbbox()
+        if bounds:
+            rows.append((bounds[0], start, bounds[2], end))
+    return rows
+
+
 def aligned_code_rows(image, job):
     x0, y0, x1, y1 = pixel_box(image, job["bbox"])
     if x1 <= x0 or y1 <= y0:
         return None
     ink = ink_mask(image.crop((x0, y0, x1, y1)))
     indices = [index for index, present in enumerate(job["lineHasText"]) if present]
-    rows = []
-    for start, end in spans(ink.getprojection()[1], 1, image.height * .003):
-        bounds = ink.crop((0, start, ink.width, end)).getbbox()
-        if bounds:
-            rows.append((bounds[0], start, bounds[2], end))
+    rows = ink_rows(ink, image.height)
+    if job.get("verifySource") and len(rows) > len(job["lineHasText"]) and numbered_code_tail(image, job):
+        rows = rows[:len(job["lineHasText"])]
 
     if len(rows) == len(job["lineHasText"]) and all(
         present or (right <= image.width * .035)
@@ -210,6 +246,26 @@ def comma_space_after(ink):
     return None
 
 
+def repeated_digit_count(row):
+    # Count only one isolated run of regularly spaced, full-height glyphs.
+    ink = row.convert("L").point(lambda gray: 255 if gray < 130 else 0)
+    runs = []
+    group = []
+    for left, right in spans(ink.getprojection()[0]):
+        _, top, _, bottom = ink.crop((left, 0, right, ink.height)).getbbox()
+        height = bottom - top
+        if group and (abs(top - group[0][1]) > 1 or abs(bottom - group[0][2]) > 1 or
+                      not .65 * height <= left - group[-1][0] <= 1.15 * height):
+            if len(group) >= 8:
+                runs.append(len(group))
+            group = []
+        if .45 * height <= right - left <= .95 * height:
+            group.append((left, top, bottom))
+    if len(group) >= 8:
+        runs.append(len(group))
+    return runs[0] if len(runs) == 1 else None
+
+
 def code_line_regions(image, job):
     aligned = aligned_code_rows(image, job)
     if aligned is None:
@@ -222,6 +278,10 @@ def code_line_regions(image, job):
         if index not in targets:
             continue
         result = {"index": index, "region": region(image, x0 + left, y0 + top, x0 + right, y0 + bottom)}
+        if index in job.get("binary", ()):
+            count = repeated_digit_count(image.crop((x0 + left, y0 + top, x0 + right, y0 + bottom)))
+            if count:
+                result["binaryDigits"] = count
         if index in separators:
             spacing = comma_space_after(ink.crop((left, top, right, bottom)))
             if spacing is not None:
@@ -240,7 +300,7 @@ def line_number_gutter(ink, rows, page_width):
                  and all(row[0] < left and row[2] > right for _, row in rows)), None)
 
 
-def code_indentation(image, job):
+def code_indentation(image, job, characters):
     aligned = aligned_code_rows(image, job)
     if aligned is None:
         return None
@@ -262,9 +322,26 @@ def code_indentation(image, job):
         bounds = ink.crop((start, top, ink.width, bottom)).getbbox()
         if not bounds:
             return None
-        bodies.append({"index": index, "x": (start + bounds[0]) / image.width,
-                       "width": (bounds[2] - bounds[0]) / image.width})
-    return {"rows": bodies, **({"introRegion": intro_region} if intro_region else {})}
+        body = {"index": index, "x": (start + bounds[0]) / image.width,
+                "width": (bounds[2] - bounds[0]) / image.width}
+        if job.get("verifySource") and characters:
+            body["layer"] = "".join(ch for ch, left, right, y, _ in characters
+                                    if y0 + top <= y * image.height <= y0 + bottom
+                                    and x0 + start <= (left + right) / 2 * image.width <= x0 + ink.width)
+        bodies.append(body)
+    result = {"rows": bodies, **({"introRegion": intro_region} if intro_region else {})}
+    if job.get("readNumbers") and characters and len(rows) >= 3:
+        # Verify a sequence, not a single potentially misread gutter digit.
+        starts = []
+        for index, (_, top, _, bottom) in rows[:3]:
+            label = "".join(ch for ch, left, right, y, _ in characters
+                            if y0 + top <= y * image.height <= y0 + bottom
+                            and x0 <= (left + right) / 2 * image.width < x0 + start)
+            if label.isdecimal() and len(label) <= 4:
+                starts.append(int(label) - index)
+        if len(starts) == 3 and len(set(starts)) == 1 and starts[0] > 1:
+            result["firstLine"] = starts[0]
+    return result
 
 
 def heading_style(image, box):
@@ -325,18 +402,20 @@ def inspect_layout(pdf_path, jobs):
             image = page_image(pdf, number, 160)
             page_jobs = list(group)
             characters = []
-            if any(job["kind"] == "prose-style" and job.get("label") for job in page_jobs):
+            if any(job.get("verifySource") or job.get("readNumbers") or
+                   (job["kind"] == "prose-style" and job.get("label"))
+                   for job in page_jobs):
                 with closing(pdf[number - 1]) as page:
                     characters = source_characters(page)
             for job in page_jobs:
                 if job["kind"] == "columns":
                     layout = code_columns(image, job["bbox"])
                 elif job["kind"] == "trailing-text":
-                    layout = trailing_text(image, job["bbox"], job["followingTop"])
+                    layout = trailing_text(image, job)
                 elif job["kind"] == "code-lines":
                     layout = code_line_regions(image, job)
                 elif job["kind"] == "code-indentation":
-                    layout = code_indentation(image, job)
+                    layout = code_indentation(image, job, characters)
                 elif job["kind"] == "prose-style":
                     label = job.get("label")
                     style = (list_label_style(image, pixel_box(image, job["bbox"]), label, characters, ink_mask)

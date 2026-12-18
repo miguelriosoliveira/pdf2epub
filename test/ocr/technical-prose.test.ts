@@ -77,3 +77,24 @@ it('marks program identifiers in prose and preserves code, links, and ordinary p
 	expect(markdown).toContain('can also mention the perimeter.');
 	expect(serializePageDocument(ordinary)).toContain('macOS, iPhone, and a screen name user_name.');
 });
+
+it('keeps formulas intact and formats related identifiers and paired example values', () => {
+	const doc = page(
+		2,
+		[
+			'Compare $itemCount_{i}$ with targetCount.',
+			'Use node.value in the method and see example.org.',
+			'```\nInput: A = 10001, k = 2\n```',
+			'Output: A = 10101',
+			'Output: A short explanation.',
+			'```\nvisit(node.left);\n```',
+		].join('\n\n'),
+	);
+	formatInlineIdentifiers([doc]);
+	const markdown = serializePageDocument(doc);
+	expect(markdown).toContain('Compare $itemCount_{i}$ with `targetCount`.');
+	expect(markdown).toContain('Use `node.value` in the method and see example.org.');
+	expect(markdown).toContain('Input: `A = 10001, k = 2`');
+	expect(markdown).toContain('Output: `A = 10101`');
+	expect(markdown).toContain('Output: A short explanation.');
+});

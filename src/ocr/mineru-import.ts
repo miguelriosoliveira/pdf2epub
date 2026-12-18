@@ -76,10 +76,34 @@ function inlineEquation(tex: string): string {
 	return /\\/.test(simple) ? `$${tex}$` : simple;
 }
 
+function proseWithEquations(parts: MineruBlock[]): string {
+	let text = '';
+	let afterMath = false;
+	for (const part of parts) {
+		let value = blockText(part);
+		if (afterMath) value = value.replace(/^ +(?=[.,;:!?])/, '').replace(/^ +/, ' ');
+		afterMath = part.type === 'equation_inline';
+		if (afterMath) {
+			// MinerU may put only the index in the equation, leaving its base in prose.
+			const base = /^_\{[\p{L}\p{N}]+\}$/u.test(value) && text.match(/[\p{L}\p{N}]+$/u)?.[0];
+			if (base) {
+				text = text.slice(0, -base.length);
+				value = base + value;
+			}
+			if (/^[\p{L}\p{N}]+_\{[\p{L}\p{N}]+\}$/u.test(value)) value = `$${value}$`;
+			text = text.replace(/ +$/, ' ');
+		}
+		text += value;
+	}
+	return text;
+}
+
 function blockText(block: MineruBlock): string {
 	if (typeof block.content === 'string') {
 		return block.type === 'equation_inline' ? inlineEquation(block.content) : block.content;
 	}
+	if (block.type === 'text' && block.content.some(child => child.type === 'equation_inline'))
+		return proseWithEquations(block.content);
 	if (block.type === 'algorithm_body') {
 		const children = block.content.filter(
 			child => typeof child.content !== 'string' || child.content.trim(),
@@ -204,6 +228,25 @@ function isDiagramTable(table: string): boolean {
 	);
 }
 
+function readingOrder(blocks: MineruBlock[]): MineruBlock[] {
+	// A centered picture can jump ahead of its explanation. Only move it
+	// past blocks wholly above it in the same column, never across a column.
+	const ordered = [...blocks];
+	for (let index = ordered.length - 2; index >= 0; index--) {
+		const image = ordered[index];
+		if (image?.type !== 'image' || !image.bbox) continue;
+		const [left, top, right] = image.bbox;
+		if (left >= 0.5 || right <= 0.5) continue;
+		for (let pos = index; pos + 1 < ordered.length; pos++) {
+			const next = ordered[pos + 1];
+			if (!next?.bbox || next.bbox[3] > top || next.bbox[0] >= 0.5 || next.bbox[2] <= 0.5) break;
+			ordered[pos] = next;
+			ordered[pos + 1] = image;
+		}
+	}
+	return ordered;
+}
+
 export async function importMineruArchive(
 	data: Uint8Array,
 	expectedPages: readonly number[],
@@ -264,7 +307,7 @@ export async function importMineruArchive(
 			addBlock('paragraph', BOOK_COVER_MARKDOWN, PAGE_BOUNDS);
 		}
 
-		for (const block of pageBlocks) {
+		for (const block of readingOrder(pageBlocks)) {
 			if (block.type === 'header') continue;
 			const bbox = block.bbox ? toNormalizedBBox(block.bbox) : PAGE_BOUNDS;
 			if (block.type === 'footer' || block.type === 'page_number') {

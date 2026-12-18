@@ -55,7 +55,7 @@ function codeComparison(text: string): string {
 		/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g;
 	return text
 		.replace(quotedOrComment, token =>
-			token.startsWith('/') ? token.replace(/(?<=\p{L})[‘’](?=\p{L})/gu, "'") : token,
+			token.startsWith('/') ? token.replace(/(?<=[\p{L}\p{N}])[‘’](?=\p{L})/gu, "'") : token,
 		)
 		.split(/\r?\n/)
 		.map(line => line.trimEnd())
@@ -67,8 +67,35 @@ function comparison(text: string, kind: TextBlock['kind']): string {
 	return kind === 'code' ? (numericFlow(text) ?? codeComparison(text)) : plainComparison(text);
 }
 
+function alignCommentStars(text: string, alternative: string): string {
+	const lines = alternative.split('\n');
+	// Accept the extra column under the opening star only for matching comments.
+	return text
+		.split('\n')
+		.map((line, index, original) => {
+			const opening = original[index - 1] ?? '';
+			const indent = /^( *)\/\*/.exec(opening)?.[1];
+			const candidate = lines[index];
+			if (
+				indent === undefined ||
+				opening.includes('*/') ||
+				!line.startsWith(`${indent}*`) ||
+				!line.endsWith('*/') ||
+				!candidate ||
+				lines[index - 1] !== opening
+			)
+				return line;
+			const aligned = ` ${line}`;
+			return codeComparison(`${opening}\n${aligned}`) === codeComparison(`${opening}\n${candidate}`)
+				? aligned
+				: line;
+		})
+		.join('\n');
+}
+
 export function applyGlmReading(block: TextBlock, reading: string | null): void {
 	const alternative = reading ? cropText(reading, block.kind) : '';
+	if (block.kind === 'code' && alternative) block.text = alignCommentStars(block.text, alternative);
 	const original = comparison(block.text, block.kind);
 	if (alternative && comparison(alternative, block.kind) === original) {
 		if (block.kind === 'code' && block.text.split('\n').some(unmatchedSeparatorQuote)) {

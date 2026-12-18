@@ -10,6 +10,7 @@ export const CodeLineFindingSchema = z.object({
 			index: z.number().int().nonnegative(),
 			region: NormalizedBBoxSchema,
 			commaSpaceAfter: z.boolean().optional(),
+			binaryDigits: z.number().int().min(8).optional(),
 		}),
 	),
 });
@@ -20,6 +21,12 @@ const EXTRA_QUOTE = /(?<=\+[ \t]*)""([ \t]*,[ \t]*")(?=[ \t]*\+)/;
 const COMMA_LITERAL = /^(?:"([ \t]*,[ \t]*)"|“([ \t]*,[ \t]*)”)$/;
 const PUNCTUATION_REVIEW = 'glm-ocr:code-punctuation';
 
+function repeatedBinary(line: string) {
+	if (!/^[^/"'`]*[:=]\s*[01]{8,}\b/.test(line)) return undefined;
+	const [bits, other] = line.match(/\b[01]{8,}\b/g) ?? [];
+	return bits && !other && /0{6}|1{6}/.test(bits) ? bits : undefined;
+}
+
 export function unmatchedSeparatorQuote(line: string): RegExpMatchArray | null {
 	// A balanced string elsewhere can legitimately contain the same punctuation.
 	const quotes = line.match(/\\.|"/g)?.filter(token => token === '"').length ?? 0;
@@ -27,7 +34,11 @@ export function unmatchedSeparatorQuote(line: string): RegExpMatchArray | null {
 }
 
 export function needsCodeLineRead(line: string): boolean {
-	return RIGHT_SHIFT_ASSIGNMENT.test(line) || unmatchedSeparatorQuote(line) !== null;
+	return (
+		RIGHT_SHIFT_ASSIGNMENT.test(line) ||
+		unmatchedSeparatorQuote(line) !== null ||
+		!!repeatedBinary(line)
+	);
 }
 
 export function selectCodeLineProbes(documents: readonly PageDocument[]) {
@@ -47,6 +58,7 @@ export function selectCodeLineProbes(documents: readonly PageDocument[]) {
 					lineHasText: lines.map(line => !!line.trim()),
 					targets,
 					separators: targets.filter(index => unmatchedSeparatorQuote(lines[index] ?? '')),
+					binary: targets.filter(index => repeatedBinary(lines[index] ?? '')),
 				},
 			];
 		}),
@@ -71,11 +83,32 @@ function verifiedLine(
 	line: string,
 	reading: string | null | undefined,
 	commaSpaceAfter?: boolean,
+	binaryDigits?: number,
 ): { text: string; alternative?: string } | undefined {
 	const text = reading?.trim();
 	if (!text || /[\r\n]/.test(text)) return undefined;
 	const withoutNumber = text.replace(/^\d{1,4}[ \t]+/, '');
 	const original = line.trim();
+	const bits = repeatedBinary(original);
+	if (bits) {
+		const candidate = repeatedBinary(withoutNumber);
+		if (!candidate || original.replace(bits, candidate) !== withoutNumber) return undefined;
+		if (bits === candidate && (!binaryDigits || bits.length === binaryDigits))
+			return { text: line };
+		const alternative = line.replace(bits, candidate);
+		const shorter = bits.length < candidate.length ? bits : candidate;
+		const longer = bits.length < candidate.length ? candidate : bits;
+		// Only change one repeated digit, never a substituted bit or surrounding syntax.
+		if (
+			candidate.length === binaryDigits &&
+			longer.length === shorter.length + 1 &&
+			[...longer.matchAll(/0{6,}|1{6,}/g)].some(
+				run => longer.slice(0, run.index) + longer.slice(run.index + 1) === shorter,
+			)
+		)
+			return { text: alternative };
+		return { text: line, alternative };
+	}
 	const quote = unmatchedSeparatorQuote(original);
 	if (quote?.index !== undefined) {
 		const prefix = original.slice(0, quote.index);
@@ -133,10 +166,15 @@ export function applyCodeLineReadings(
 			const lines = block.text.split('\n');
 			const alternatives = new Map<number, string>();
 			let needsReview = false;
-			for (const { index, commaSpaceAfter } of finding.rows) {
+			for (const { index, commaSpaceAfter, binaryDigits } of finding.rows) {
 				const line = lines[index];
 				if (line === undefined) continue;
-				const result = verifiedLine(line, readings.get(cropId(block.id, index)), commaSpaceAfter);
+				const result = verifiedLine(
+					line,
+					readings.get(cropId(block.id, index)),
+					commaSpaceAfter,
+					binaryDigits,
+				);
 				if (result) lines[index] = result.text;
 				if (result?.alternative !== undefined) alternatives.set(index, result.alternative);
 				if (!result || result.alternative !== undefined) needsReview = true;

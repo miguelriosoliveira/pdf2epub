@@ -94,3 +94,77 @@ it('keeps the saved text when the source rows do not align', () => {
 	expect(documents[1]?.frontmatter).toMatchObject({ codeContinuesFromPrev: true });
 	expect(documents[1]?.frontmatter.codeContinuationUsesSourceIndentation).toBeUndefined();
 });
+
+it('restores a nested fragment at the start of a range only with a measured closing staircase', () => {
+	const text = '/* Check data. */\n        return value;\n    }\n}\n\nint size() { return n; }\n}';
+	const fragment = codePage(8, text, 0.08);
+	expect(selectCodeIndentationProbes([fragment])).toMatchObject([{ id: 'p8-b1' }]);
+	const rows = [3, 3, 2, 1, 0, 1, 0].flatMap((level, index) => {
+		const line = text.split('\n')[index]?.trim();
+		return line ? [{ index, x: 0.04 + level * 0.024, width: line.length * 0.009 }] : [];
+	});
+	const finding = { ...finish, page: 8, id: 'p8-b1', rows };
+	applyCodeIndentation([fragment], [{ ...finding, rows: rows.slice(1) }]);
+	expect(fragment.blocks[0]?.text).toBe(text);
+	applyCodeIndentation([fragment], [finding]);
+	expect(fragment.blocks[0]?.text).toBe(
+		'            /* Check data. */\n            return value;\n        }\n    }\n\n    int size() { return n; }\n}',
+	);
+	expect(fragment.frontmatter.codeContinuesFromPrev).toBeUndefined();
+});
+
+it('uses the source column and independent text layer to resolve individual GLM differences', () => {
+	const signature = 'int compute(int input,';
+	const lines = [
+		signature,
+		'    int limit) {',
+		'    itemlist.clear();',
+		'    itemlist.add(3);',
+		'}',
+	];
+	const doc = codePage(9, lines.join('\n'), 0.2);
+	const block = doc.blocks[0];
+	if (!block) throw new Error('Expected code');
+	block.confidence.flagged = true;
+	block.glmOcrSuggestion = [
+		signature,
+		'          int limit) {',
+		'    itemList.clear();',
+		'    itemList.add(4);',
+		'}',
+	].join('\n');
+	const rows = lines.map((line, index) => ({
+		index,
+		x: (index === 1 ? 12 : 0) * 0.01,
+		width: line.trim().length * 0.01,
+		layer: index === 2 ? 'itemList.clear();' : 'itemList.add(4);',
+	}));
+	applyCodeIndentation([doc], [{ ...finish, id: block.id, page: 9, rows }]);
+	expect(block.text).toContain('\n            int limit) {');
+	expect(block.text).toContain('itemList.clear();');
+	expect(block.text).toContain('itemlist.add(3);');
+	expect(block.confidence.flagged).toBe(true);
+});
+
+it('continues a balanced listing after a trailing comment only with matching source numbers', () => {
+	const first = codePage(10, 'int value() { return 1; }\n\n/* Get the next value. */', 0.84);
+	const second = codePage(11, 'int next() {\n    return value() + 1;\n}', 0.08);
+	const pair = [first, second];
+	linkCodeContinuations(pair);
+	expect(first.frontmatter.codeContinuesToNext).toBeUndefined();
+	expect(selectCodeIndentationProbes(pair)).toMatchObject([{ id: 'p11-b1' }]);
+	const finding = {
+		...finish,
+		page: 11,
+		id: 'p11-b1',
+		firstLine: 4,
+		rows: finish.rows.slice(0, 3),
+	};
+	applyCodeIndentation(pair, [finding]);
+	linkCodeContinuations(pair);
+	const saved = pair.map(doc => parsePageDocument(serializePageDocument(doc)));
+	expect(stitchPagesAndGroupChapters(saved).stitchedCount).toBe(1);
+	expect(stitchPagesAndGroupChapters(saved.slice(1)).chapters[0]?.items[0]).toMatchObject({
+		firstLine: 4,
+	});
+});

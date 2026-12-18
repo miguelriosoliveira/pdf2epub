@@ -9,7 +9,7 @@ import {
 
 type LayoutProbe = { id: string; page: number; bbox: NormalizedBBox } & (
 	| { kind: 'columns' }
-	| { kind: 'trailing-text'; followingTop: number }
+	| { kind: 'trailing-text'; followingTop?: number; lineHasText: boolean[] }
 );
 
 const identity = { id: z.string().regex(/^p\d+-b\d+$/), page: z.number().int().positive() };
@@ -41,16 +41,22 @@ export function selectLayoutProbes(documents: readonly PageDocument[]): LayoutPr
 			const following = document.blocks[index + 1];
 			// These large code blocks already receive a whole-region GLM-OCR reading.
 			// Keep the tail probe near the next text block and on the same column.
+			if (bbox.width < 0.75 || bbox.height < 0.5) return [];
+			const lineHasText = block.text.split('\n').map(line => !!line.trim());
 			if (
-				bbox.width >= 0.75 &&
-				bbox.height >= 0.5 &&
-				following &&
-				(following.kind === 'heading' || following.kind === 'paragraph') &&
-				Math.abs(following.bbox.x - bbox.x) < 0.08 &&
-				Math.abs(following.bbox.y - (bbox.y + bbox.height)) < 0.05
-			) {
-				return [{ ...identity, kind: 'trailing-text', followingTop: following.bbox.y }];
-			}
+				!following ||
+				((following.kind === 'heading' || following.kind === 'paragraph') &&
+					Math.abs(following.bbox.x - bbox.x) < 0.08 &&
+					Math.abs(following.bbox.y - (bbox.y + bbox.height)) < 0.05)
+			)
+				return [
+					{
+						...identity,
+						kind: 'trailing-text',
+						lineHasText,
+						...(following ? { followingTop: following.bbox.y } : {}),
+					},
+				];
 			return [];
 		}),
 	);
@@ -101,6 +107,8 @@ function normalizedText(text: string): string {
 	return text.replace(/\s+/g, ' ').trim();
 }
 
+const GLM_FENCE = /^(`{3,})[^\r\n]*\r?\n([\s\S]*)\r?\n\1$/;
+
 function flagged(block: TextBlock, reason: string): TextBlock['confidence'] {
 	return { ...block.confidence, composite: 0.5, flagged: true, reasons: [reason] };
 }
@@ -145,27 +153,25 @@ export function applyLayoutReadings(
 				];
 			}
 
-			const sentence = readings.get(`${block.id}-tail`)?.trim();
-			const whole = readings
-				.get(block.id)
-				?.trim()
-				.replace(/\r?\n`{3,}$/, '');
+			const sentence = normalizedText(readings.get(`${block.id}-tail`) ?? '');
+			const whole = readings.get(block.id)?.trim().replace(GLM_FENCE, '$2');
 			if (
 				!sentence ||
 				!whole ||
 				!/^\p{Lu}[^`{};<>\r\n]+[.!?]$/u.test(sentence) ||
 				sentence.split(/\s+/).length < 5 ||
-				!normalizedText(whole).endsWith(normalizedText(sentence)) ||
-				document.blocks.some(candidate =>
-					normalizedText(candidate.text).includes(normalizedText(sentence)),
-				)
+				!normalizedText(whole).endsWith(sentence) ||
+				document.blocks.some(candidate => normalizedText(candidate.text).includes(sentence))
 			) {
 				return [block];
 			}
-			const lastLine = whole.lastIndexOf('\n');
-			if (lastLine >= 0 && normalizedText(whole.slice(lastLine + 1)) === normalizedText(sentence)) {
-				codeReadings.set(block.id, whole.slice(0, lastLine).trimEnd());
-			}
+			const lines = whole.split(/\r?\n/);
+			let tail = '';
+			while (lines.length > 1 && tail.length < sentence.length)
+				tail = normalizedText(`${lines.pop()} ${tail}`);
+			if (tail !== sentence) return [block];
+			const code = lines.join('\n').trimEnd().replace(GLM_FENCE, '$2');
+			codeReadings.set(block.id, code);
 			return [
 				block,
 				{

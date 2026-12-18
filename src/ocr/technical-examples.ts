@@ -24,6 +24,21 @@ function alignOneColumn(rows: RegExpExecArray[]): string[] | undefined {
 
 export function alignTechnicalExample(text: string): string {
 	const lines = text.split('\n');
+	// A vertical sum has an implicit blank operator on the first row.
+	const first = lines[0];
+	if (
+		first &&
+		/^\d+$/.test(first) &&
+		lines.length >= 3 &&
+		lines
+			.slice(1)
+			.every(
+				(line, index) =>
+					line.length === first.length + 2 &&
+					(index === lines.length - 2 ? /^= \d+$/ : /^[+-] \d+$/).test(line),
+			)
+	)
+		return `  ${text}`;
 	const flowRows = lines.map(line => NUMERIC_FLOW_ROW.exec(line)).filter(row => row !== null);
 	// Keep aligned numeric flow diagrams as monospace examples.
 	if (flowRows.length >= 2 && flowRows.length === lines.length)

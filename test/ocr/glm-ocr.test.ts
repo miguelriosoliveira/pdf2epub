@@ -36,3 +36,12 @@ it('treats apostrophes in comments as equivalent and flags string or syntax diff
 		expect(block.confidence.reasons).toEqual(['glm-ocr:disagreement']);
 	}
 });
+
+it('accepts alignment of comment stars but keeps executable indentation significant', () => {
+	const block = code("  /* Details\n  * Part 1's result. */\n  use(x);");
+	applyGlmReading(block, '  /* Details\n   * Part 1’s result. */\n  use(x);');
+	expect(block.text).toBe("  /* Details\n   * Part 1's result. */\n  use(x);");
+	expect(block.confidence.flagged).toBe(false);
+	applyGlmReading(block, block.text.replace('  use', '   use'));
+	expect(block.confidence.flagged).toBe(true);
+});

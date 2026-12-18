@@ -45,6 +45,17 @@ describe('EPUB 3 stitching and archive builder', () => {
 				'$2^{4} = 16 -> \\log_{2}16 = 4$ $\\log_{2}N = k -> 2^k = N$',
 				'$\\frac{1}{2}$',
 				'```',
+				'',
+				'```',
+				'  001',
+				'+ 010',
+				'= 011',
+				'```',
+				'',
+				'```',
+				'O(N + 1)',
+				'O(N)',
+				'```',
 			].join('\n'),
 		);
 		const pagePath = writePageFile(workspace, page);
@@ -86,6 +97,8 @@ describe('EPUB 3 stitching and archive builder', () => {
 		);
 		expect(chapter).toContain('<p class="formula">2<sup>4</sup> = 16 → log<sub>2</sub>16 = 4</p>');
 		expect(chapter).toContain('<p class="formula">log<sub>2</sub>N = k → 2<sup>k</sup> = N</p>');
+		expect(chapter).toContain('<pre><code>  001\n+ 010\n= 011</code></pre>');
+		expect(chapter).toContain('<pre><code>O(N + 1)\nO(N)</code></pre>');
 		expect(chapter).toContain(
 			'<p class="formula"><span class="math-fraction"><span>1</span><span>2</span></span></p>',
 		);
