@@ -1,12 +1,21 @@
 import type { CoveragePage } from '../../../src/coverage/model.ts';
-import { type Book, type RegionId, reference, type Source } from './reference.ts';
+import { type Book, type RegionId, reference, relationships, type Source } from './reference.ts';
 
 type Checkpoint = CoveragePage['checkpoint'];
+type Category =
+	| 'missing'
+	| 'duplicate'
+	| 'clipped'
+	| 'order'
+	| 'unsupported'
+	| 'mark'
+	| 'false-exclusion'
+	| 'continuity';
 const all = ['extraction', 'transformation', 'packaging'] as const;
 
 // Expected first failure, not a result computed by a detector. An invention on
 // a blank page has an output location but deliberately no source region.
-export const failures = [
+const failures = [
 	['delete-region', 'signals', 2, 'word', 'missing', all],
 	['delete-line', 'notes', 4, 'middle', 'missing', all],
 	['delete-sentence', 'notes', 1, 'left', 'missing', all],
@@ -21,16 +30,35 @@ export const failures = [
 	['exclude-footer', 'notes', 1, 'footer', 'false-exclusion', ['extraction', 'transformation']],
 	['break-join', 'notes', 4, 'middle', 'continuity', ['transformation', 'packaging']],
 ] as const satisfies readonly [
-	string,
-	Book,
-	number,
-	RegionId | null,
-	string,
-	readonly Checkpoint[],
+	fault: string,
+	book: Book,
+	page: number,
+	region: RegionId | null,
+	category: Category,
+	stages: readonly Checkpoint[],
 ][];
 
+const artifacts = {
+	extraction: 'blocks',
+	transformation: 'markdown',
+	packaging: 'body.xhtml',
+} as const satisfies Record<Checkpoint, string>;
+
 export const scenarios = failures.flatMap(([fault, book, page, region, category, stages]) =>
-	stages.map(checkpoint => ({ fault, book, checkpoint, expected: { page, region, category } })),
+	stages.map(checkpoint => ({
+		fault,
+		book,
+		checkpoint,
+		expected:
+			region === null
+				? {
+						page,
+						region,
+						category,
+						output: { artifact: artifacts[checkpoint], text: 'All clear.' },
+					}
+				: { page, region, category },
+	})),
 );
 
 // IDs are fixture handles, never embedded in the Markdown, XHTML or OCR text.
@@ -53,7 +81,7 @@ function diagram(width: number) {
 </svg>`;
 }
 
-export function control(book: Book, reflow = false): Sample {
+export function control(book: Book): Sample {
 	const sample: Sample = { book, blocks: [], exclusions: [] };
 	const sources: Record<string, Source> = reference();
 	for (const [id, source] of Object.entries(sources)) {
@@ -63,8 +91,9 @@ export function control(book: Book, reflow = false): Sample {
 			continue;
 		}
 		const block: Block = { ...source, id, confidence: 1 };
-		if (id === 'middle' || id === 'end') block.continues = true;
-		if (reflow && block.kind === 'prose') block.lines = [block.lines.join(' ')];
+		if (relationships.some(([, relation, to]) => relation === 'continues' && to === id)) {
+			block.continues = true;
+		}
 		if (block.kind === 'figure') sample.asset = diagram(240);
 		sample.blocks.push(block);
 	}
@@ -101,9 +130,12 @@ export function inject({ book, fault }: (typeof scenarios)[number]): Sample {
 		case 'delete-asset':
 			delete sample.asset;
 			break;
-		case 'duplicate-listing':
-			blocks.push(...structuredClone(blocks.filter(b => b.kind === 'code')));
+		case 'duplicate-listing': {
+			const copies = structuredClone(blocks.filter(b => b.kind === 'code'));
+			for (const copy of copies) copy.id = `${copy.id}-dup`;
+			blocks.push(...copies);
 			break;
+		}
 		case 'clip-diagram':
 			get('diagram').bbox.width = 175 / 320;
 			sample.asset = diagram(175);

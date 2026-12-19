@@ -1,16 +1,48 @@
 import { readFileSync } from 'node:fs';
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
-import { control, type Sample, scenarios } from '../fixtures/coverage/cases.ts';
-import { checkpoints, exercise } from '../fixtures/coverage/checkpoints.ts';
+import { type Block, control, type Sample, scenarios } from '../fixtures/coverage/cases.ts';
+import { controlRun, exercise } from '../fixtures/coverage/checkpoints.ts';
 import { generate } from '../fixtures/coverage/generate.ts';
-import { reference, relationships } from '../fixtures/coverage/reference.ts';
+import {
+	type RegionId,
+	reference,
+	relationships,
+	type Source,
+} from '../fixtures/coverage/reference.ts';
 
 async function unpack(bytes: Buffer) {
 	const zip = await JSZip.loadAsync(bytes);
 	const files: Record<string, string> = {};
 	for (const [name, entry] of Object.entries(zip.files)) files[name] = await entry.async('string');
 	return files;
+}
+
+// Only for the generator's flat page tree and uncompressed content streams.
+// Follow /Kids and /Contents rather than assuming object order is page order.
+function pageCommands(pdf: Buffer) {
+	const raw = pdf.toString('latin1');
+	const objects = new Map<string, string>();
+	for (const [, id, body] of raw.matchAll(/^(\d+) 0 obj\n(.*?)\nendobj$/gms)) {
+		if (id && body) objects.set(id, body);
+	}
+	const kids = raw.match(/\/Kids \[(.*?)\]/)?.[1] ?? '';
+	return [...kids.matchAll(/(\d+) 0 R/g)].map(([, id]) => {
+		const page = objects.get(id ?? '');
+		const stream = page?.match(/\/Contents (\d+) 0 R/)?.[1];
+		const commands = objects.get(stream ?? '')?.split('\nstream\n')[1];
+		if (!commands) throw new Error(`Missing fixture page content: ${id}`);
+		return commands;
+	});
+}
+
+function inPoints({ x, y, width, height }: Source['bbox']) {
+	return {
+		x: Math.round(x * 320),
+		y: Math.round(y * 400),
+		width: Math.round(width * 320),
+		height: Math.round(height * 400),
+	};
 }
 
 describe('independent source inventory', () => {
@@ -33,24 +65,70 @@ describe('independent source inventory', () => {
 		}
 	});
 
-	it('accounts for visible native strings, image-only pages and the deceptive layer separately', () => {
-		const { notes, signals } = generate();
-		const native = notes.toString('latin1');
-		const scanned = signals.toString('latin1');
-		expect(native.match(/\/Type \/Page\b/g)).toHaveLength(5);
-		expect(native).not.toContain('/Subtype /Image');
-		const expected = Object.values(reference())
-			.filter(r => r.book === 'notes')
-			.flatMap(r => r.lines.flatMap(line => line.split('|').filter(Boolean)));
-		const printed = [...native.matchAll(/\((.*)\) Tj ET/g)].map(match =>
-			match[1]?.replace(/\\([()])/g, '$1'),
-		);
-		expect(printed.sort()).toEqual(expected.sort());
-		expect(scanned.match(/\/Type \/Page\b/g)).toHaveLength(4);
-		expect(scanned.match(/\/Subtype \/Image/g)).toHaveLength(3);
-		expect(scanned.match(/\/Scan Do Q\nendstream/g)).toHaveLength(2);
-		expect(scanned).toContain('3 Tr 59 196 Td (WRONG: B to A)');
-		expect(JSON.stringify(reference())).not.toContain('WRONG');
+	it('checks visible text on each page in reading order, including the mixed page', () => {
+		const pdfs = generate();
+		const regions = reference();
+		expect(pdfs.notes.toString('latin1')).not.toContain('/Subtype /Image');
+		for (const book of ['notes', 'signals'] as const) {
+			const pages = pageCommands(pdfs[book]);
+			expect(pages).toHaveLength(book === 'notes' ? 5 : 4);
+			for (const [index, commands] of pages.entries()) {
+				const printed = [...commands.matchAll(/(\d+) Tf 0 Tr (\d+) (\d+) Td \((.*)\) Tj ET/g)].map(
+					([, size, x, y, value]) => {
+						const text = value?.replace(/\\([()])/g, '$1') ?? '';
+						// Courier advances 0.6 em even for the invisible leading spaces.
+						const indent = text.length - text.trimStart().length;
+						return { text, x: Number(x) + indent * Number(size) * 0.6, y: 400 - Number(y) };
+					},
+				);
+				const sources = Object.values(regions).filter(
+					r =>
+						r.book === book &&
+						r.page === index + 1 &&
+						r !== regions.word &&
+						r !== regions.diagram &&
+						r.kind !== 'noise',
+				);
+				for (const source of sources) {
+					const bounds = inPoints(source.bbox);
+					const expected = source.lines.flatMap(line => line.split('|').filter(Boolean));
+					const items = printed.splice(0, expected.length);
+					// The grid deliberately paints Low before the headings. Only its
+					// cells are read geometrically, row by row, left to right.
+					if (source.kind === 'table') items.sort((a, b) => a.y - b.y || a.x - b.x);
+					expect(items.map(item => item.text)).toEqual(expected);
+					for (const item of items) {
+						expect(item.x).toBeGreaterThanOrEqual(bounds.x);
+						expect(item.x).toBeLessThan(bounds.x + bounds.width);
+						expect(item.y).toBeGreaterThanOrEqual(bounds.y);
+						expect(item.y).toBeLessThan(bounds.y + bounds.height);
+					}
+					if (source.kind === 'code')
+						expect(Math.min(...items.map(item => item.x)) - bounds.x).toBe(1);
+				}
+				expect(printed).toEqual([]);
+			}
+		}
+		const scans = pageCommands(pdfs.signals);
+		expect(scans.map(page => page.includes('/Scan Do'))).toEqual([true, true, true, false]);
+		expect(scans[2]).toContain('3 Tr 59 196 Td (WRONG: B to A)');
+		expect(JSON.stringify(regions)).not.toContain('WRONG');
+	});
+
+	it('matches the footnote rule and cell underline to the drawn segments, with one point of padding', () => {
+		const pages = pageCommands(generate().notes);
+		const { note, grid } = reference();
+		for (const source of [note, grid]) {
+			expect(source.marks).toHaveLength(1);
+			for (const mark of source.marks) {
+				const { x, y, width, height } = inPoints(mark.bbox);
+				expect(height).toBe(2);
+				const baseline = 400 - y - 1;
+				expect(pages[source.page - 1]).toContain(
+					`${x + 1} ${baseline} m ${x + width - 1} ${baseline} l S`,
+				);
+			}
+		}
 	});
 
 	it('pins the scan ink to the annotated coordinates, including the faint arrow', () => {
@@ -68,15 +146,31 @@ describe('independent source inventory', () => {
 		expect(pixels[2]?.[192 * 320 + 210]).toBe(190);
 		expect(pixels[2]?.[192 * 320 + 110]).toBe(255);
 		const { dust, dustRight, dustLow, word, diagram } = reference();
+		const arrow = diagram.marks.find(mark => mark.kind === 'arrow');
+		if (!arrow) throw new Error('Missing arrow annotation');
+		const bounds = inPoints(arrow.bbox);
+		// Between the two 60-point nodes, all and only the arrow occupies this box.
+		const columns = new Set<number>();
+		const rows = new Set<number>();
+		for (let y = 0; y < 400; y++) {
+			for (let x = 100; x < 220; x++) {
+				if (pixels[2]?.[y * 320 + x] !== 190) continue;
+				columns.add(x);
+				rows.add(y);
+			}
+		}
+		expect(bounds).toEqual({
+			x: Math.min(...columns),
+			y: Math.min(...rows),
+			width: columns.size,
+			height: rows.size,
+		});
 		for (const [index, image] of pixels.entries()) {
 			const regions = [[dust, dustRight, dustLow], [word], [diagram]][index] ?? [];
 			const ink = index === 2 ? 190 : 0;
 			expect(image.includes(ink)).toBe(true);
 			for (const { bbox } of regions) {
-				const x = Math.round(bbox.x * 320);
-				const y = Math.round(bbox.y * 400);
-				const width = Math.round(bbox.width * 320);
-				const height = Math.round(bbox.height * 400);
+				const { x, y, width, height } = inPoints(bbox);
 				const count = image.filter(value => value === ink).length;
 				for (let row = y; row < y + height; row++)
 					image.fill(255, row * 320 + x, row * 320 + x + width);
@@ -97,8 +191,10 @@ describe('independent source inventory', () => {
 			if (relation === 'continues' || relation === 'caption')
 				expect(regions[to].page).toBe(page + 1);
 		}
-		const clean = await checkpoints(control('notes'));
-		const reflow = await checkpoints(clean.extraction, control('notes', true));
+		expect(relationships).toContainEqual(['second', 'precedes', 'footer']);
+		const clean = await controlRun('notes');
+		const reflow = await controlRun('reflowed-notes');
+		expect(reflow.extraction).toEqual(clean.extraction);
 		const prose = clean.transformation.markdown;
 		expect(prose.match(/Listen again\./g)).toHaveLength(2);
 		expect(prose).toContain('---\n\n[1] Only at slack tide.\n\nPermit valid until dusk.');
@@ -116,7 +212,7 @@ describe('independent source inventory', () => {
 			...intact,
 			'body.xhtml': unwrap(intact['body.xhtml'] ?? ''),
 		});
-		const signals = await checkpoints(control('signals'));
+		const signals = await controlRun('signals');
 		expect(signals.extraction.exclusions).toHaveLength(3);
 		expect(signals.extraction.blocks.some(b => b.page === 1)).toBe(false);
 		expect(signals.transformation.markdown).toBe(
@@ -128,107 +224,144 @@ describe('independent source inventory', () => {
 	});
 });
 
-type Scenario = (typeof scenarios)[number];
+// Independent oracle: every field not explicitly changed must survive, even
+// when that field never appears in Markdown or XHTML.
+type Delta = {
+	blocks?: (blocks: Block[]) => Block[];
+	exclusions?: Sample['exclusions'];
+	asset?: (original: string | undefined) => string | undefined;
+	text: (before: string, html: boolean) => string;
+};
 
-function checkExtraction(scenario: Scenario, before: Sample, after: Sample) {
-	const { fault, expected, checkpoint } = scenario;
-	if (checkpoint !== 'extraction') {
-		expect(after).toEqual(before);
-		return;
-	}
-	expect(after).not.toEqual(before);
-	const original = before.blocks;
-	const actual = after.blocks;
-	if (fault === 'duplicate-listing') {
-		expect(actual).toEqual([...original, ...original.slice(-3)]);
-	} else if (fault === 'swap-columns') {
-		expect(actual).toEqual([original[0], original[2], original[1], ...original.slice(3)]);
-	} else if (fault === 'invent-text') {
-		expect(actual[0]).toMatchObject({ page: expected.page, lines: ['All clear.'] });
-		expect(actual.slice(1)).toEqual(original);
-	} else {
-		const unaffected = (block: { id: string }) => block.id !== expected.region;
-		expect(actual.filter(unaffected)).toEqual(original.filter(unaffected));
-		if (fault === 'clip-diagram') {
-			expect(actual.find(b => b.id === 'diagram')?.bbox).toEqual({
-				...reference().diagram.bbox,
-				width: 175 / 320,
-			});
-		}
-	}
+function edit(id: RegionId, change: (block: Block) => Block) {
+	return (blocks: Block[]) => blocks.map(b => (b.id === id ? change(b) : b));
 }
 
-// Independently specify the exact permitted edit to the serialized result.
-// Compare the entire document, not just the existence of the new substring.
-function expectedText(fault: Scenario['fault'], before: string, html: boolean) {
-	const p = (value: string) => (html ? `<p>${value}</p>` : value);
-	switch (fault) {
-		case 'delete-region':
-			return before.replace(`${p('WAIT')}\n\n`, '');
-		case 'delete-line':
-			return before.replace('        n += level\n', '');
-		case 'delete-sentence':
-			return before.replace(' Read twice.', '');
-		case 'delete-formula':
-			return before.replace(`\n\n${p('v = d / t')}`, '');
-		case 'delete-row':
-			return before.replace('<tr><td>Low</td><td></td></tr>', '');
-		case 'delete-asset':
-		case 'clip-diagram':
-			return before;
-		case 'duplicate-listing': {
-			const listing = html ? /<pre>.*?<\/pre>/s : /```.*?```/s;
-			return before.replace(listing, '$&\n\n$&');
-		}
-		case 'swap-columns': {
-			const left = p('Open the gate.[1]\nPause. Read twice.');
-			const right = p('Close the gate.\nCheck the latch.');
+const p = (value: string, html: boolean) => (html ? `<p>${value}</p>` : value);
+const deltas: Record<(typeof scenarios)[number]['fault'], Delta> = {
+	'delete-region': {
+		blocks: blocks => blocks.filter(b => b.id !== 'word'),
+		text: (before, html) => before.replace(`${p('WAIT', html)}\n\n`, ''),
+	},
+	'delete-line': {
+		blocks: edit('middle', b => ({ ...b, lines: ['    for level in levels:', '        log(n)'] })),
+		text: before => before.replace('        n += level\n', ''),
+	},
+	'delete-sentence': {
+		blocks: edit('left', b => ({ ...b, lines: ['Open the gate.[1]', 'Pause.'] })),
+		text: before => before.replace(' Read twice.', ''),
+	},
+	'delete-formula': {
+		blocks: blocks => blocks.filter(b => b.id !== 'formula'),
+		text: (before, html) => before.replace(`\n\n${p('v = d / t', html)}`, ''),
+	},
+	'delete-row': {
+		blocks: edit('grid', b => ({ ...b, lines: ['Tide|Limit', 'High|4'] })),
+		text: before => before.replace('<tr><td>Low</td><td></td></tr>', ''),
+	},
+	'delete-asset': { asset: () => undefined, text: before => before },
+	'duplicate-listing': {
+		blocks: blocks => [...blocks, ...blocks.slice(-3).map(b => ({ ...b, id: `${b.id}-dup` }))],
+		text: (before, html) => before.replace(html ? /<pre>.*?<\/pre>/s : /```.*?```/s, '$&\n\n$&'),
+	},
+	'clip-diagram': {
+		blocks: edit('diagram', b => ({ ...b, bbox: { ...b.bbox, width: 175 / 320 } })),
+		asset: svg => svg?.replace('0 0 240 60', '0 0 175 60'),
+		text: before => before,
+	},
+	'swap-columns': {
+		blocks: blocks => [...blocks.slice(0, 1), ...blocks.slice(1, 3).reverse(), ...blocks.slice(3)],
+		text: (before, html) => {
+			const left = p('Open the gate.[1]\nPause. Read twice.', html);
+			const right = p('Close the gate.\nCheck the latch.', html);
 			return before.replace(`${left}\n\n${right}`, `${right}\n\n${left}`);
-		}
-		case 'invent-text':
-			return before.replace(p('WAIT'), `${p('All clear.')}\n\n${p('WAIT')}`);
-		case 'lose-underline':
-			return before.replace('<u>4</u>', '4');
-		case 'exclude-footer':
-			return before.replace(`\n\n${p('Permit valid until dusk.')}`, '');
-		case 'break-join': {
+		},
+	},
+	'invent-text': {
+		blocks: blocks => [
+			{
+				id: 'extra',
+				page: 1,
+				book: 'signals',
+				kind: 'prose',
+				confidence: 1,
+				lines: ['All clear.'],
+				bbox: { x: 0.1, y: 0.1, width: 0.3, height: 0.04 },
+			},
+			...blocks,
+		],
+		text: (before, html) =>
+			before.replace(p('WAIT', html), `${p('All clear.', html)}\n\n${p('WAIT', html)}`),
+	},
+	'lose-underline': {
+		blocks: edit('grid', ({ marks: _, ...rest }) => rest),
+		text: before => before.replace('<u>4</u>', '4'),
+	},
+	'exclude-footer': {
+		blocks: blocks => blocks.filter(b => b.id !== 'footer'),
+		exclusions: [{ id: 'footer', reason: 'running footer' }],
+		text: (before, html) => before.replace(`\n\n${p('Permit valid until dusk.', html)}`, ''),
+	},
+	'break-join': {
+		text: (before, html) => {
 			const boundary = html ? '</code></pre>\n\n<pre><code>' : '\n```\n\n```\n';
 			return before.replace('n = 0\n    for', `n = 0${boundary}    for`);
-		}
-	}
-}
+		},
+	},
+};
 
 describe('one injected defect per checkpoint', () => {
 	for (const scenario of scenarios) {
 		const { book, fault, checkpoint, expected } = scenario;
 		it(`${checkpoint}: ${fault} on ${book} page ${expected.page}`, async () => {
-			const pristine = await checkpoints(control(book));
+			const pristine = await controlRun(book);
 			const actual = await exercise(scenario);
+			const files = await unpack(pristine.packaging);
+			const changed = await unpack(actual.packaging);
 			if (expected.region) {
 				expect(reference()[expected.region]).toMatchObject({ book, page: expected.page });
+			} else {
+				const { artifact, text } = expected.output;
+				const outputs = {
+					blocks: actual.extraction.blocks
+						.filter(b => b.page === expected.page)
+						.flatMap(b => b.lines)
+						.join('\n'),
+					markdown: actual.transformation.markdown,
+					'body.xhtml': changed['body.xhtml'] ?? '',
+				};
+				expect(artifact).toBe(
+					{ extraction: 'blocks', transformation: 'markdown', packaging: 'body.xhtml' }[checkpoint],
+				);
+				expect(outputs[artifact].split(text)).toHaveLength(2);
 			}
 			expect(actual.extraction.blocks.every(b => b.confidence === 1)).toBe(true);
-			checkExtraction(scenario, pristine.extraction, actual.extraction);
-
-			let asset = pristine.transformation.asset;
-			if (fault === 'delete-asset') asset = undefined;
-			if (fault === 'clip-diagram') asset = asset?.replace('0 0 240 60', '0 0 175 60');
+			const ids = actual.extraction.blocks.map(b => b.id);
+			expect(new Set(ids).size).toBe(ids.length);
+			const delta = deltas[fault];
+			const original = pristine.extraction;
+			const asset = delta.asset ? delta.asset(original.asset) : original.asset;
+			const exclusions = delta.exclusions ?? original.exclusions;
+			if (checkpoint === 'extraction') {
+				expect(actual.extraction).not.toEqual(original);
+				expect(actual.extraction).toStrictEqual({
+					...original,
+					blocks: delta.blocks?.(original.blocks) ?? original.blocks,
+					exclusions,
+					...(asset === undefined ? {} : { asset }),
+				});
+			} else expect(actual.extraction).toStrictEqual(original);
 			if (checkpoint === 'packaging')
 				expect(actual.transformation).toEqual(pristine.transformation);
 			else {
 				expect(actual.transformation).toEqual({
-					markdown: expectedText(fault, pristine.transformation.markdown, false),
+					markdown: delta.text(pristine.transformation.markdown, false),
 					asset,
-					exclusions:
-						fault === 'exclude-footer'
-							? [{ id: 'footer', reason: 'running footer' }]
-							: pristine.transformation.exclusions,
+					exclusions,
 				});
 			}
-			const files = await unpack(pristine.packaging);
-			const changed = await unpack(actual.packaging);
 			expect(changed).not.toEqual(files);
-			files['body.xhtml'] = expectedText(fault, files['body.xhtml'] ?? '', true);
+			files['body.xhtml'] = delta.text(files['body.xhtml'] ?? '', true);
 			if (asset === undefined) delete files['path.svg'];
 			else files['path.svg'] = asset;
 			expect(changed).toEqual(files);
