@@ -238,6 +238,10 @@ with `reference()` and `relationships`. For reconciliation tests, iterate
 It returns maximum-confidence block observations, transformed Markdown and
 an in-memory EPUB. Only the named checkpoint and downstream artifacts change.
 Compare findings against `scenario.expected` and `scenario.checkpoint`.
+For unmatched text, `expected.output` identifies the artifact and unique
+text to locate without inventing a source region. Use `controlRun('notes')`
+or `controlRun('signals')` for intact controls and `controlRun('reflowed-notes')`
+to rewrap prose while leaving the extraction unchanged.
 Fixture IDs are test handles, not matching evidence. Passing these harness
 tests proves the defects were injected, not that the converter detects them.
 

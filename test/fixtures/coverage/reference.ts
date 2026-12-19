@@ -98,14 +98,15 @@ export function reference() {
 			book: 'notes',
 			page: 4,
 			kind: 'code',
-			bbox: box(31, 37, 147, 40),
+			// The four leading spaces are significant text, but not visible ink.
+			bbox: box(55, 38, 121, 39),
 			lines: ['    for level in levels:', '        n += level', '        log(n)'],
 		},
 		end: {
 			book: 'notes',
 			page: 5,
 			kind: 'code',
-			bbox: box(31, 37, 75, 12),
+			bbox: box(55, 38, 50, 10),
 			lines: ['    return n'],
 		},
 		dust: {
@@ -159,12 +160,14 @@ export function reference() {
 }
 
 export type RegionId = keyof ReturnType<typeof reference>;
+type Relation = 'precedes' | 'footnote' | 'continues' | 'caption';
 
 export const relationships = [
 	['title', 'precedes', 'left'],
 	['left', 'precedes', 'right'],
 	['right', 'precedes', 'first'],
 	['first', 'precedes', 'second'],
+	['second', 'precedes', 'footer'],
 	['left', 'footnote', 'note'],
 	['note', 'precedes', 'footer'],
 	['grid', 'precedes', 'formula'],
@@ -172,4 +175,4 @@ export const relationships = [
 	['middle', 'continues', 'end'],
 	['path', 'precedes', 'diagram'],
 	['diagram', 'caption', 'caption'],
-] as const satisfies readonly [RegionId, string, RegionId][];
+] as const satisfies readonly [RegionId, Relation, RegionId][];

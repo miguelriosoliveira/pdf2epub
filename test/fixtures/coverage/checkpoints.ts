@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { type Block, control, inject, type Sample, type scenarios } from './cases.ts';
+import type { Book } from './reference.ts';
 
 // Small, independent renderers for this fixed alphabet of original text.
 // Never send the controls through the converter under test.
@@ -83,7 +84,7 @@ ${sample.book === 'signals' ? '<item id="diagram" href="path.svg" media-type="im
 	return zip.generateAsync({ type: 'nodebuffer' });
 }
 
-export async function checkpoints(
+async function checkpoints(
 	extraction: Sample,
 	transformation = extraction,
 	packaging = transformation,
@@ -97,6 +98,17 @@ export async function checkpoints(
 		},
 		packaging: await epub(packaging),
 	};
+}
+
+// Only notes has multi-line prose. Reflow starts after the untouched extraction.
+export function controlRun(variant: Book | 'reflowed-notes') {
+	if (variant !== 'reflowed-notes') return checkpoints(control(variant));
+	const original = control('notes');
+	const reflowed = structuredClone(original);
+	for (const block of reflowed.blocks) {
+		if (block.kind === 'prose') block.lines = [block.lines.join(' ')];
+	}
+	return checkpoints(original, reflowed);
 }
 
 // Only propagate a defect downstream. Earlier checkpoints remain pristine so
