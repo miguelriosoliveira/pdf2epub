@@ -41,6 +41,12 @@ export type EmbeddedImage = {
 	pixels: Uint8Array;
 };
 
+export type UndecodedImagePlacement = {
+	name: string;
+	bbox: NormalizedBBox;
+	reason: string;
+};
+
 export type RawPdfPage = {
 	page: number;
 	widthPt: number;
@@ -51,7 +57,7 @@ export type RawPdfPage = {
 	strokes: NativeStroke[];
 	rectangles: NativeRect[];
 	images: EmbeddedImage[];
-	bufferBytes: number;
+	undecodedImages: UndecodedImagePlacement[];
 };
 
 type PdfObjectMap = Map<number, string>;
@@ -62,6 +68,11 @@ type PageRef = {
 	cropBox: readonly [number, number, number, number] | undefined;
 	rotate: 0 | 90 | 180 | 270;
 	resources: string;
+};
+
+export type ParsedPdfDocument = {
+	objects: PdfObjectMap;
+	pages: PageRef[];
 };
 
 type GraphicsState = {
@@ -107,7 +118,8 @@ function normalizeRotation(raw: number): 0 | 90 | 180 | 270 {
 
 /**
  * Map a PDF user-space point (origin bottom-left of visible CropBox/MediaBox)
- * into visible-page top-left point coordinates after applying `/Rotate`.
+ * into visible-page top-left point coordinates after applying clockwise `/Rotate`
+ * per ISO 32000-1.
  */
 function toVisiblePoint(
 	x: number,
@@ -124,12 +136,44 @@ function toVisiblePoint(
 		case 0:
 			return { x: ux, y: h - uy, pageWidth: w, pageHeight: h };
 		case 90:
-			return { x: h - uy, y: w - ux, pageWidth: h, pageHeight: w };
+			return { x: uy, y: ux, pageWidth: h, pageHeight: w };
 		case 180:
 			return { x: w - ux, y: uy, pageWidth: w, pageHeight: h };
 		case 270:
-			return { x: uy, y: ux, pageWidth: h, pageHeight: w };
+			return { x: h - uy, y: w - ux, pageWidth: h, pageHeight: w };
 	}
+}
+
+function rotateGrayscaleClockwise(
+	pixels: Uint8Array,
+	width: number,
+	height: number,
+	rotation: 0 | 90 | 180 | 270,
+): { width: number; height: number; pixels: Uint8Array } {
+	if (rotation === 0) return { width, height, pixels };
+	if (rotation === 180) {
+		const out = new Uint8Array(width * height);
+		for (let y = 0; y < height; y++) {
+			for (let x = 0; x < width; x++) {
+				out[(height - 1 - y) * width + (width - 1 - x)] = pixels[y * width + x] ?? 255;
+			}
+		}
+		return { width, height, pixels: out };
+	}
+	const outW = height;
+	const outH = width;
+	const out = new Uint8Array(outW * outH);
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const val = pixels[y * width + x] ?? 255;
+			if (rotation === 90) {
+				out[x * outW + (height - 1 - y)] = val;
+			} else {
+				out[(width - 1 - x) * outW + y] = val;
+			}
+		}
+	}
+	return { width: outW, height: outH, pixels: out };
 }
 
 function toNormalizedBBox(
@@ -502,13 +546,28 @@ function parseFontInfo(
 	return fonts;
 }
 
-function parseXObjectImages(
+type XObjectImageRef = {
+	objectId: number;
+	header: string;
+	width: number;
+	height: number;
+	bpc: number;
+	colorSpace: 'gray' | 'rgb' | 'unsupported';
+	unsupportedReason?: string;
+};
+
+/**
+ * Index image XObjects by metadata only; pixel streams are decoded lazily on
+ * `Do` inside `maxBufferBytes` so unreferenced or huge streams never allocate
+ * unbounded memory eagerly.
+ */
+function indexXObjectImages(
 	resources: string,
 	objects: PdfObjectMap,
-): Map<string, { width: number; height: number; pixels: Uint8Array }> {
-	const images = new Map<string, { width: number; height: number; pixels: Uint8Array }>();
+): Map<string, XObjectImageRef> {
+	const refs = new Map<string, XObjectImageRef>();
 	const xobjBlock = resolveMaybeRef(extractDictionaryBlock(resources, 'XObject'), objects);
-	if (!xobjBlock) return images;
+	if (!xobjBlock) return refs;
 
 	for (const match of xobjBlock.matchAll(/\/([A-Za-z0-9_+.-]+)\s+(\d+)\s+\d+\s+R/g)) {
 		const name = match[1];
@@ -519,29 +578,102 @@ function parseXObjectImages(
 		const width = Number.parseInt(header.match(/\/Width\s+(\d+)/)?.[1] ?? '0', 10);
 		const height = Number.parseInt(header.match(/\/Height\s+(\d+)/)?.[1] ?? '0', 10);
 		const bpc = Number.parseInt(header.match(/\/BitsPerComponent\s+(\d+)/)?.[1] ?? '8', 10);
-		if (width <= 0 || height <= 0 || bpc !== 8) continue;
-		if (/\/Filter\s*(?:\[\s*)?\/DCTDecode\b|\/JPXDecode\b|\/CCITTFaxDecode\b/.test(header)) {
-			continue;
-		}
-		const decoded = decodeStreamBody(body);
-		const isRgb = /\/ColorSpace\s*\/DeviceRGB\b/.test(header);
-		const expectedBytes = width * height * (isRgb ? 3 : 1);
-		if (decoded.length < expectedBytes) continue;
-		let pixels: Uint8Array;
-		if (isRgb) {
-			pixels = new Uint8Array(width * height);
-			for (let p = 0; p < width * height; p++) {
-				const r = decoded[p * 3] ?? 255;
-				const g = decoded[p * 3 + 1] ?? 255;
-				const b = decoded[p * 3 + 2] ?? 255;
-				pixels[p] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
-			}
+
+		let colorSpace: XObjectImageRef['colorSpace'] = 'unsupported';
+		let unsupportedReason: string | undefined;
+
+		if (width <= 0 || height <= 0) {
+			unsupportedReason = 'Invalid image dimensions';
+		} else if (
+			/\/Filter\s*(?:\[\s*)?\/(DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode)\b/.test(header)
+		) {
+			unsupportedReason = `Compressed image filter (${header.match(/\/(DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode)\b/)?.[1] ?? 'unknown'})`;
+		} else if (bpc !== 8) {
+			unsupportedReason = `Unsupported BitsPerComponent (${bpc})`;
+		} else if (/\/ColorSpace\s*\/DeviceRGB\b/.test(header)) {
+			colorSpace = 'rgb';
+		} else if (/\/ColorSpace\s*\/DeviceGray\b/.test(header) || !/\/ColorSpace\b/.test(header)) {
+			colorSpace = 'gray';
 		} else {
-			pixels = new Uint8Array(decoded.subarray(0, width * height));
+			unsupportedReason = 'Unsupported image ColorSpace';
 		}
-		images.set(name, { width, height, pixels });
+
+		refs.set(name, {
+			objectId: id,
+			header,
+			width,
+			height,
+			bpc,
+			colorSpace,
+			...(unsupportedReason ? { unsupportedReason } : {}),
+		});
 	}
-	return images;
+	return refs;
+}
+
+function decodeBoundedGrayscaleImage(
+	ref: XObjectImageRef,
+	objects: PdfObjectMap,
+	maxBufferBytes: number,
+): { width: number; height: number; pixels: Uint8Array } | { error: string } {
+	if (ref.unsupportedReason) return { error: ref.unsupportedReason };
+	const body = objects.get(ref.objectId);
+	if (!body) return { error: `Missing image object ${ref.objectId}` };
+	const decoded = decodeStreamBody(body);
+	const channels = ref.colorSpace === 'rgb' ? 3 : 1;
+	const expectedBytes = ref.width * ref.height * channels;
+	if (decoded.length < expectedBytes) {
+		return { error: `Truncated image stream (${decoded.length} < ${expectedBytes} bytes)` };
+	}
+
+	const sampleAt = (sx: number, sy: number): number => {
+		const idx = (sy * ref.width + sx) * channels;
+		if (channels === 1) return decoded[idx] ?? 255;
+		const r = decoded[idx] ?? 255;
+		const g = decoded[idx + 1] ?? 255;
+		const b = decoded[idx + 2] ?? 255;
+		return Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+	};
+
+	const rawPixels = ref.width * ref.height;
+	if (rawPixels <= maxBufferBytes) {
+		const pixels = new Uint8Array(rawPixels);
+		if (channels === 1) {
+			pixels.set(decoded.subarray(0, rawPixels));
+		} else {
+			for (let y = 0; y < ref.height; y++) {
+				for (let x = 0; x < ref.width; x++) {
+					pixels[y * ref.width + x] = sampleAt(x, y);
+				}
+			}
+		}
+		return { width: ref.width, height: ref.height, pixels };
+	}
+
+	const scale = Math.sqrt(maxBufferBytes / rawPixels);
+	const targetW = Math.max(1, Math.floor(ref.width * scale));
+	let targetH = Math.max(1, Math.floor(ref.height * scale));
+	if (targetW * targetH > maxBufferBytes) {
+		targetH = Math.max(1, Math.floor(maxBufferBytes / targetW));
+	}
+	const pixels = new Uint8Array(targetW * targetH);
+	for (let y = 0; y < targetH; y++) {
+		const sy0 = Math.floor((y * ref.height) / targetH);
+		const sy1 = Math.max(sy0 + 1, Math.floor(((y + 1) * ref.height) / targetH));
+		for (let x = 0; x < targetW; x++) {
+			const sx0 = Math.floor((x * ref.width) / targetW);
+			const sx1 = Math.max(sx0 + 1, Math.floor(((x + 1) * ref.width) / targetW));
+			let darkest = 255;
+			for (let sy = sy0; sy < sy1; sy++) {
+				for (let sx = sx0; sx < sx1; sx++) {
+					const val = sampleAt(sx, sy);
+					if (val < darkest) darkest = val;
+				}
+			}
+			pixels[y * targetW + x] = darkest;
+		}
+	}
+	return { width: targetW, height: targetH, pixels };
 }
 
 function estimateCharAdvance(ch: string, isMonospace: boolean): number {
@@ -558,18 +690,25 @@ function estimateTextWidth(text: string, fontSize: number, isMonospace: boolean)
 	return width;
 }
 
-export function inspectPdfPageCount(pdf: Buffer): number {
+export function openPdfDocument(pdf: Buffer): ParsedPdfDocument {
 	const { objects, rootId } = parsePdfObjects(pdf);
-	return collectPages(objects, rootId).length;
+	const pages = collectPages(objects, rootId);
+	return { objects, pages };
+}
+
+export function inspectPdfPageCount(pdf: Buffer): number {
+	return openPdfDocument(pdf).pages.length;
 }
 
 /**
- * Inspect a single 1-based PDF page directly from its PDF structure, native
- * vector/text content streams, and embedded uncompressed/Flate raster images.
+ * Inspect a single 1-based PDF page from an already-parsed document handle.
  */
-export function inspectPdfPage(pdf: Buffer, pageNumber: number): RawPdfPage {
-	const { objects, rootId } = parsePdfObjects(pdf);
-	const pages = collectPages(objects, rootId);
+export function inspectParsedPdfPage(
+	doc: ParsedPdfDocument,
+	pageNumber: number,
+	maxBufferBytes = 16 * 1024 * 1024,
+): RawPdfPage {
+	const { objects, pages } = doc;
 	if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > pages.length) {
 		throw new Error(`Page ${pageNumber} is out of range (1..${pages.length})`);
 	}
@@ -584,13 +723,12 @@ export function inspectPdfPage(pdf: Buffer, pageNumber: number): RawPdfPage {
 	const visibleBox = pageRef.cropBox ?? pageRef.mediaBox;
 	const boxWidth = visibleBox[2] - visibleBox[0];
 	const boxHeight = visibleBox[3] - visibleBox[1];
-	const pageWidth = pageRef.rotate === 90 || pageRef.rotate === 270 ? boxHeight : boxWidth;
-	const pageHeight = pageRef.rotate === 90 || pageRef.rotate === 270 ? boxWidth : boxHeight;
+	const pageWidth = rotation === 90 || rotation === 270 ? boxHeight : boxWidth;
+	const pageHeight = rotation === 90 || rotation === 270 ? boxWidth : boxHeight;
 
 	const fonts = parseFontInfo(pageRef.resources, objects);
-	const xobjectImages = parseXObjectImages(pageRef.resources, objects);
+	const xobjectRefs = indexXObjectImages(pageRef.resources, objects);
 
-	// Gather all content streams on the page (single indirect ref or array of refs).
 	const streamIds: number[] = [];
 	const arrayContents = pageBody.match(/\/Contents\s*\[([\s\S]*?)\]/);
 	if (arrayContents?.[1]) {
@@ -631,7 +769,7 @@ export function inspectPdfPage(pdf: Buffer, pageNumber: number): RawPdfPage {
 	const strokes: NativeStroke[] = [];
 	const rectangles: NativeRect[] = [];
 	const images: EmbeddedImage[] = [];
-	let bufferBytes = 0;
+	const undecodedImages: UndecodedImagePlacement[] = [];
 
 	type PathOp =
 		| { op: 'move'; x: number; y: number }
@@ -652,19 +790,32 @@ export function inspectPdfPage(pdf: Buffer, pageNumber: number): RawPdfPage {
 		return { x: visible.x, y: visible.y };
 	}
 
+	function isTextInvisible(): boolean {
+		if (state.textRenderMode === 3 || state.textRenderMode === 7) return true;
+		if (state.textRenderMode === 1 || state.textRenderMode === 5) return state.strokeGray >= 0.98;
+		if (state.textRenderMode === 2 || state.textRenderMode === 6) {
+			return state.fillGray >= 0.98 && state.strokeGray >= 0.98;
+		}
+		return state.fillGray >= 0.98;
+	}
+
 	function recordText(rawText: string): void {
 		if (!rawText) return;
+		const fontInfo = fonts.get(state.fontRef) ?? { baseFont: 'Courier', isMonospace: true };
+		const totalAdvance = estimateTextWidth(rawText, state.fontSize, fontInfo.isMonospace);
 		const trimmed = rawText.trim();
-		const isInvisible = state.textRenderMode === 3 || state.fillGray >= 0.98;
-		if (isInvisible) {
+
+		if (isTextInvisible()) {
 			if (trimmed.length > 0) invisibleTextCount++;
+			textMatrix = multiplyMatrix(textMatrix, [1, 0, 0, 1, totalAdvance, 0]);
 			return;
 		}
-		if (trimmed.length === 0) return;
+		if (trimmed.length === 0) {
+			textMatrix = multiplyMatrix(textMatrix, [1, 0, 0, 1, totalAdvance, 0]);
+			return;
+		}
 
-		const fontInfo = fonts.get(state.fontRef) ?? { baseFont: 'Courier', isMonospace: true };
 		const leadingSpaces = rawText.length - rawText.trimStart().length;
-		const visibleStr = rawText.trim();
 		const leadingAdvance = estimateTextWidth(
 			rawText.slice(0, leadingSpaces),
 			state.fontSize,
@@ -672,10 +823,12 @@ export function inspectPdfPage(pdf: Buffer, pageNumber: number): RawPdfPage {
 		);
 		const visibleWidth = Math.max(
 			state.fontSize * 0.4,
-			estimateTextWidth(visibleStr, state.fontSize, fontInfo.isMonospace),
+			estimateTextWidth(trimmed, state.fontSize, fontInfo.isMonospace),
 		);
 
 		const combined = multiplyMatrix(state.ctm, textMatrix);
+		const scaleY = Math.hypot(combined[2], combined[3]) || 1;
+		const effectiveFontSize = state.fontSize * scaleY;
 		const ascent = state.fontSize * 0.82;
 		const descent = state.fontSize * 0.22;
 		const p0 = applyMatrix(combined, leadingAdvance, -descent);
@@ -692,12 +845,14 @@ export function inspectPdfPage(pdf: Buffer, pageNumber: number): RawPdfPage {
 			text: rawText,
 			bbox,
 			pointBBox,
-			fontSize: state.fontSize,
+			fontSize: effectiveFontSize,
 			fontName: fontInfo.baseFont,
 			isMonospace: fontInfo.isMonospace,
 			leadingSpaces,
 			baselineY: visibleBase.y,
 		});
+
+		textMatrix = multiplyMatrix(textMatrix, [1, 0, 0, 1, totalAdvance, 0]);
 	}
 
 	function flushPath(stroked: boolean, filled: boolean): void {
@@ -934,18 +1089,32 @@ export function inspectPdfPage(pdf: Buffer, pageNumber: number): RawPdfPage {
 			case 'Do': {
 				const nameTok = operands[0];
 				if (nameTok?.type === 'name') {
-					const img = xobjectImages.get(nameTok.value);
-					if (img) {
+					const ref = xobjectRefs.get(nameTok.value);
+					if (ref) {
 						const corners = [mapPt(0, 0), mapPt(1, 0), mapPt(1, 1), mapPt(0, 1)];
 						const { bbox } = toNormalizedBBox(corners, pageWidth, pageHeight);
-						images.push({
-							name: nameTok.value,
-							width: img.width,
-							height: img.height,
-							bbox,
-							pixels: img.pixels,
-						});
-						bufferBytes += img.pixels.byteLength;
+						const decoded = decodeBoundedGrayscaleImage(ref, objects, maxBufferBytes);
+						if ('error' in decoded) {
+							undecodedImages.push({
+								name: nameTok.value,
+								bbox,
+								reason: decoded.error,
+							});
+						} else {
+							const oriented = rotateGrayscaleClockwise(
+								decoded.pixels,
+								decoded.width,
+								decoded.height,
+								rotation,
+							);
+							images.push({
+								name: nameTok.value,
+								width: oriented.width,
+								height: oriented.height,
+								bbox,
+								pixels: oriented.pixels,
+							});
+						}
 					}
 				}
 				break;
@@ -958,12 +1127,23 @@ export function inspectPdfPage(pdf: Buffer, pageNumber: number): RawPdfPage {
 		page: pageNumber,
 		widthPt: pageWidth,
 		heightPt: pageHeight,
-		rotation: pageRef.rotate,
+		rotation,
 		visibleTexts,
 		invisibleTextCount,
 		strokes,
 		rectangles,
 		images,
-		bufferBytes,
+		undecodedImages,
 	};
+}
+
+/**
+ * Convenience wrapper to inspect a single 1-based PDF page directly from bytes.
+ */
+export function inspectPdfPage(
+	pdf: Buffer,
+	pageNumber: number,
+	maxBufferBytes = 16 * 1024 * 1024,
+): RawPdfPage {
+	return inspectParsedPdfPage(openPdfDocument(pdf), pageNumber, maxBufferBytes);
 }
