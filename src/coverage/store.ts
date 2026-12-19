@@ -1,0 +1,154 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+	createReadStream,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { z } from 'zod';
+import {
+	type CoverageManifest,
+	CoverageManifestSchema,
+	type CoveragePage,
+	CoveragePageSchema,
+} from './model.ts';
+
+// Freshness is not a verdict: a current page can still contain missing regions.
+type Evidence<T> =
+	| { status: 'current'; data: T }
+	| { status: 'unverified'; reason: 'legacy' | 'missing' | 'invalid' | 'stale' };
+
+/** Hash the canonical settings or contributing content (including any referenced assets). */
+export function fingerprint(content: string | Uint8Array): string {
+	return createHash('sha256').update(content).digest('hex');
+}
+
+export async function fingerprintPdf(path: string): Promise<string> {
+	const hash = createHash('sha256');
+	for await (const chunk of createReadStream(path)) hash.update(chunk);
+	return hash.digest('hex');
+}
+
+export function manifestFingerprint(manifest: CoverageManifest): string {
+	return fingerprint(JSON.stringify(CoverageManifestSchema.parse(manifest)));
+}
+
+function pagePath(bookDir: string, page: number): string {
+	return join(bookDir, 'coverage', `page-${String(page).padStart(4, '0')}.json`);
+}
+
+function writeJson(path: string, data: CoverageManifest | CoveragePage): void {
+	const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
+	try {
+		writeFileSync(temporary, `${JSON.stringify(data, null, '\t')}\n`, { flag: 'wx' });
+		renameSync(temporary, path);
+	} finally {
+		rmSync(temporary, { force: true });
+	}
+}
+
+function readJson<T>(path: string, schema: z.ZodType<T>): Evidence<T> {
+	try {
+		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
+		const result = schema.safeParse(raw);
+		return result.success
+			? { status: 'current', data: result.data }
+			: { status: 'unverified', reason: 'invalid' };
+	} catch (error) {
+		if (error instanceof SyntaxError) return { status: 'unverified', reason: 'invalid' };
+		if (error instanceof Error && 'code' in error) {
+			if (error.code === 'ENOENT') return { status: 'unverified', reason: 'missing' };
+			if (error.code === 'EISDIR' || error.code === 'ENOTDIR') {
+				return { status: 'unverified', reason: 'invalid' };
+			}
+		}
+		throw error;
+	}
+}
+
+// Outside coverage/ so deleting all evidence cannot restore the legacy exemption.
+const MARKER = '.coverage-enabled';
+
+export function initializeCoverage(bookDir: string, manifest: CoverageManifest): void {
+	const parsed = CoverageManifestSchema.parse(manifest);
+	const directory = join(bookDir, 'coverage');
+	const path = join(directory, 'manifest.json');
+	const existing = readJson(path, CoverageManifestSchema);
+	if (existing.status === 'unverified' && existing.reason === 'invalid') {
+		throw new Error('Cannot replace an invalid or unsupported coverage manifest');
+	}
+	mkdirSync(directory, { recursive: true });
+	writeFileSync(join(bookDir, MARKER), '', { flag: 'a' });
+	writeJson(path, parsed);
+}
+
+export function readCoverageManifest(
+	bookDir: string,
+	expected: CoverageManifest,
+): Evidence<CoverageManifest> {
+	const directory = join(bookDir, 'coverage');
+	const result = readJson(join(directory, 'manifest.json'), CoverageManifestSchema);
+	if (result.status === 'unverified') {
+		if (
+			result.reason === 'missing' &&
+			!existsSync(directory) &&
+			!existsSync(join(bookDir, MARKER))
+		) {
+			return { status: 'unverified', reason: 'legacy' };
+		}
+		return result;
+	}
+	if (manifestFingerprint(result.data) !== manifestFingerprint(expected)) {
+		return { status: 'unverified', reason: 'stale' };
+	}
+	return result;
+}
+
+function matchesSelection(record: CoveragePage, manifest: CoverageManifest): boolean {
+	const selected = new Set(manifest.selectedPages);
+	return record.contributors.every(c => selected.has(c.page));
+}
+
+export function writeCoveragePage(
+	bookDir: string,
+	manifest: CoverageManifest,
+	page: CoveragePage,
+): void {
+	const parsed = CoveragePageSchema.parse(page);
+	const stored = readCoverageManifest(bookDir, manifest);
+	if (stored.status !== 'current' || parsed.manifestSha256 !== manifestFingerprint(stored.data)) {
+		throw new Error('Cannot write coverage for an absent or mismatched manifest');
+	}
+	if (!matchesSelection(parsed, stored.data)) {
+		throw new Error('Coverage references an unselected page');
+	}
+	writeJson(pagePath(bookDir, parsed.page), parsed);
+}
+
+/** Supply fresh content digests for this page and any dependencies. Unrelated entries are ignored. */
+export function readCoveragePage(
+	bookDir: string,
+	manifest: CoverageManifest,
+	page: number,
+	currentContent: ReadonlyMap<number, string>,
+): Evidence<CoveragePage> {
+	const stored = readCoverageManifest(bookDir, manifest);
+	if (stored.status === 'unverified') return stored;
+	if (!stored.data.selectedPages.includes(page)) return { status: 'unverified', reason: 'invalid' };
+	const result = readJson(pagePath(bookDir, page), CoveragePageSchema);
+	if (result.status === 'unverified') return result;
+	const record = result.data;
+	if (record.page !== page) return { status: 'unverified', reason: 'invalid' };
+	if (record.manifestSha256 !== manifestFingerprint(stored.data)) {
+		return { status: 'unverified', reason: 'stale' };
+	}
+	if (!matchesSelection(record, stored.data)) return { status: 'unverified', reason: 'invalid' };
+	if (record.contributors.some(c => currentContent.get(c.page) !== c.contentSha256)) {
+		return { status: 'unverified', reason: 'stale' };
+	}
+	return result;
+}
