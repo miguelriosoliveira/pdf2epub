@@ -29,3 +29,6 @@ pnpm-debug.log*
 !/test/**/*.test.ts
 !/test/support/temporary-directory.ts
 !/test/fixtures/vision-regressions.pdf
+!/test/fixtures/coverage/*.ts
+!/test/fixtures/coverage/notes.pdf
+!/test/fixtures/coverage/signals.pdf
