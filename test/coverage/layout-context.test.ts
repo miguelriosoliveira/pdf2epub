@@ -1,0 +1,395 @@
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+	analyzeBookLayout,
+	selectRepresentativeContextPages,
+} from '../../src/coverage/layout-context.ts';
+
+const FIXTURES_DIR = resolve(import.meta.dirname, '../fixtures/coverage');
+
+function makeBookPdf(
+	pages: {
+		width?: number;
+		height?: number;
+		commands: string[];
+		pixels?: { width: number; height: number; data: Buffer };
+	}[],
+): Buffer {
+	const objects: string[] = [];
+	function add(body: string) {
+		objects.push(body);
+		return `${objects.length} 0 R`;
+	}
+	add('<< /Type /Catalog /Pages 2 0 R >>');
+	add('');
+	add('<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>');
+	const kids = pages.map(page => {
+		const w = page.width ?? 320;
+		const h = page.height ?? 400;
+		let resources = '/Font << /F 3 0 R >>';
+		const commands = [...page.commands];
+		if (page.pixels) {
+			const imgBody = page.pixels.data.toString('latin1');
+			const imgRef = add(
+				`<< /Type /XObject /Subtype /Image /Width ${page.pixels.width} /Height ${page.pixels.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length ${imgBody.length} >>\nstream\n${imgBody}\nendstream`,
+			);
+			resources += ` /XObject << /Scan ${imgRef} >>`;
+			commands.unshift(`q ${w} 0 0 ${h} 0 0 cm /Scan Do Q`);
+		}
+		const contentStr = commands.join('\n');
+		const contentRef = add(`<< /Length ${contentStr.length} >>\nstream\n${contentStr}\nendstream`);
+		return add(
+			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << ${resources} >> /Contents ${contentRef} >>`,
+		);
+	});
+	objects[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`;
+	let bytes = '%PDF-1.4\n';
+	const offsets = objects.map((obj, i) => {
+		const offset = bytes.length;
+		bytes += `${i + 1} 0 obj\n${obj}\nendobj\n`;
+		return `${String(offset).padStart(10, '0')} 00000 n \n`;
+	});
+	const xref = bytes.length;
+	bytes += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join('')}`;
+	bytes += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+	return Buffer.from(bytes, 'latin1');
+}
+
+function text(x: number, y: number, value: string, size = 10): string {
+	const escaped = value.replace(/[\\()]/g, '\\$&');
+	return `BT /F ${size} Tf 0 Tr ${x} ${y} Td (${escaped}) Tj ET`;
+}
+
+function buildSixteenPageBook(): Buffer {
+	const bindingScan = Buffer.alloc(320 * 400, 255);
+	for (let y = 20; y < 380; y++) {
+		bindingScan.fill(20, y * 320, y * 320 + 4);
+	}
+
+	return makeBookPdf([
+		// 1: Cover
+		{ commands: [text(60, 240, 'FIELD MANUAL', 20), text(90, 200, 'By A. Reader', 12)] },
+		// 2: Dedication + Roman folio i
+		{ commands: [text(70, 220, 'For the harbor crew.', 10), text(150, 18, 'i', 9)] },
+		// 3: Preface + Roman folio ii
+		{ commands: [text(40, 280, 'Preface notes for readers.', 10), text(150, 18, 'ii', 9)] },
+		// 4: Chapter opening (13pt title — same text as recto header!) + unique footer + folio 1
+		{
+			commands: [
+				text(20, 355, 'Tides and Locks', 13),
+				text(20, 300, 'Inspect the lock before sunrise.', 10),
+				text(20, 286, 'Check the marker on the wall.', 10),
+				text(20, 18, 'Special notice: spring tides only.', 10),
+				text(280, 18, '1', 9),
+			],
+		},
+		// 5: Recto header "Tides and Locks" + repeated body example + distinct numbered note + folio 2
+		{
+			commands: [
+				text(200, 376, 'Tides and Locks', 9),
+				text(20, 300, 'Example: open valve A.', 10),
+				text(20, 260, 'Wait three minutes.', 10),
+				text(20, 18, 'See Appendix 1', 9),
+				text(280, 18, '2', 9),
+			],
+		},
+		// 6: Verso header "Field Manual" + repeated body example + distinct numbered note + folio 3
+		{
+			commands: [
+				text(20, 376, 'Field Manual', 9),
+				text(20, 300, 'Example: open valve A.', 10),
+				text(20, 260, 'Record the level.', 10),
+				text(160, 18, 'See Appendix 2', 9),
+				text(20, 18, '3', 9),
+			],
+		},
+		// 7: Recto header + running footer + folio 4
+		{
+			commands: [
+				text(200, 376, 'Tides and Locks', 9),
+				text(20, 300, 'Inspect the outer gate.', 10),
+				text(100, 18, 'Harbor Authority', 9),
+				text(280, 18, '4', 9),
+			],
+		},
+		// 8: Verso header + folio 5
+		{
+			commands: [
+				text(20, 376, 'Field Manual', 9),
+				text(20, 300, 'Inspect the inner gate.', 10),
+				text(20, 18, '5', 9),
+			],
+		},
+		// 9: Recto header + running footer + folio 6
+		{
+			commands: [
+				text(200, 376, 'Tides and Locks', 9),
+				text(20, 300, 'Log the water depth.', 10),
+				text(100, 18, 'Harbor Authority', 9),
+				text(280, 18, '6', 9),
+			],
+		},
+		// 10..13: Two-column section
+		{
+			commands: [
+				text(20, 376, 'Field Manual', 9),
+				text(20, 300, 'Left col ten.', 10),
+				text(180, 300, 'Right col ten.', 10),
+				text(20, 18, '7', 9),
+			],
+		},
+		{
+			commands: [
+				text(200, 376, 'Tides and Locks', 9),
+				text(20, 300, 'Left col eleven.', 10),
+				text(180, 300, 'Right col eleven.', 10),
+				text(280, 18, '8', 9),
+			],
+		},
+		{
+			commands: [
+				text(20, 376, 'Field Manual', 9),
+				text(20, 300, 'Left col twelve.', 10),
+				text(180, 300, 'Right col twelve.', 10),
+				text(20, 18, '9', 9),
+			],
+		},
+		{
+			commands: [
+				text(200, 376, 'Tides and Locks', 9),
+				text(20, 300, 'Left col thirteen.', 10),
+				text(180, 300, 'Right col thirteen.', 10),
+				text(280, 18, '10', 9),
+			],
+		},
+		// 14..15: Cross-page code continuation underneath running headers & folios
+		{
+			commands: [
+				text(20, 376, 'Field Manual', 9),
+				text(32, 80, 'def check(depth):', 10),
+				text(32, 66, '    return depth > 0', 10),
+				text(20, 18, '11', 9),
+			],
+		},
+		{
+			commands: [
+				text(200, 376, 'Tides and Locks', 9),
+				text(32, 330, '    log(depth)', 10),
+				text(280, 18, '12', 9),
+			],
+		},
+		// 16: Blank paper with outer-edge binding mark
+		{
+			commands: [],
+			pixels: { width: 320, height: 400, data: bindingScan },
+		},
+	]);
+}
+
+function summarizePage(result: Awaited<ReturnType<typeof analyzeBookLayout>>, pageNumber: number) {
+	const page = result.pages.find(p => p.page === pageNumber);
+	if (page?.status !== 'ok') throw new Error(`Missing ok page ${pageNumber}`);
+	const selectedSet = new Set(result.selectedPages);
+	const excludedIds = new Set(page.excludedRegions.map(e => e.region.id));
+	for (const r of page.meaningfulRegions) {
+		for (const rel of r.relationships) {
+			expect(selectedSet.has(rel.targetPage)).toBe(true);
+			expect(excludedIds.has(rel.targetRegionId)).toBe(false);
+		}
+	}
+	for (const e of page.excludedRegions) {
+		expect(e.decision.reason.length).toBeGreaterThan(0);
+		expect(e.decision.evidence.supportingPages.length).toBeGreaterThanOrEqual(
+			e.decision.category === 'noise' || e.decision.category === 'binding-mark' ? 1 : 2,
+		);
+	}
+	return {
+		printedLabel: page.printedLabel,
+		meaningful: page.meaningfulRegions.map(r => ({
+			kind: r.kind,
+			text: r.lines.map(l => l.nativeText ?? '').join('\n'),
+		})),
+		excluded: page.excludedRegions.map(e => ({
+			kind: e.decision.resolvedKind,
+			category: e.decision.category,
+			text: e.region.lines.map(l => l.nativeText ?? '').join('\n'),
+		})),
+	};
+}
+
+describe('book-wide layout context and exclusions (01.04)', () => {
+	it('produces identical meaningful content and exclusions alone, as a partial range, and in a full 16-page book', async () => {
+		const book = buildSixteenPageBook();
+
+		const full = await analyzeBookLayout(book, { pages: 'all' });
+		const range = await analyzeBookLayout(book, { pages: [4, 5, 6], contextSampleLimit: 6 });
+		const singleOpening = await analyzeBookLayout(book, { pages: [4], contextSampleLimit: 6 });
+		const singleRecto = await analyzeBookLayout(book, { pages: [5], contextSampleLimit: 6 });
+
+		expect(range.selectedPages.length + range.contextOnlyPages.length).toBeLessThan(16);
+		expect(singleRecto.selectedPages.length + singleRecto.contextOnlyPages.length).toBeLessThan(16);
+		expect(range.pages.map(p => p.page)).toEqual([4, 5, 6]);
+		expect(range.profile.printedPages.every(e => range.selectedPages.includes(e.pdfPage))).toBe(
+			true,
+		);
+
+		expect(summarizePage(range, 4)).toEqual(summarizePage(full, 4));
+		expect(summarizePage(singleOpening, 4)).toEqual(summarizePage(full, 4));
+		expect(summarizePage(range, 5)).toEqual(summarizePage(full, 5));
+		expect(summarizePage(singleRecto, 5)).toEqual(summarizePage(full, 5));
+		expect(summarizePage(range, 6)).toEqual(summarizePage(full, 6));
+
+		const p4 = summarizePage(full, 4);
+		expect(p4.meaningful).toContainEqual({ kind: 'heading', text: 'Tides and Locks' });
+		expect(p4.meaningful).toContainEqual({
+			kind: 'prose',
+			text: 'Special notice: spring tides only.',
+		});
+		expect(p4.printedLabel).toBe('1');
+		expect(
+			full.profile.openingHeadings.some(h => h.page === 4 && h.text === 'Tides and Locks'),
+		).toBe(true);
+
+		const p5 = summarizePage(full, 5);
+		expect(
+			p5.excluded.some(e => e.category === 'running-header' && e.text === 'Tides and Locks'),
+		).toBe(true);
+		expect(p5.meaningful).toContainEqual({ kind: 'prose', text: 'Example: open valve A.' });
+		expect(p5.meaningful).toContainEqual({ kind: 'prose', text: 'See Appendix 1' });
+		expect(summarizePage(full, 6).meaningful).toContainEqual({
+			kind: 'prose',
+			text: 'See Appendix 2',
+		});
+
+		expect(
+			summarizePage(full, 7).excluded.some(
+				e => e.category === 'running-footer' && e.text === 'Harbor Authority',
+			),
+		).toBe(true);
+
+		expect(summarizePage(full, 2).printedLabel).toBe('i');
+		expect(summarizePage(full, 3).printedLabel).toBe('ii');
+		expect(full.profile.printedPages.length).toBe(14);
+
+		expect(full.profile.sections.map(s => [s.startPage, s.endPage, s.columnCount])).toEqual([
+			[1, 9, 1],
+			[10, 13, 2],
+			[14, 16, 1],
+		]);
+
+		const p14 = full.pages.find(p => p.page === 14);
+		const p15 = full.pages.find(p => p.page === 15);
+		expect(p14?.status === 'ok' && p15?.status === 'ok').toBe(true);
+		if (p14?.status === 'ok' && p15?.status === 'ok') {
+			expect(p14.meaningfulRegions[0]?.relationships).toContainEqual({
+				relation: 'continues',
+				targetPage: 15,
+				targetRegionId: p15.meaningfulRegions[0]?.id,
+			});
+		}
+
+		const p16 = full.pages.find(p => p.page === 16);
+		expect(p16?.status === 'ok').toBe(true);
+		if (p16?.status === 'ok') {
+			expect(p16.meaningfulRegions).toEqual([]);
+			expect(p16.excludedRegions.some(e => e.decision.category === 'binding-mark')).toBe(true);
+			expect(p16.blankPageExclusion?.category).toBe('blank-paper');
+		}
+	});
+
+	it('distributes representative context pages fairly across non-contiguous selections and handles empty selections', () => {
+		expect(selectRepresentativeContextPages(50, [], 12)).toEqual([]);
+		const sampled = selectRepresentativeContextPages(50, [10, 30, 45], 12);
+		expect(sampled.length).toBeLessThanOrEqual(12);
+		expect(sampled.some(p => Math.abs(p - 10) <= 2)).toBe(true);
+		expect(sampled.some(p => Math.abs(p - 30) <= 2)).toBe(true);
+		expect(sampled.some(p => Math.abs(p - 45) <= 2)).toBe(true);
+	});
+
+	it('excludes recurring headers and folios on furniture-only blank pages and heading+code pages', async () => {
+		const pdf = makeBookPdf([
+			// Page 1: regular prose page with recurring header + folio
+			{
+				commands: [
+					text(100, 382, 'Technical Reference', 8),
+					text(40, 320, 'Introduction text explaining how code listings and blank', 10),
+					text(40, 304, 'spacers appear throughout a printed engineering manual.', 10),
+					text(155, 18, '1', 9),
+				],
+			},
+			// Page 2: regular prose page with recurring header + folio
+			{
+				commands: [
+					text(100, 382, 'Technical Reference', 8),
+					text(40, 320, 'Second prose page reinforcing the running header and', 10),
+					text(40, 304, 'printed folio sequence before a code page and blank page.', 10),
+					text(155, 18, '2', 9),
+				],
+			},
+			// Page 3: heading + code listing ONLY (no prose paragraph), with recurring header + folio
+			{
+				commands: [
+					text(100, 382, 'Technical Reference', 8),
+					text(40, 325, 'Section 3. Parser Setup', 15),
+					text(48, 290, 'export function parseHeader(raw: string) {', 9),
+					text(48, 276, '  return raw.trim();', 9),
+					text(48, 262, '}', 9),
+					text(155, 18, '3', 9),
+				],
+			},
+			// Page 4: blank page with ONLY recurring running header + folio
+			{
+				commands: [text(100, 382, 'Technical Reference', 8), text(155, 18, '4', 9)],
+			},
+		]);
+
+		const result = await analyzeBookLayout(pdf);
+		const p3 = result.pages[2];
+		expect(p3?.status === 'ok').toBe(true);
+		if (p3?.status === 'ok') {
+			expect(p3.excludedRegions.map(e => e.decision.category).sort()).toEqual([
+				'folio',
+				'running-header',
+			]);
+			expect(p3.meaningfulRegions.map(r => r.kind)).toEqual(['heading', 'code']);
+		}
+
+		const p4 = result.pages[3];
+		expect(p4?.status === 'ok').toBe(true);
+		if (p4?.status === 'ok') {
+			expect(p4.meaningfulRegions).toEqual([]);
+			expect(p4.excludedRegions.map(e => e.decision.category).sort()).toEqual([
+				'folio',
+				'running-header',
+			]);
+			expect(p4.blankPageExclusion?.category).toBe('blank-paper');
+		}
+	});
+
+	it('matches single-page, range, and full-book results identically on notes.pdf and signals.pdf fixtures', async () => {
+		const notesPath = resolve(FIXTURES_DIR, 'notes.pdf');
+		const notesFull = await analyzeBookLayout(notesPath);
+		const notesSingle = await analyzeBookLayout(notesPath, { pages: [1] });
+		expect(summarizePage(notesSingle, 1)).toEqual(summarizePage(notesFull, 1));
+
+		const signalsPath = resolve(FIXTURES_DIR, 'signals.pdf');
+		const signalsFull = await analyzeBookLayout(signalsPath);
+		const signalsRange = await analyzeBookLayout(signalsPath, { pages: [1, 2] });
+		expect(summarizePage(signalsRange, 1)).toEqual(summarizePage(signalsFull, 1));
+		expect(summarizePage(signalsRange, 2)).toEqual(summarizePage(signalsFull, 2));
+
+		const sigP1 = signalsFull.pages[0];
+		expect(sigP1?.status === 'ok').toBe(true);
+		if (sigP1?.status === 'ok') {
+			expect(sigP1.meaningfulRegions).toEqual([]);
+			expect(sigP1.excludedRegions).toHaveLength(3);
+			expect(sigP1.blankPageExclusion?.category).toBe('blank-paper');
+		}
+		const sigP2 = signalsFull.pages[1];
+		expect(sigP2?.status === 'ok').toBe(true);
+		if (sigP2?.status === 'ok') {
+			expect(sigP2.meaningfulRegions).toHaveLength(1);
+			expect(sigP2.meaningfulRegions[0]?.ambiguous).toBe(true);
+		}
+	});
+});

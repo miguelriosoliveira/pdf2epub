@@ -1077,17 +1077,14 @@ async function inspectSinglePage(
 }
 
 /**
- * Build an independent source-page inventory directly from PDF geometry,
- * visible native objects, and bounded per-page pixel analysis—requiring no OCR
- * output, confidence score, or model weights.
+ * Build an independent source-page inventory from an already-parsed PDF document
+ * handle to avoid re-parsing the PDF buffer when inspecting metadata first.
  */
-export async function buildSourceInventory(
-	pdfInput: string | Buffer,
+export async function buildSourceInventoryFromDocument(
+	doc: ParsedPdfDocument,
+	pdfSha256: string,
 	options: InventoryOptions = {},
 ): Promise<InventoryDocument> {
-	const pdf = typeof pdfInput === 'string' ? readFileSync(pdfInput) : pdfInput;
-	const pdfSha256 = fingerprint(pdf);
-	const doc = openPdfDocument(pdf);
 	const totalPages = doc.pages.length;
 	const maxBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
 
@@ -1123,6 +1120,21 @@ export async function buildSourceInventory(
 		peakBufferBytes,
 		pages,
 	};
+}
+
+/**
+ * Build an independent source-page inventory directly from PDF geometry,
+ * visible native objects, and bounded per-page pixel analysis—requiring no OCR
+ * output, confidence score, or model weights.
+ */
+export async function buildSourceInventory(
+	pdfInput: string | Buffer,
+	options: InventoryOptions = {},
+): Promise<InventoryDocument> {
+	const pdf = typeof pdfInput === 'string' ? readFileSync(pdfInput) : pdfInput;
+	const pdfSha256 = fingerprint(pdf);
+	const doc = openPdfDocument(pdf);
+	return buildSourceInventoryFromDocument(doc, pdfSha256, options);
 }
 
 export type ReferenceAnnotation = {
