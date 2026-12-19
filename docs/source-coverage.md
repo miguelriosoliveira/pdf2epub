@@ -223,6 +223,24 @@ from testing whether the matcher noticed a missing output.
   Record limitations, false positives and misses. Validate provisional targets
   against the independent benchmark before treating them as permanent.
 
+### Offline reference fixtures
+
+Run `pnpm test test/coverage/fixtures.test.ts` to check the harness. Regenerate
+the [original PDFs](../test/fixtures/coverage/) with
+`node test/fixtures/coverage/generate.ts`. `notes.pdf` has five native pages;
+`signals.pdf` has four pages including scans and a diagram whose invisible
+text reverses the visible arrow. When changing artwork, inspect the rendered
+pages and update `reference.ts` by hand, never from OCR output.
+
+For inventory tests, give the detector only the PDF and compare its results
+with `reference()` and `relationships`. For reconciliation tests, iterate
+`scenarios` in `cases.ts` and call `exercise(scenario)` in `checkpoints.ts`.
+It returns maximum-confidence block observations, transformed Markdown and
+an in-memory EPUB. Only the named checkpoint and downstream artifacts change.
+Compare findings against `scenario.expected` and `scenario.checkpoint`.
+Fixture IDs are test handles, not matching evidence. Passing these harness
+tests proves the defects were injected, not that the converter detects them.
+
 ## Ownership and rollout
 
 Deliver focused, tested PRs. Start in observation mode for development, then

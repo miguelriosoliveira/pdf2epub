@@ -1,1 +1,2 @@
 test/fixtures/vision-regressions.pdf binary
+test/fixtures/coverage/*.pdf binary
