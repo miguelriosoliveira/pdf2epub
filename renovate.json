@@ -1,4 +1,14 @@
 {
 	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
-	"extends": ["github>miguelriosoliveira/shared-configs//renovate/default"]
+	"extends": ["github>miguelriosoliveira/shared-configs//renovate/default"],
+	"packageRules": [
+		{
+			"description": "Skip macos-26 runner (Apple Vision OCR regression) and wait for macos-27 in its own PR",
+			"matchDatasources": ["github-runners"],
+			"matchPackageNames": ["macos"],
+			"allowedVersions": "!/^26([.-]|$)/",
+			"groupName": null,
+			"groupSlug": null
+		}
+	]
 }
