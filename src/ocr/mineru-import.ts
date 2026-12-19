@@ -191,8 +191,9 @@ function restoreChapterNumber(
 	page: number,
 	byPage: ReadonlyMap<number, readonly MineruBlock[]>,
 ): MineruBlock | undefined {
-	if (title?.kind !== 'heading' || title.headingLevel !== 1 || !centeredNearTop(title.bbox))
+	if (title?.kind !== 'heading' || !centeredNearTop(title.bbox) || !/\p{L}/u.test(title.text))
 		return undefined;
+	if (title.headingLevel !== 1 && title.headingLevel !== 2) return undefined;
 	if (chapterNumber(title.text.split(':', 1)[0] ?? '')) return undefined;
 	const headers = (byPage.get(page) ?? []).filter(
 		block =>
@@ -206,6 +207,7 @@ function restoreChapterNumber(
 	const text = blockText(header).trim();
 	let label = chapterNumber(text);
 	if (!text) {
+		if (title.headingLevel !== 1) return undefined;
 		// Some books alternate a numbered running header with a title-only header.
 		const expected = comparableTitle(title.text);
 		const first = matchingRunningHeader(byPage.get(page + 1), expected);
@@ -215,12 +217,15 @@ function restoreChapterNumber(
 		label = first.label ?? second.label;
 	}
 	if (!label) return undefined;
+	title.headingLevel = 1;
 	title.text = `${label}: ${title.text}`;
 	return header;
 }
 
-function isDiagramTable(table: string): boolean {
+function isDiagramTable(table: string, shading: boolean): boolean {
 	const cells = [...table.matchAll(/<td>([^<>]*)<\/td>/g)].map(match => match[1]?.trim());
+	// In a shaded numeric grid the background is part of the data.
+	if (shading && cells.length >= 4 && cells.every(cell => /^-?\d+$/.test(cell ?? ''))) return true;
 	return (
 		cells.length >= 8 &&
 		cells.some(cell => /^=\s*-?\d+$/.test(cell ?? '')) &&
@@ -229,22 +234,91 @@ function isDiagramTable(table: string): boolean {
 }
 
 function readingOrder(blocks: MineruBlock[]): MineruBlock[] {
-	// A centered picture can jump ahead of its explanation. Only move it
-	// past blocks wholly above it in the same column, never across a column.
+	// Pictures and listings can jump ahead of their explanations. Only move
+	// them past blocks wholly above them and in the same column.
 	const ordered = [...blocks];
 	for (let index = ordered.length - 2; index >= 0; index--) {
 		const image = ordered[index];
-		if (image?.type !== 'image' || !image.bbox) continue;
+		if (!image?.bbox || (image.type !== 'image' && image.type !== 'code')) continue;
 		const [left, top, right] = image.bbox;
 		if (left >= 0.5 || right <= 0.5) continue;
 		for (let pos = index; pos + 1 < ordered.length; pos++) {
 			const next = ordered[pos + 1];
-			if (!next?.bbox || next.bbox[3] > top || next.bbox[0] >= 0.5 || next.bbox[2] <= 0.5) break;
+			if (!next?.bbox || next.bbox[3] > top) break;
+			const centered = next.bbox[0] < 0.5 && next.bbox[2] > 0.5;
+			const aligned =
+				image.type === 'code' && Math.abs(left - next.bbox[0]) < 0.07 && next.bbox[2] > left;
+			if (!centered && !aligned && next.type !== 'header') break;
 			ordered[pos] = next;
 			ordered[pos + 1] = image;
 		}
 	}
-	return ordered;
+	return ordered.filter((block, index) => {
+		const previous = ordered[index - 1];
+		if (block.type !== 'text' || !block.bbox || previous?.type !== 'code' || !previous.bbox)
+			return true;
+		const [left, top, right, bottom] = block.bbox;
+		const [x, y, end, base] = previous.bbox;
+		// Some listing labels are also emitted as a second, nested text box.
+		return (
+			left < x ||
+			top < y ||
+			right > end ||
+			bottom > base ||
+			!blockText(previous).trimEnd().endsWith(blockText(block).trim())
+		);
+	});
+}
+
+function preserveMarkedExamples(blocks: MineruBlock[], markedPairs: Set<string>): MineruBlock[] {
+	const result: MineruBlock[] = [];
+	for (let i = 0; i < blocks.length; i++) {
+		const row = blocks[i];
+		if (!row) continue;
+		const next = blocks[i + 1];
+		const following = blocks[i + 2];
+		const lead = result.at(-1);
+		const underlined = lead?.type === 'text' && /\bunderlin(?:e|ed|ing)\b/i.test(blockText(lead));
+		// Disconnected underline marks can occupy the blank gap after two
+		// short labeled rows and have no OCR block of their own.
+		if (
+			row.type === 'text' &&
+			next?.type === 'text' &&
+			underlined &&
+			row.bbox &&
+			next.bbox &&
+			following?.bbox &&
+			[row, next].every(b => /^\w:\s*\w+$/.test(blockText(b).trim())) &&
+			Math.abs(row.bbox[0] - next.bbox[0]) < 0.01 &&
+			next.bbox[1] >= row.bbox[1] &&
+			next.bbox[1] - row.bbox[3] < 0.01 &&
+			following.bbox[1] - next.bbox[3] >= 0.02 &&
+			following.bbox[1] - next.bbox[3] < 0.07
+		) {
+			result.push({
+				type: 'image',
+				content: '',
+				bbox: [
+					Math.min(row.bbox[0], next.bbox[0]),
+					row.bbox[1],
+					Math.max(row.bbox[2], next.bbox[2]),
+					following.bbox[1] - 0.002,
+				],
+			});
+			i++;
+		} else if (
+			row.type === 'code' &&
+			row.bbox &&
+			row.bbox[2] - row.bbox[0] < 0.6 &&
+			(underlined || markedPairs.has(blockText(row).trim())) &&
+			/^[A-Za-z]:(?: +\d+){3,} *\r?\n[A-Za-z]:(?: +\d+){3,} *$/.test(blockText(row).trim())
+		) {
+			// An underlined pair may be repeated without its explanatory text.
+			markedPairs.add(blockText(row).trim());
+			result.push({ type: 'image', content: '', bbox: row.bbox });
+		} else result.push(row);
+	}
+	return result;
 }
 
 export async function importMineruArchive(
@@ -263,6 +337,7 @@ export async function importMineruArchive(
 
 	const assets: MineruAsset[] = [];
 	const documents: PageDocument[] = [];
+	const markedPairs = new Set<string>();
 	for (const page of expectedPages) {
 		const pageBlocks = byPage.get(page) ?? [];
 		const blocks: TextBlock[] = [];
@@ -307,9 +382,28 @@ export async function importMineruArchive(
 			addBlock('paragraph', BOOK_COVER_MARKDOWN, PAGE_BOUNDS);
 		}
 
-		for (const block of readingOrder(pageBlocks)) {
+		const shading = pageBlocks.some(
+			block =>
+				block.type === 'text' &&
+				/\b(?:gr[ae]y|shaded|highlighted|colou?rs? below)\b/i.test(blockText(block)),
+		);
+		for (const block of preserveMarkedExamples(readingOrder(pageBlocks), markedPairs)) {
 			if (block.type === 'header') continue;
 			const bbox = block.bbox ? toNormalizedBBox(block.bbox) : PAGE_BOUNDS;
+			// A few words assigned the entire page are unreliable on blank scans.
+			// Preserve the source rather than deleting a possible dedication or title.
+			if (
+				page !== 1 &&
+				pageBlocks.length === 1 &&
+				block.type === 'text' &&
+				block.bbox &&
+				bbox.width > 0.97 &&
+				bbox.height > 0.97 &&
+				blockText(block).length < 256
+			) {
+				await addFigure(block, PAGE_BOUNDS);
+				continue;
+			}
 			if (block.type === 'footer' || block.type === 'page_number') {
 				const text = blockText(block).trim();
 				if (!text) continue;
@@ -334,7 +428,7 @@ export async function importMineruArchive(
 					const partBox = part.bbox ? toNormalizedBBox(part.bbox) : bbox;
 					if (part.type === 'table_body') {
 						const table = sanitizeHtmlTable(blockText(part));
-						if (table && !isDiagramTable(table))
+						if (table && !isDiagramTable(table, shading))
 							addBlock('table', restoreNumberedPlaceholders(table), partBox);
 						else await addFigure(part, partBox);
 					} else if (
@@ -349,6 +443,16 @@ export async function importMineruArchive(
 					} else {
 						const code = ['code_body', 'algorithm_body', 'code'].includes(part.type);
 						const text = blockText(part);
+						// The decoder sometimes describes a faint diagram as empty code.
+						if (
+							code &&
+							/^The image contains no discernible text\b.*\bOCR output is an empty string\.?$/i.test(
+								text.trim(),
+							)
+						) {
+							await addFigure(part, partBox);
+							continue;
+						}
 						addBlock(
 							code ? 'code' : 'paragraph',
 							part.type === 'code_body' ? alignTechnicalExample(text) : text,

@@ -52,6 +52,33 @@ it('combines centered numerals from heading blocks and misclassified headers wit
 	expect(documents[1]?.frontmatter.runningHeaders).toEqual(['Ordinary running text']);
 });
 
+it('promotes a section title only when a separate chapter header matches its geometry', async () => {
+	const { documents } = await importPages({
+		3: [block('header', '12', numberBox), block('paragraph_title', 'Experiments', titleBox)],
+		4: [block('header', '13', runningBox), block('paragraph_title', 'Results', titleBox)],
+	});
+	expect(documents[0]?.blocks[0]).toMatchObject({ headingLevel: 1, text: '12: Experiments' });
+	expect(documents[1]?.blocks[0]).toMatchObject({ headingLevel: 2, text: 'Results' });
+	expect(documents[1]?.frontmatter.runningHeaders).toEqual(['13']);
+});
+
+it('uses the source crop for decoder commentary and implausible full-page text boxes', async () => {
+	const full = [0, 0.01, 1, 1];
+	const description =
+		'The image contains no discernible text. The correct OCR output is an empty string.';
+	const { documents, assets } = await importPages({
+		2: [block('text', 'Invented sentence.', full)],
+		3: [block('code', [block('code_body', description, titleBox)], titleBox)],
+		4: [block('text', 'Invented sentence.', titleBox)],
+		5: [block('text', 'A real paragraph. '.repeat(30), full)],
+	});
+	expect(assets).toMatchObject([{ page: 2 }, { page: 3 }]);
+	expect(documents[0]?.blocks[0]?.text).toContain('figures/page-0002-figure-01.png');
+	expect(documents[1]?.blocks[0]?.text).toContain('figures/page-0003-figure-01.png');
+	expect(documents[2]?.blocks[0]?.text).toBe('Invented sentence.');
+	expect(documents[3]?.blocks[0]?.text).toContain('A real paragraph.');
+});
+
 it('recovers a blank chapter numeral only from consecutive running headers that agree with the title', async () => {
 	const { documents } = await importPages({
 		20: [block('header', '', numberBox), block('doc_title', 'Measurements', titleBox)],
@@ -195,4 +222,52 @@ it('keeps detached subscript tokens with their base and aligns vertical arithmet
 		'  001\n+ 010\n= 011',
 		'001\n+ 010\nend',
 	]);
+});
+
+it('puts a displaced code example after its left-aligned lead-in and skips a contained duplicate', async () => {
+	const listing = block('code', 'Cost: O(n)\nSpace: O(1)', [0.15, 0.6, 0.78, 0.7]);
+	const title = block('paragraph_title', 'Results', [0.1, 0.1, 0.6, 0.15]);
+	const intro = block('text', 'Compare:', [0.1, 0.55, 0.28, 0.59]);
+	const repeated = block('text', 'O(1)', [0.36, 0.65, 0.46, 0.7]);
+	const { documents } = await importPages({
+		10: [listing, title, intro, repeated],
+		11: [listing, block('text', 'Side column', [0.8, 0.2, 0.92, 0.3])],
+		12: [listing, block('text', 'O(1)', [0.36, 0.72, 0.46, 0.76])],
+	});
+	expect(documents[0]?.blocks.map(b => b.text)).toEqual(['Results', 'Compare:', listing.content]);
+	expect(documents[1]?.blocks[0]?.kind).toBe('code');
+	expect(documents[2]?.blocks.at(-1)?.text).toBe('O(1)');
+});
+
+it('keeps graphical clues on shaded matrices and underlined examples without flattening normal tables', async () => {
+	const box = [0.35, 0.28, 0.65, 0.4];
+	const cells = '<tr><td>1</td><td>2</td><td>3</td></tr>';
+	const grid = block('table', [block('table_body', `<table>${cells.repeat(3)}</table>`, box)], box);
+	const { documents, assets } = await importPages({
+		3: [block('text', 'Remove the gray squares.', titleBox), grid],
+		4: [block('text', 'Compare the numbers.', titleBox), grid],
+		5: [
+			block('text', 'The intervals are underlined below.', [0.1, 0.2, 0.5, 0.23]),
+			block('text', 'a: xy', [0.15, 0.24, 0.21, 0.26]),
+			block('text', 'b: xyzxy', [0.15, 0.26, 0.42, 0.28]),
+			block('text', 'Next example.', [0.1, 0.33, 0.5, 0.36]),
+		],
+		6: [
+			block('text', 'Underline the matches.', titleBox),
+			block('code', [block('code_body', 'X: 1 2 3 4\nY: 2 3 4 5', box)], box),
+		],
+		7: [block('code', [block('code_body', 'X: 1 2 3 4\nY: 2 3 4 5', box)], box)],
+		8: [block('code', [block('code_body', 'X: 1 2 3 4\nY: 5 6 7 8', box)], box)],
+	});
+	expect(documents[0]?.blocks[1]?.text).toContain('![Figure');
+	expect(documents[1]?.blocks[1]?.kind).toBe('table');
+	expect(documents[2]?.blocks.map(b => b.text)).toEqual([
+		'The intervals are underlined below.',
+		expect.stringContaining('![Figure'),
+		'Next example.',
+	]);
+	expect(assets[1]).toMatchObject({ page: 5, crop: { y: 0.24 } });
+	expect(documents[3]?.blocks[1]?.text).toContain('![Figure');
+	expect(documents[4]?.blocks[0]?.text).toContain('![Figure');
+	expect(documents[5]?.blocks[0]?.kind).toBe('code');
 });

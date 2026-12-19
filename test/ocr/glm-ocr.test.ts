@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { applyGlmReading } from '../../src/ocr/glm-ocr.ts';
+import { applyGlmReading, selectGlmCrops } from '../../src/ocr/glm-ocr.ts';
 import type { TextBlock } from '../../src/types/domain.ts';
 
 function code(text: string): TextBlock {
@@ -44,4 +44,44 @@ it('accepts alignment of comment stars but keeps executable indentation signific
 	expect(block.confidence.flagged).toBe(false);
 	applyGlmReading(block, block.text.replace('  use', '   use'));
 	expect(block.confidence.flagged).toBe(true);
+});
+
+it('requires a matching second reading to repair factorial costs and misread array indices', () => {
+	const paragraph = (text: string): TextBlock => ({ ...code(text), kind: 'paragraph' });
+	const blocks = [
+		paragraph('Time: 0(M! * N).'),
+		paragraph('Check grid [θ][j-1], then grid $[\\emptyset][1]$.'),
+		paragraph('Keep θ and the empty set $\\emptyset$.'),
+		code('if (a[θ][2]) return;'),
+	];
+	const selections = selectGlmCrops(
+		[
+			{
+				frontmatter: {
+					page: 1,
+					status: 'clean',
+					confidence: 1,
+					flaggedBlocks: 0,
+					continuesFromPrev: false,
+					continuesToNext: false,
+				},
+				blocks,
+			},
+		],
+		new Map(),
+	);
+	expect(selections.map(s => s.block)).toEqual(blocks.slice(0, 2));
+	for (const { block } of selections) {
+		const expected = block.text.startsWith('Time')
+			? 'Time: O(M! * N).'
+			: 'Check grid[0][j-1], then grid[0][1].';
+		const original = block.text;
+		const different = { ...block };
+		applyGlmReading(different, `${expected} More.`);
+		expect(different.text).toBe(original);
+		expect(different.confidence.flagged).toBe(true);
+		applyGlmReading(block, expected);
+		expect(block.text).toBe(expected);
+		expect(block.confidence.flagged).toBe(false);
+	}
 });

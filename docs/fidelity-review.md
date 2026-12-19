@@ -114,3 +114,78 @@ pnpm start review "$review/after" --port 4321
 
 Use the automatic copy to inspect **Compare OCR** on page 287. The original
 manual workspace and its baseline are unchanged.
+
+## Additional preflight — 19 December 2026
+
+I used three disjoint five-page ranges from the same scan and repeated the
+seven checks above. The criterion for starting the whole-book draft was no
+unresolved loss or change of meaning on the samples after a fresh scan. I
+kept the initial results separate from the reruns.
+
+- **82–86, prose and notation:** All five pages were initially `clean`.
+  One example preceded its explanation, the last cost in a listing appeared
+  twice, and the underlines identifying matches disappeared. The rerun put
+  the example back in order, preserved the marked rows as three source
+  images, and rendered the factorial bound, indexed sequence and exponent
+  followed by a multiplier correctly.
+- **419–423, matrices and code:** I checked the plain table, the six
+  matrix images and their shading, three zero indices, shifts, masks and
+  the 14-line search routine. Both models invented a closing brace at
+  the page break. Printed lines 44 and 45 and the following block confirm
+  the join. The EPUB now has one 78-line listing, with the identifiers
+  corroborated by GLM and the embedded PDF text.
+- **553–557, tables, graph and long listings:** Both tables retained all
+  32 cells as text. The graph kept nine nodes and five edges. A displaced
+  brace, a case change and a lost numbered blank affected a three-page
+  listing. I verified all 81 lines after stitching and the 52 visible
+  lines of the following listing. The last example continues beyond the
+  range.
+
+The reruns reported 12 clean pages and three code flags (422, 555, 557).
+I checked each flag against the page image. The reviewed builds needed no
+text edits: their XHTML, CSS and images matched the automatic drafts byte
+for byte. The prior 284–288 control also passed a new scan. These targeted
+checks support producing a reviewable draft, not a book-wide accuracy
+estimate. Marked examples kept as images are not searchable, and reflow
+can still change spacing and line breaks.
+
+Local evidence is under `books/ctci-local/preflight-1219/`: `images/`
+contains the references, each range directory the initial run, `final/`
+the automatic reruns, and `reviewed/` the three reviewed copies. Run
+`python3 books/ctci-local/preflight-1219/check.py <workspace> <epub-filename>`
+to check the archive, XML, navigation, images and sample assertions.
+
+## Whole-book draft — 19 December 2026
+
+The local scan took 57 minutes for 712 pages. It marked 598 pages clean
+and flagged 131 blocks on 114 pages. These are model decisions, not an
+accuracy measurement. I kept every flag and built with `--allow-unreviewed`.
+The 20 sample pages retained their text and figure bytes except for the
+indentation of two continuation lines on pages 422 and 423.
+
+The full run exposed problems outside the samples. Two solutions titles
+were classified as subheadings despite a large number centered above them.
+The decoder also supplied plausible text for blank pages and described a
+faint illustration as empty code. I replayed an 11-page subset to test
+the importer changes: it restored both headings and used source images
+for the suspect regions. The shared renderer now handles more notation,
+including radicals, intervals, sets and binomial coefficients.
+
+Separately, I applied targeted corrections to 68 pages in the local draft.
+These include the hints headings, misread zeros and Big-O labels, a missing
+quadratic formula, crossed-out rows on pages 546–547, and the back cover.
+I checked page images, the PDF text layer and surrounding text as appropriate.
+These edits are specific to this scan. A new scan will not reproduce all of
+them. The local `preflight-1219/review-full.mjs` records the edits and
+`preflight-1219/before-full-review/` holds the original pages and EPUB.
+
+The rebuilt draft has 52 navigation entries, 194 image references and 174
+cross-page joins. The archive and sample checks passed. `coverage.mjs`
+accounted for every page with body content. I checked the four exceptions:
+2, 709 and 711 are blank and 238 has only running matter. This was not
+a line-by-line review. In particular, compare code punctuation, equations
+and diagrams to the scan even on pages marked clean.
+
+```sh
+pnpm start review books/ctci-local/full-1219 --port 4321
+```

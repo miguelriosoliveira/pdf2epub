@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { codeContinuationPairs, countUnmatchedBraces } from '../nlp/code-structure.ts';
+import {
+	adjacentCodePairs,
+	codeContinuationPairs,
+	countUnmatchedBraces,
+} from '../nlp/code-structure.ts';
 import { NormalizedBBoxSchema, type PageDocument, type TextBlock } from '../types/domain.ts';
 
 export const CodeIndentationFindingSchema = z.object({
@@ -8,6 +12,7 @@ export const CodeIndentationFindingSchema = z.object({
 	kind: z.literal('code-indentation'),
 	introRegion: NormalizedBBoxSchema.optional(),
 	firstLine: z.number().int().positive().optional(),
+	lastLine: z.number().int().positive().optional(),
 	rows: z
 		.array(
 			z.object({
@@ -22,6 +27,7 @@ export const CodeIndentationFindingSchema = z.object({
 type IndentationFinding = z.infer<typeof CodeIndentationFindingSchema>;
 
 const NUMBERED_DECLARATION = /^\d{1,4}[ \t]+(?=(?:[\w$]+[ \t]+)+[\w$]+[ \t]*[({])/;
+const FLATTENED_TAIL = /\n}\n\w[^;\n]*;\n}$/;
 
 function completeCodeContinuations(documents: readonly PageDocument[]) {
 	return codeContinuationPairs(documents).filter(({ previousCode, currentCode }) => {
@@ -38,7 +44,7 @@ function leadingFragments(documents: readonly PageDocument[]) {
 		if (page <= 1 || selected.has(page - 1) || block?.kind !== 'code' || block.bbox.y > 0.16)
 			return [];
 		const { opens, closes } = countUnmatchedBraces(block.text);
-		return !opens && closes >= 2 ? [{ page, block, closes }] : [];
+		return !opens && closes ? [{ page, block, closes }] : [];
 	});
 }
 
@@ -58,6 +64,11 @@ function probe(page: number, block: TextBlock, checkIntro = false) {
 }
 
 export function selectCodeIndentationProbes(documents: readonly PageDocument[]) {
+	const boundaries = new Set(
+		adjacentCodePairs(documents).flatMap(({ previousCode, currentCode }) =>
+			countUnmatchedBraces(currentCode.text).closes ? [previousCode.id] : [],
+		),
+	);
 	const continuations = [
 		...leadingFragments(documents).map(({ page, block }) => ({
 			...probe(page, block),
@@ -72,11 +83,13 @@ export function selectCodeIndentationProbes(documents: readonly PageDocument[]) 
 	const additional = documents.flatMap(({ frontmatter, blocks }) =>
 		blocks.flatMap((block, index) => {
 			if (block.kind !== 'code' || selected.has(block.id)) return [];
-			const verifySource = block.bbox.width >= 0.75 && block.bbox.height >= 0.5;
-			const readNumbers = index === 0 && block.bbox.y <= 0.16 && block.text.includes('\n');
-			return verifySource || readNumbers
-				? [{ ...probe(frontmatter.page, block), verifySource, readNumbers }]
-				: [];
+			const verifySource =
+				boundaries.has(block.id) || (block.bbox.width >= 0.75 && block.bbox.height >= 0.5);
+			const readNumbers =
+				verifySource ||
+				(index === 0 && block.bbox.y <= 0.16 && block.text.includes('\n')) ||
+				FLATTENED_TAIL.test(block.text);
+			return readNumbers ? [{ ...probe(frontmatter.page, block), verifySource, readNumbers }] : [];
 		}),
 	);
 	return [...continuations, ...additional];
@@ -121,7 +134,9 @@ function fitIndentation(rows: MeasuredCode['rows'], initialDepth?: number) {
 	if (initialDepth) {
 		// Without the preceding page, anchor the scale on the printed closing
 		// braces. MinerU may have removed a common indent from the fragment.
-		const closers = rows.filter(row => /^}\s*;?$/.test(row.text));
+		const closers = (initialDepth === 1 ? rows.slice(-1) : rows).filter(row =>
+			/^}\s*;?$/.test(row.text),
+		);
 		const spaces = Math.min(...positive.map(row => row.indent));
 		const step = (rows[0]?.offset ?? 0) / initialDepth;
 		if (
@@ -152,13 +167,17 @@ function restoreIndentation(
 ) {
 	const lines = [...code.lines];
 	for (const { index, offset, width, text } of code.rows) {
-		const level = Math.round(offset / fit.step);
-		if (Math.abs(offset - level * fit.step) > fit.tolerance) return undefined;
 		const candidate = text.replace(NUMBERED_DECLARATION, '');
 		const error = (value: string) => Math.abs(width - fit.pitch * value.trimEnd().length);
 		const body = error(candidate) + fit.pitch * 0.7 < error(text) ? candidate : text;
 		if (body.trimEnd().length >= 8 && error(body) > width * 0.15) return undefined;
-		lines[index] = `${' '.repeat(level * fit.spaces)}${body}`;
+		// Wrapped signatures and expressions align to arguments, not brace levels.
+		if (/(?:,|&&|\|\|)$/.test(lines[index - 1] ?? '')) continue;
+		const comment = /^\* /.test(text) ? 1 : 0;
+		const column = offset - comment * fit.pitch;
+		const level = Math.round(column / fit.step);
+		if (level < 0 || Math.abs(column - level * fit.step) > fit.tolerance) return undefined;
+		lines[index] = `${' '.repeat(level * fit.spaces + comment)}${body}`;
 	}
 	return (code.intro ? lines.slice(1) : lines).join('\n');
 }
@@ -166,6 +185,12 @@ function restoreIndentation(
 function reconcileCodeRows(code: MeasuredCode, suggestion: string): string {
 	const proposed = suggestion.split('\n');
 	const lines = [...code.lines];
+	if (
+		proposed.length === lines.length + 1 &&
+		proposed.at(-1)?.trim() === '}' &&
+		code.rows.at(-1)?.layer === '}'
+	)
+		proposed.pop();
 	if (proposed.length !== lines.length) return lines.join('\n');
 	for (const [position, row] of code.rows.entries()) {
 		const { index, text, layer } = row;
@@ -185,16 +210,19 @@ function reconcileCodeRows(code: MeasuredCode, suggestion: string): string {
 			if (column && Math.abs(row.offset - prior.offset - column * pitch) <= pitch * 0.65)
 				lines[index] = ' '.repeat(prior.indent + column) + text;
 		}
-		// Never substitute a whole GLM line. Only accept case at the same
-		// identifier position in the PDF layer; the disagreement stays flagged.
-		if (
-			!layer ||
-			candidate === text ||
-			candidate.toLowerCase() !== text.toLowerCase() ||
-			/['"`/]|^\*/.test(text)
-		)
+		if (!layer || candidate === text || /['"`/]|^\*/.test(text)) continue;
+		const identifier = /\b[a-zA-Z_]\w*\b/g;
+		// Beyond casing require the entire compact PDF row, with only identifier
+		// spellings differing between models. Leave the disagreement flagged.
+		if (candidate.toLowerCase() !== text.toLowerCase()) {
+			if (layer !== candidate.replace(/\s/g, '')) continue;
+			const words = candidate.match(identifier) ?? [];
+			let i = 0;
+			const corrected = text.replace(identifier, word => words[i++] ?? word);
+			if (corrected === candidate) lines[index] = ' '.repeat(row.indent) + corrected;
 			continue;
-		const corrected = text.replace(/\b[a-zA-Z_]\w*\b/g, (word, offset: number) => {
+		}
+		const corrected = text.replace(identifier, (word, offset: number) => {
 			const other = candidate.slice(offset, offset + word.length);
 			const start = text.slice(0, offset).replace(/\s/g, '').length;
 			return layer.startsWith(other, start) ? other : word;
@@ -204,11 +232,89 @@ function reconcileCodeRows(code: MeasuredCode, suggestion: string): string {
 	return lines.join('\n');
 }
 
+function repairNumberedBreaks(
+	documents: readonly PageDocument[],
+	byId: ReadonlyMap<string, IndentationFinding>,
+) {
+	const pairs = adjacentCodePairs(documents);
+	for (const { previous, previousCode, current, currentCode } of pairs) {
+		const before = byId.get(previousCode.id);
+		const after = byId.get(currentCode.id);
+		if (
+			!before?.firstLine ||
+			!before.lastLine ||
+			after?.firstLine !== before.lastLine + 1 ||
+			!previousCode.confidence.flagged ||
+			!previousCode.glmOcrSuggestion ||
+			countUnmatchedBraces(currentCode.text).closes !== 1
+		)
+			continue;
+		const lines = previousCode.text.split('\n');
+		const printed = before.lastLine - before.firstLine + 1;
+		const moved = printed === lines.length + 1;
+		if (lines.pop()?.trim() !== '}') continue;
+		if (moved) {
+			// The second model must put the missing brace on an actual PDF
+			// brace row, with the rest unchanged apart from case and indentation.
+			const proposed = previousCode.glmOcrSuggestion.split('\n');
+			const normalized = (line?: string) => line?.trim().toLowerCase();
+			const index = proposed.findIndex((line, i) => normalized(line) !== normalized(lines[i]));
+			if (
+				proposed[index]?.trim() !== '}' ||
+				!before.rows.some(row => row.index === index && row.layer === '}') ||
+				before.rows.at(-1)?.index !== printed - 2
+			)
+				continue;
+			lines.splice(index, 0, '}');
+			if (
+				proposed.length !== lines.length ||
+				lines.some((line, i) => normalized(line) !== normalized(proposed[i]))
+			)
+				continue;
+		} else if (
+			printed !== lines.length ||
+			lines.at(-1)?.trim() !== '}' ||
+			before.rows.at(-1)?.layer !== '}'
+		)
+			continue;
+		const text = lines.join('\n');
+		const braces = countUnmatchedBraces(text);
+		const left = measuredCode({ ...previousCode, text }, before, previous.frontmatter.page);
+		const right = measuredCode(currentCode, after, current.frontmatter.page);
+		if (!left || !right || braces.opens !== 1) continue;
+		if (!moved) {
+			if (!braces.closes) previousCode.text = text;
+			continue;
+		}
+		const prior = pairs.find(pair => pair.currentCode === previousCode);
+		if (
+			!prior ||
+			!braces.closes ||
+			prior.previousCode.text.split('\n').length + 1 !== before.firstLine ||
+			countUnmatchedBraces(prior.previousCode.text).opens !== braces.closes
+		)
+			continue;
+		const fit = fitIndentation([...left.rows, ...right.rows]);
+		if (!fit) continue;
+		const middle = restoreIndentation(left, fit);
+		const end = restoreIndentation(right, fit);
+		if (!middle || !end) continue;
+		previousCode.text = middle;
+		previous.frontmatter.codeContinuationUsesSourceIndentation = true;
+		// Fences trim trailing whitespace. Carry the verified blank on the
+		// following fragment so the printed line survives serialization.
+		currentCode.text = `\n${end}`;
+		current.frontmatter.leadingCodeLine = before.lastLine;
+		current.frontmatter.codeContinuationUsesSourceIndentation = true;
+	}
+}
+
 export function applyCodeIndentation(
 	documents: readonly PageDocument[],
 	findings: readonly IndentationFinding[],
 ) {
 	const byId = new Map(findings.map(finding => [finding.id, finding]));
+	repairNumberedBreaks(documents, byId);
 	for (const { frontmatter, blocks } of documents) {
 		for (const block of blocks) {
 			const finding = byId.get(block.id);
@@ -217,12 +323,18 @@ export function applyCodeIndentation(
 			if (!code) continue;
 			if (block === blocks[0] && finding.firstLine && finding.firstLine > 1)
 				frontmatter.leadingCodeLine = finding.firstLine;
-			if (block.glmOcrSuggestion) block.text = reconcileCodeRows(code, block.glmOcrSuggestion);
+			if (block.glmOcrSuggestion || finding.firstLine === 1)
+				block.text = reconcileCodeRows(code, block.glmOcrSuggestion ?? block.text);
+			if (finding.firstLine === 1 && FLATTENED_TAIL.test(block.text) && !block.glmOcrSuggestion) {
+				const fit = fitIndentation(code.rows);
+				if (fit) block.text = restoreIndentation(code, fit) ?? block.text;
+			}
 		}
 	}
 	for (const { page, block, closes } of leadingFragments(documents)) {
 		const finding = byId.get(block.id);
-		if (!finding || finding.introRegion) continue;
+		if (!finding || finding.introRegion || (closes === 1 && (finding.firstLine ?? 1) <= 1))
+			continue;
 		const code = measuredCode(block, finding, page);
 		if (!code) continue;
 		const fit = fitIndentation(code.rows, closes);

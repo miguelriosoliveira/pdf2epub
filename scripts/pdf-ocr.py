@@ -302,10 +302,29 @@ def line_number_gutter(ink, rows, page_width):
 
 def code_indentation(image, job, characters):
     aligned = aligned_code_rows(image, job)
-    if aligned is None:
+    gutter = None
+    if aligned:
+        ink, x0, y0, rows = aligned
+        gutter = line_number_gutter(ink, rows, image.width)
+    physical = None
+    if not gutter and job.get("verifySource") and characters and not job["mayLeadWithProse"]:
+        # A model may close a function at the page break. Only re-index by
+        # physical rows when the PDF confirms *every* number, including blanks.
+        box = pixel_box(image, job["bbox"])
+        x0, y0, x1, y1 = box
+        if x1 <= x0 or y1 <= y0:
+            return None
+        ink = ink_mask(image.crop(box))
+        physical = ink_rows(ink, image.height)
+        # Ignore a clipped sliver of the preceding prose touching the top edge.
+        if physical and physical[0][1] == 0 and physical[0][3] < .005 * image.height:
+            physical = physical[1:]
+        if abs(len(physical) - len(job["lineHasText"])) != 1:
+            return None
+        rows = [(i, row) for i, row in enumerate(physical) if row[2] > image.width * .035]
+        gutter = line_number_gutter(ink, rows, image.width)
+    elif not aligned:
         return None
-    ink, x0, y0, rows = aligned
-    gutter = line_number_gutter(ink, rows, image.width)
     intro_region = None
     if not gutter and job["mayLeadWithProse"] and len(rows) >= 3 and rows[0][0] == 0:
         gutter = line_number_gutter(ink, rows[1:], image.width)
@@ -330,17 +349,21 @@ def code_indentation(image, job, characters):
                                     and x0 + start <= (left + right) / 2 * image.width <= x0 + ink.width)
         bodies.append(body)
     result = {"rows": bodies, **({"introRegion": intro_region} if intro_region else {})}
-    if job.get("readNumbers") and characters and len(rows) >= 3:
+    if physical or (job.get("readNumbers") and characters and len(rows) >= 3):
         # Verify a sequence, not a single potentially misread gutter digit.
         starts = []
-        for index, (_, top, _, bottom) in rows[:3]:
+        for index, (_, top, _, bottom) in (enumerate(physical) if physical else rows[:3]):
             label = "".join(ch for ch, left, right, y, _ in characters
                             if y0 + top <= y * image.height <= y0 + bottom
                             and x0 <= (left + right) / 2 * image.width < x0 + start)
             if label.isdecimal() and len(label) <= 4:
                 starts.append(int(label) - index)
-        if len(starts) == 3 and len(set(starts)) == 1 and starts[0] > 1:
+        if len(starts) >= 3 and len(set(starts)) == 1 and starts[0] > 0:
             result["firstLine"] = starts[0]
+        if physical:
+            if len(starts) != len(physical) or "firstLine" not in result:
+                return None
+            result["lastLine"] = starts[0] + len(physical) - 1
     return result
 
 

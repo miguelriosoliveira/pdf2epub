@@ -44,6 +44,129 @@ function pages() {
 	return [codePage(30, `${intro}\n1 ${declaration}`, 0.84), codePage(31, continuation, 0.08)];
 }
 
+function numbered(page: number, firstLine: number, source: string) {
+	return {
+		id: `p${page}-b1`,
+		page,
+		kind: 'code-indentation' as const,
+		firstLine,
+		lastLine: firstLine + source.split('\n').length - 1,
+		rows: source.split('\n').flatMap((line, index) =>
+			line.trim()
+				? [
+						{
+							index,
+							x: 0.04 + (line.length - line.trimStart().length) * 0.006,
+							width: line.trim().length * 0.009,
+							layer: line.replace(/\s/g, ''),
+						},
+					]
+				: [],
+		),
+	};
+}
+
+it('drops a spurious last brace only when the printed rows, numbering and next close agree', () => {
+	const source = `${declaration}\n    if (value > 0) {\n        return value;\n    }`;
+	const next = '    return -1;\n}\n\nint two() { return 2; }';
+	const first = codePage(12, `${source}\n}`, 0.84);
+	const second = codePage(13, next.trimStart(), 0.08);
+	const block = first.blocks[0];
+	if (!block) throw new Error('Expected code');
+	block.confidence.flagged = true;
+	block.glmOcrSuggestion = block.text;
+	const before = numbered(12, 1, source);
+	const after = numbered(13, 5, next);
+	const pair = [first, second];
+	expect(selectCodeIndentationProbes(pair)).toMatchObject([
+		{ id: before.id, verifySource: true },
+		{ id: after.id, readNumbers: true },
+	]);
+	for (const findings of [
+		[before, { ...after, firstLine: 6 }],
+		[numbered(12, 1, block.text), after],
+		[before, { ...after, rows: after.rows.slice(1) }],
+		[{ ...before, rows: before.rows.map(row => ({ ...row, layer: '' })) }, after],
+	]) {
+		applyCodeIndentation(pair, findings);
+		expect(block.text).toBe(`${source}\n}`);
+	}
+	applyCodeIndentation([first, codePage(13, next.replace('}', ';'), 0.08)], [before, after]);
+	expect(block.text).toBe(`${source}\n}`);
+	applyCodeIndentation(pair, [before, after]);
+	linkCodeContinuations(pair);
+	expect(block.text).toBe(source);
+	expect(block.confidence.flagged).toBe(true);
+	expect(stitchPagesAndGroupChapters(pair).chapters[0]?.items).toMatchObject([
+		{ text: `${source}\n${next}`, sourcePages: [12, 13] },
+	]);
+});
+
+it('moves a displaced close back to its measured row and keeps the numbered blank at a second break', () => {
+	const start = 'void run() {\n    if (ready) {\n        prepare();';
+	const middle = '        execute();\n    }\n}\n\nclass Result {\n    int value;\n    int count;';
+	const end = '    int first() { return value; }\n    int size() { return count; }\n}';
+	const first = codePage(20, start, 0.84);
+	const second = codePage(
+		21,
+		`${middle.replace('        execute();\n    }\n', 'execute();\n')}\n}`,
+		0.08,
+	);
+	const third = codePage(22, end.trimStart(), 0.08);
+	const block = second.blocks[0];
+	if (!block) throw new Error('Expected code');
+	block.bbox.height = 0.81;
+	block.confidence.flagged = true;
+	const docs = [first, second, third];
+	const findings = [numbered(20, 1, start), numbered(21, 4, `${middle}\n`), numbered(22, 12, end)];
+	const original = block.text;
+	block.glmOcrSuggestion = middle.replace('value', 'unrelated');
+	applyCodeIndentation(docs, findings);
+	expect(block.text).toBe(original);
+	block.glmOcrSuggestion = middle;
+	applyCodeIndentation(docs, findings);
+	linkCodeContinuations(docs);
+	const saved = docs.map(doc => parsePageDocument(serializePageDocument(doc)));
+	expect(stitchPagesAndGroupChapters(saved).chapters[0]?.items).toMatchObject([
+		{ text: `${start}\n${middle}\n\n${end}`, sourcePages: [20, 21, 22] },
+	]);
+});
+
+it('accepts changed identifiers only with the exact compact PDF row and unchanged syntax', () => {
+	const source = 'int worstCase = maxItem(leftSide, rightSide);';
+	const original = 'int worstLeftover = maxItem(lastSide, rightSide);';
+	const doc = codePage(17, original, 0.3);
+	const block = doc.blocks[0];
+	if (!block) throw new Error('Expected code');
+	block.confidence.flagged = true;
+	block.glmOcrSuggestion = source;
+	for (const other of [`${source}x`, source.replace('leftSide', 'lastSide')]) {
+		applyCodeIndentation([doc], [numbered(17, 1, other)]);
+		expect(block.text).toBe(original);
+	}
+	block.glmOcrSuggestion = source.replace('=', '+=');
+	applyCodeIndentation([doc], [numbered(17, 1, block.glmOcrSuggestion)]);
+	expect(block.text).toBe(original);
+	block.glmOcrSuggestion = source;
+	applyCodeIndentation([doc], [numbered(17, 1, source)]);
+	expect(block.text).toBe(source);
+	expect(block.confidence.flagged).toBe(true);
+});
+
+it('restores a numbered class fragment with one outer close and a flattened method tail', () => {
+	const fragment = '    int value;\n    int valueOf() {\n        return value;\n    }\n}';
+	const first = codePage(15, fragment.replace(/^ {4}/gm, ''), 0.08);
+	const full = `${declaration}\n    if (value > 0) {\n        return value;\n    }\n    return 0;\n}`;
+	const second = codePage(16, full.replace('    }\n    return', '}\nreturn'), 0.4);
+	expect(selectCodeIndentationProbes([first, second])).toMatchObject([
+		{ id: 'p15-b1', readNumbers: true },
+		{ id: 'p16-b1', readNumbers: true },
+	]);
+	applyCodeIndentation([first, second], [numbered(15, 9, fragment), numbered(16, 1, full)]);
+	expect(first.blocks[0]?.text).toBe(fragment);
+	expect(second.blocks[0]?.text).toBe(full);
+});
+
 const introRegion = { x: 0.1, y: 0.84, width: 0.25, height: 0.02 };
 const start = {
 	id: 'p30-b1',

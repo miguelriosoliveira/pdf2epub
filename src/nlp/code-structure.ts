@@ -66,7 +66,7 @@ export function indentCodeContinuation(text: string, initialDepth: number): stri
 		.join('\n');
 }
 
-export function codeContinuationPairs(documents: readonly PageDocument[]) {
+export function adjacentCodePairs(documents: readonly PageDocument[]) {
 	const documentsByPage = new Map(documents.map(document => [document.frontmatter.page, document]));
 	return documents.flatMap(current => {
 		const previous = documentsByPage.get(current.frontmatter.page - 1);
@@ -77,17 +77,23 @@ export function codeContinuationPairs(documents: readonly PageDocument[]) {
 			previousCode?.kind === 'code' &&
 			currentCode?.kind === 'code' &&
 			previousCode.bbox.y + previousCode.bbox.height >= 0.85 &&
-			currentCode.bbox.y <= 0.16 &&
-			(unclosedBraceDepth(previousCode.text) > 0 ||
-				// A listing can break between a function's introductory comment
-				// and its declaration, even when the preceding braces balance.
-				(/\*\/\s*$/.test(previousCode.text) &&
-					current.frontmatter.leadingCodeLine === previousCode.text.split('\n').length + 1))
+			currentCode.bbox.y <= 0.16
 		) {
 			return [{ previous, current, previousCode, currentCode }];
 		}
 		return [];
 	});
+}
+
+export function codeContinuationPairs(documents: readonly PageDocument[]) {
+	return adjacentCodePairs(documents).filter(
+		({ previousCode, current }) =>
+			unclosedBraceDepth(previousCode.text) > 0 ||
+			// A listing can break between a function's introductory comment
+			// and its declaration, even when the preceding braces balance.
+			(/\*\/\s*$/.test(previousCode.text) &&
+				current.frontmatter.leadingCodeLine === previousCode.text.split('\n').length + 1),
+	);
 }
 
 export function linkCodeContinuations(documents: readonly PageDocument[]): void {

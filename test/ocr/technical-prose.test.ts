@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { createBookMarkdown } from '../../src/markdown/book-markdown.ts';
 import { parsePageDocument, serializePageDocument } from '../../src/markdown/page-serializer.ts';
 import {
 	correctContextualComplexity,
@@ -48,6 +49,23 @@ it('corrects corroborated Big O zeros and preserves zeros in other contexts', ()
 	expect(nextMarkdown).toContain('The runtime is O(1).');
 	expect(nextMarkdown).toContain('- Timer: 0(s)');
 	expect(serializePageDocument(gap)).toContain('The runtime is 0(1).');
+});
+
+it('renders indexed sequences and their final term as subscripts in technical prose', () => {
+	const doc = page(1, 'For the array a_1 … a_m, use a_1 … a_{m-1} and insert a_m.');
+	formatInlineIdentifiers([doc]);
+	formatInlineIdentifiers([doc]);
+	expect(createBookMarkdown().renderInline(doc.blocks[0]?.text ?? '')).toBe(
+		'For the array a<sub>1</sub> … a<sub>m</sub>, use a<sub>1</sub> … a<sub>m-1</sub> and insert a<sub>m</sub>.',
+	);
+});
+
+it('does not infer subscripts from code, mismatched bases, or unrelated names', () => {
+	const doc = page(1, 'The array `a_1 … a_m` uses a_1 … b_m and value_1 … value_m.');
+	formatInlineIdentifiers([doc]);
+	expect(doc.blocks[0]?.text).toBe(
+		'The array `a_1 … a_m` uses `a_1` … `b_m` and `value_1` … `value_m`.',
+	);
 });
 
 it('marks program identifiers in prose and preserves code, links, and ordinary prose', () => {

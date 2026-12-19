@@ -10,8 +10,13 @@ const RUNTIME_ZERO = new RegExp(
 	`(\\b(?:runtime|time complexity|space complexity) (?:is|of) \\$?)0${ZERO_ARGUMENT}`,
 	'giu',
 );
-const PROSE_TOKEN =
-	/(`+)[^`\r\n]*\1|\$[^$\r\n]+\$|!?\[[^\]\r\n]*\]\([^\r\n)]*\)|(?:https?:\/\/|www\.)\S+|(?<![\p{L}\p{N}_])([A-Za-z]\w*(?:\.[A-Za-z]\w*)?)(?![\p{L}\p{N}_])/gu;
+const PROTECTED_SPAN =
+	/(`+)[^`\r\n]*\1|\$[^$\r\n]+\$|!?\[[^\]\r\n]*\]\([^\r\n)]*\)|(?:https?:\/\/|www\.)\S+/gu;
+const PROSE_WORD =
+	/(?<![\p{L}\p{N}_])([A-Za-z]_\{[A-Za-z][+−-]\d+\}|[A-Za-z]\w*(?:\.[A-Za-z]\w*)?)(?![\p{L}\p{N}_])/u;
+const PROSE_TOKEN = new RegExp(`${PROTECTED_SPAN.source}|${PROSE_WORD.source}`, 'gu');
+const INDEXED_SEQUENCE =
+	/\b(([A-Za-z])_\d) *(?:…|\.{3}) *(\2_(?:[A-Za-z]|\{[A-Za-z][+−-]\d+\}))(?!\w)/g;
 const PROGRAMMING_CONTEXT =
 	/\b(?:arrays?|class(?:es)?|functions?|variables?|pointers?|arguments?|parameters?|code|methods?|elements?|compiler)\b/i;
 const CPP_CONTEXT = /\b(?:virtual|derived|compiler)\b|\bC\+\+/i;
@@ -73,6 +78,19 @@ function formatExamplePairs(blocks: PageDocument['blocks']) {
 	}
 }
 
+function indexedTerms(text: string) {
+	const terms = new Set<string>();
+	if (!text.includes('…') && !text.includes('...')) return terms;
+	// Only promote the endpoints and their repeats in this paragraph, not arbitrary snake_case.
+	for (const [, first, , last] of text.replace(PROTECTED_SPAN, '#').matchAll(INDEXED_SEQUENCE)) {
+		if (first && last) {
+			terms.add(first);
+			terms.add(last);
+		}
+	}
+	return terms;
+}
+
 export function formatInlineIdentifiers(documents: readonly PageDocument[]): void {
 	for (const { blocks } of documents) {
 		formatExamplePairs(blocks);
@@ -88,11 +106,13 @@ export function formatInlineIdentifiers(documents: readonly PageDocument[]): voi
 			const technical =
 				Boolean(code) || PROGRAMMING_CONTEXT.test(block.text) || /\$\w+_\{\w+\}\$/.test(block.text);
 			const cpp = CPP_CONTEXT.test(block.text);
-			if (!technical && !cpp) continue;
+			const terms = indexedTerms(block.text);
+			if (!technical && !cpp && !terms.size) continue;
 			block.text = block.text.replace(
 				PROSE_TOKEN,
 				(literal, _delimiter, word: string | undefined, offset: number, prose: string) => {
 					if (!word) return literal;
+					if (terms.has(word)) return `$${word}$`;
 					if (
 						(technical && IDENTIFIER_STYLE.test(word)) ||
 						(word.includes('.') && receivers.has(word.split('.')[0])) ||
