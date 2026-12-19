@@ -67,4 +67,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run Apple Vision integration tests
+        id: vision
         run: pnpm test:vision
+
+      - name: Show native Vision errors on the synthetic fixture
+        if: failure() && steps.vision.conclusion == 'failure'
+        run: |
+          .cache/bin/vision-ocr ocr --pdf test/fixtures/vision-regressions.pdf \
+            --pages 1,10 --lang en-US --dpi 144
