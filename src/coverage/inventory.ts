@@ -363,28 +363,97 @@ type PhysicalNativeLine = {
  */
 function mergeNativeRunsToPhysicalLines(runs: readonly NativeTextRun[]): PhysicalNativeLine[] {
 	const sorted = [...runs].sort(
-		(a, b) => a.baselineY - b.baselineY || a.pointBBox.x - b.pointBBox.x,
+		(a, b) => a.pointBBox.x - b.pointBBox.x || a.baselineY - b.baselineY,
 	);
-	const grouped: NativeTextRun[][] = [];
+	type RunGroup = {
+		runs: NativeTextRun[];
+		minX: number;
+		maxX: number;
+		baselineSum: number;
+		maxFont: number;
+	};
+	const grouped: RunGroup[] = [];
+
+	const compatible = (
+		a: { minX: number; maxX: number; baseline: number; font: number },
+		b: { minX: number; maxX: number; baseline: number; font: number },
+	): boolean => {
+		const maxFont = Math.max(a.font, b.font);
+		if (Math.abs(a.baseline - b.baseline) > maxFont * 0.35) return false;
+		const gapX = Math.max(b.minX - a.maxX, a.minX - b.maxX);
+		return gapX <= maxFont * 1.8;
+	};
 
 	for (const run of sorted) {
-		const target = grouped.find(lineRuns => {
-			const last = lineRuns[lineRuns.length - 1];
-			if (!last) return false;
-			const sameBaseline =
-				Math.abs(last.baselineY - run.baselineY) <= Math.max(last.fontSize, run.fontSize) * 0.35;
-			if (!sameBaseline) return false;
-			const lastEnd = last.pointBBox.x + last.pointBBox.width;
-			const gapX = run.pointBBox.x - lastEnd;
-			// Do not merge across a wide column gutter.
-			return gapX >= -last.fontSize * 0.5 && gapX <= Math.max(last.fontSize, run.fontSize) * 1.8;
-		});
-		if (target) target.push(run);
-		else grouped.push([run]);
+		const rMinX = run.pointBBox.x;
+		const rMaxX = rMinX + run.pointBBox.width;
+		const target = grouped.find(g =>
+			compatible(
+				{
+					minX: g.minX,
+					maxX: g.maxX,
+					baseline: g.baselineSum / g.runs.length,
+					font: g.maxFont,
+				},
+				{ minX: rMinX, maxX: rMaxX, baseline: run.baselineY, font: run.fontSize },
+			),
+		);
+		if (target) {
+			target.runs.push(run);
+			target.minX = Math.min(target.minX, rMinX);
+			target.maxX = Math.max(target.maxX, rMaxX);
+			target.baselineSum += run.baselineY;
+			target.maxFont = Math.max(target.maxFont, run.fontSize);
+		} else {
+			grouped.push({
+				runs: [run],
+				minX: rMinX,
+				maxX: rMaxX,
+				baselineSum: run.baselineY,
+				maxFont: run.fontSize,
+			});
+		}
 	}
 
-	return grouped.map(lineRuns => {
-		lineRuns.sort((a, b) => a.pointBBox.x - b.pointBBox.x);
+	let merged = true;
+	while (merged) {
+		merged = false;
+		for (let i = 0; i < grouped.length && !merged; i++) {
+			for (let j = i + 1; j < grouped.length && !merged; j++) {
+				const a = grouped[i];
+				const b = grouped[j];
+				if (
+					a &&
+					b &&
+					compatible(
+						{
+							minX: a.minX,
+							maxX: a.maxX,
+							baseline: a.baselineSum / a.runs.length,
+							font: a.maxFont,
+						},
+						{
+							minX: b.minX,
+							maxX: b.maxX,
+							baseline: b.baselineSum / b.runs.length,
+							font: b.maxFont,
+						},
+					)
+				) {
+					a.runs.push(...b.runs);
+					a.minX = Math.min(a.minX, b.minX);
+					a.maxX = Math.max(a.maxX, b.maxX);
+					a.baselineSum += b.baselineSum;
+					a.maxFont = Math.max(a.maxFont, b.maxFont);
+					grouped.splice(j, 1);
+					merged = true;
+				}
+			}
+		}
+	}
+
+	return grouped.map(group => {
+		const lineRuns = [...group.runs].sort((a, b) => a.pointBBox.x - b.pointBBox.x);
 		const first = lineRuns[0];
 		if (!first) {
 			throw new Error('Unexpected empty native line group');
@@ -412,7 +481,7 @@ function mergeNativeRunsToPhysicalLines(runs: readonly NativeTextRun[]): Physica
 			fontSize: Math.max(...lineRuns.map(r => r.fontSize)),
 			isMonospace: lineRuns.every(r => r.isMonospace),
 			leadingSpaces: first.leadingSpaces,
-			baselineY: first.baselineY,
+			baselineY: group.baselineSum / lineRuns.length,
 		};
 	});
 }
@@ -501,7 +570,7 @@ function groupNativeTextRegions(
 
 	const physicalLines = mergeNativeRunsToPhysicalLines(availableRuns);
 	const sortedSizes = physicalLines.map(l => l.fontSize).sort((a, b) => a - b);
-	const pageMedianSize = sortedSizes[Math.floor(sortedSizes.length / 2)] ?? 10;
+	const pageMedianSize = sortedSizes[Math.floor((sortedSizes.length - 1) / 2)] ?? 10;
 	const bodyFontSize = documentBodyFontSize ?? pageMedianSize;
 	const pageHasMultipleSizes =
 		documentBodyFontSize !== undefined

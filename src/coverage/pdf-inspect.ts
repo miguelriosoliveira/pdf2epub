@@ -651,10 +651,14 @@ function decodeBoundedGrayscaleImage(
 	}
 
 	const scale = Math.sqrt(maxBufferBytes / rawPixels);
-	const targetW = Math.max(1, Math.floor(ref.width * scale));
+	let targetW = Math.max(1, Math.floor(ref.width * scale));
 	let targetH = Math.max(1, Math.floor(ref.height * scale));
 	if (targetW * targetH > maxBufferBytes) {
-		targetH = Math.max(1, Math.floor(maxBufferBytes / targetW));
+		if (targetW >= targetH) {
+			targetW = Math.max(1, Math.floor(maxBufferBytes / targetH));
+		} else {
+			targetH = Math.max(1, Math.floor(maxBufferBytes / targetW));
+		}
 	}
 	const pixels = new Uint8Array(targetW * targetH);
 	for (let y = 0; y < targetH; y++) {
