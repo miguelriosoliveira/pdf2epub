@@ -6,8 +6,17 @@ import {
 } from './code-punctuation.ts';
 import { numericFlow } from './technical-examples.ts';
 
-const AMBIGUOUS_BIG_O = /\b0(?=\s*\(\s*(?:1|\p{L}|2\s*\^?\s*\p{L})[\p{L}\p{N}_\s+*^/().{}−-]*\))/gu;
+const AMBIGUOUS_BIG_O =
+	/\b0(?=\s*\(\s*(?:1|\p{L}!?|2\s*\^?\s*\p{L})[\p{L}\p{N}_\s+*^/().{}−-]*\))/gu;
 const SHIFT_OPERATOR = /(?:[\w)\]][ \t]+)(?:>{2,3}|<{2})=?[ \t]+(?=[\w(])/;
+
+function notationCandidate(text: string): string {
+	// A slashed zero in a matrix index can be read as a mathematical symbol.
+	// Preserve real symbols unless GLM confirms the entire corrected passage.
+	return text
+		.replace(AMBIGUOUS_BIG_O, 'O')
+		.replace(/\b([a-zA-Z]\w*)[ \t]*(\$?)\[(?:θ|\\emptyset)\](\[\w+(?:[-+]\d+)?\])\2/g, '$1[0]$3');
+}
 
 export function selectGlmCrops(
 	documents: readonly PageDocument[],
@@ -31,7 +40,7 @@ export function selectGlmCrops(
 					(width >= 0.75 && height >= 0.5));
 			const ambiguousNotation =
 				(block.kind === 'paragraph' || block.kind === 'heading') &&
-				block.text.replace(AMBIGUOUS_BIG_O, 'O') !== block.text;
+				notationCandidate(block.text) !== block.text;
 			return suspiciousCode || ambiguousNotation
 				? [{ page: document.frontmatter.page, block }]
 				: [];
@@ -105,8 +114,7 @@ export function applyGlmReading(block: TextBlock, reading: string | null): void 
 	}
 
 	if (alternative && block.kind !== 'code') {
-		// Keep all original wording. Accept only a confirmed O/0 change across a matching crop.
-		const corrected = block.text.replace(AMBIGUOUS_BIG_O, 'O');
+		const corrected = notationCandidate(block.text);
 		if (comparison(alternative, block.kind) === comparison(corrected, block.kind)) {
 			block.text = corrected;
 			return;
