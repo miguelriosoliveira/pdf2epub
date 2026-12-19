@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import type { NormalizedBBox } from '../types/domain.ts';
 import type { CoverageRegion } from './model.ts';
 import {
-	inspectPdfPage,
-	inspectPdfPageCount,
+	inspectParsedPdfPage,
 	type NativeStroke,
 	type NativeTextRun,
+	openPdfDocument,
+	type ParsedPdfDocument,
 	type RawPdfPage,
 } from './pdf-inspect.ts';
 import {
@@ -52,7 +53,8 @@ export type InventoryColumn = {
 };
 
 export type InventoryRelationship = {
-	relation: 'precedes' | 'footnote' | 'caption';
+	relation: 'precedes' | 'footnote' | 'caption' | 'continues';
+	targetPage: number;
 	targetRegionId: string;
 };
 
@@ -121,6 +123,19 @@ function clamp01(value: number): number {
 	return Math.min(1, Math.max(0, value));
 }
 
+function makeClampedBBox(x: number, y: number, width: number, height: number): NormalizedBBox {
+	const cx = clamp01(x);
+	const cy = clamp01(y);
+	const maxW = Math.max(1e-6, 1 - cx);
+	const maxH = Math.max(1e-6, 1 - cy);
+	return {
+		x: cx,
+		y: cy,
+		width: Math.min(maxW, Math.max(1e-6, width)),
+		height: Math.min(maxH, Math.max(1e-6, height)),
+	};
+}
+
 export function bboxIoU(a: NormalizedBBox, b: NormalizedBBox): number {
 	const x0 = Math.max(a.x, b.x);
 	const y0 = Math.max(a.y, b.y);
@@ -143,14 +158,7 @@ function unionBBox(boxes: readonly NormalizedBBox[]): NormalizedBBox {
 		if (b.x + b.width > maxX) maxX = b.x + b.width;
 		if (b.y + b.height > maxY) maxY = b.y + b.height;
 	}
-	const x = clamp01(minX);
-	const y = clamp01(minY);
-	return {
-		x,
-		y,
-		width: Math.min(1 - x, Math.max(1e-6, maxX - x)),
-		height: Math.min(1 - y, Math.max(1e-6, maxY - y)),
-	};
+	return makeClampedBBox(minX, minY, maxX - minX, maxY - minY);
 }
 
 function pointInsideBox(x: number, y: number, box: NormalizedBBox, margin = 0.005): boolean {
@@ -167,16 +175,11 @@ function boxCenter(b: NormalizedBBox): { x: number; y: number } {
 }
 
 function padBox(b: NormalizedBBox, padX: number, padY: number): NormalizedBBox {
-	const x = clamp01(b.x - padX);
-	const y = clamp01(b.y - padY);
+	const x0 = clamp01(b.x - padX);
+	const y0 = clamp01(b.y - padY);
 	const x1 = clamp01(b.x + b.width + padX);
 	const y1 = clamp01(b.y + b.height + padY);
-	return {
-		x,
-		y,
-		width: Math.max(1e-6, x1 - x),
-		height: Math.max(1e-6, y1 - y),
-	};
+	return makeClampedBBox(x0, y0, x1 - x0, y1 - y0);
 }
 
 function deduplicateSorted(values: number[], tol: number): number[] {
@@ -189,9 +192,7 @@ function deduplicateSorted(values: number[], tol: number): number[] {
 	return out;
 }
 
-type DraftRegion = Omit<InventoryRegion, 'id' | 'order' | 'column' | 'relationships'> & {
-	column?: number;
-};
+type DraftRegion = Omit<InventoryRegion, 'id' | 'order' | 'column' | 'relationships'>;
 
 function detectNativeTables(
 	raw: RawPdfPage,
@@ -248,7 +249,6 @@ function detectNativeTables(
 
 		for (const idx of internalStrokes) usedStrokeIndices.add(idx);
 
-		// Collect text runs inside the table rectangle.
 		const cellTexts: { idx: number; run: NativeTextRun }[] = [];
 		raw.visibleTexts.forEach((run, idx) => {
 			if (usedTextIndices.has(idx)) return;
@@ -273,12 +273,12 @@ function detectNativeTables(
 			for (let c = 0; c < columns; c++) {
 				const cx0 = colEdges[c] ?? 0;
 				const cx1 = colEdges[c + 1] ?? 0;
-				const cellBBox: NormalizedBBox = {
-					x: clamp01(cx0 / raw.widthPt),
-					y: clamp01(cy0 / raw.heightPt),
-					width: Math.max(1e-6, (cx1 - cx0) / raw.widthPt),
-					height: Math.max(1e-6, (cy1 - cy0) / raw.heightPt),
-				};
+				const cellBBox = makeClampedBBox(
+					cx0 / raw.widthPt,
+					cy0 / raw.heightPt,
+					(cx1 - cx0) / raw.widthPt,
+					(cy1 - cy0) / raw.heightPt,
+				);
 				const inside = cellTexts
 					.filter(({ run }) => {
 						const center = boxCenter(run.bbox);
@@ -309,7 +309,6 @@ function detectNativeTables(
 			});
 		}
 
-		// Detect short horizontal underlines directly beneath text inside cells.
 		const marks: InventoryMark[] = [];
 		raw.strokes.forEach((stroke, idx) => {
 			if (usedStrokeIndices.has(idx) || stroke.orientation !== 'horizontal') return;
@@ -323,12 +322,12 @@ function detectNativeTables(
 				const sx1 = Math.max(stroke.x1, stroke.x2);
 				marks.push({
 					kind: 'underline',
-					bbox: {
-						x: clamp01((sx0 - 1) / raw.widthPt),
-						y: clamp01((sy - 1) / raw.heightPt),
-						width: Math.max(1e-6, (sx1 - sx0 + 2) / raw.widthPt),
-						height: Math.max(1e-6, 2 / raw.heightPt),
-					},
+					bbox: makeClampedBBox(
+						(sx0 - 1) / raw.widthPt,
+						(sy - 1) / raw.heightPt,
+						(sx1 - sx0 + 2) / raw.widthPt,
+						2 / raw.heightPt,
+					),
 				});
 			}
 		});
@@ -348,31 +347,119 @@ function detectNativeTables(
 	return tables;
 }
 
+type PhysicalNativeLine = {
+	text: string;
+	bbox: NormalizedBBox;
+	pointBBox: { x: number; y: number; width: number; height: number };
+	fontSize: number;
+	isMonospace: boolean;
+	leadingSpaces: number;
+	baselineY: number;
+};
+
+/**
+ * Merge consecutive native text runs that sit on the same baseline with a small
+ * horizontal gap (e.g. kerning or bold/italic spans) into physical lines.
+ */
+function mergeNativeRunsToPhysicalLines(runs: readonly NativeTextRun[]): PhysicalNativeLine[] {
+	const sorted = [...runs].sort(
+		(a, b) => a.baselineY - b.baselineY || a.pointBBox.x - b.pointBBox.x,
+	);
+	const grouped: NativeTextRun[][] = [];
+
+	for (const run of sorted) {
+		const target = grouped.find(lineRuns => {
+			const last = lineRuns[lineRuns.length - 1];
+			if (!last) return false;
+			const sameBaseline =
+				Math.abs(last.baselineY - run.baselineY) <= Math.max(last.fontSize, run.fontSize) * 0.35;
+			if (!sameBaseline) return false;
+			const lastEnd = last.pointBBox.x + last.pointBBox.width;
+			const gapX = run.pointBBox.x - lastEnd;
+			// Do not merge across a wide column gutter.
+			return gapX >= -last.fontSize * 0.5 && gapX <= Math.max(last.fontSize, run.fontSize) * 1.8;
+		});
+		if (target) target.push(run);
+		else grouped.push([run]);
+	}
+
+	return grouped.map(lineRuns => {
+		lineRuns.sort((a, b) => a.pointBBox.x - b.pointBBox.x);
+		const first = lineRuns[0];
+		if (!first) {
+			throw new Error('Unexpected empty native line group');
+		}
+		let text = first.text;
+		for (let i = 1; i < lineRuns.length; i++) {
+			const prev = lineRuns[i - 1];
+			const cur = lineRuns[i];
+			if (!prev || !cur) continue;
+			const gapX = cur.pointBBox.x - (prev.pointBBox.x + prev.pointBBox.width);
+			const needsSpace =
+				gapX > Math.min(prev.fontSize, cur.fontSize) * 0.2 &&
+				!text.endsWith(' ') &&
+				!cur.text.startsWith(' ');
+			text += (needsSpace ? ' ' : '') + cur.text;
+		}
+		const minX = Math.min(...lineRuns.map(r => r.pointBBox.x));
+		const minY = Math.min(...lineRuns.map(r => r.pointBBox.y));
+		const maxX = Math.max(...lineRuns.map(r => r.pointBBox.x + r.pointBBox.width));
+		const maxY = Math.max(...lineRuns.map(r => r.pointBBox.y + r.pointBBox.height));
+		return {
+			text,
+			bbox: unionBBox(lineRuns.map(r => r.bbox)),
+			pointBBox: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+			fontSize: Math.max(...lineRuns.map(r => r.fontSize)),
+			isMonospace: lineRuns.every(r => r.isMonospace),
+			leadingSpaces: first.leadingSpaces,
+			baselineY: first.baselineY,
+		};
+	});
+}
+
 function classifyTextCluster(
-	runs: readonly NativeTextRun[],
+	lines: readonly PhysicalNativeLine[],
 	bodyFontSize: number,
+	pageHasMultipleSizes: boolean,
 	pageWidthPt: number,
 	hasRuleAbove: boolean,
 ): { kind: CoverageRegion['kind']; ambiguous: boolean } {
-	const texts = runs.map(r => r.text);
-	const trimmed = texts.map(t => t.trim()).filter(Boolean);
+	const trimmed = lines.map(l => l.text.trim()).filter(Boolean);
 	const first = trimmed[0] ?? '';
-	const maxFont = Math.max(...runs.map(r => r.fontSize));
-	const allMono = runs.every(r => r.isMonospace);
-	const hasIndentation = runs.some(r => r.leadingSpaces >= 2);
+	const maxFont = Math.max(...lines.map(l => l.fontSize));
+	const allMono = lines.every(l => l.isMonospace);
+	const hasIndentation = lines.some(l => l.leadingSpaces >= 2);
 
-	if (hasRuleAbove || /^\[?\d+\]?\s+\S/.test(first)) {
-		if (hasRuleAbove) return { kind: 'footnote', ambiguous: false };
-	}
+	if (hasRuleAbove) return { kind: 'footnote', ambiguous: false };
 
-	// Caption leader (Figure N, Fig. N, Table N, Listing N, Diagram N).
 	if (/^(?:Figure|Fig\.|Table|Listing|Diagram|Chart)\s+\d+[.:]?\s*/i.test(first)) {
 		return { kind: 'caption', ambiguous: false };
 	}
 
-	// Code structure: syntax tokens or significant indentation on monospace lines.
+	// Evaluate isolated equations BEFORE generic code punctuation so math like
+	// "f(x) = g(x)" or "v = d / t" in monospace is not misclassified as code.
+	const minX = Math.min(...lines.map(r => r.pointBBox.x));
+	const maxX = Math.max(...lines.map(r => r.pointBBox.x + r.pointBBox.width));
+	const centerRatio = ((minX + maxX) * 0.5) / pageWidthPt;
+	const isCentered = Math.abs(centerRatio - 0.5) <= 0.15;
+	const startsWithCodeKeyword =
+		/^(?:def |class |return\b|for |while |if |elif |else:|import |from |function |const |let |var |public |private |int |void )/.test(
+			first,
+		);
+	if (
+		trimmed.length === 1 &&
+		!hasIndentation &&
+		!startsWithCodeKeyword &&
+		/[=<>≤≥≈∑∫√±×÷]/.test(first) &&
+		first.length <= 48 &&
+		!/[.!?;]$/.test(first) &&
+		(isCentered || /[+\-*/^_]/.test(first))
+	) {
+		return { kind: 'equation', ambiguous: false };
+	}
+
 	const codePattern =
-		/^(?:def |class |return\b|for |while |if |elif |else:|import |from |function |const |let |var |public |private |int |void )|[{}();:]$/;
+		/^(?:def |class |return\b|for |while |if |elif |else:|import |from |function |const |let |var |public |private |int |void )|[{}();]$/;
 	const looksLikeCode =
 		allMono &&
 		(hasIndentation ||
@@ -382,27 +469,17 @@ function classifyTextCluster(
 		return { kind: 'code', ambiguous: false };
 	}
 
-	// Isolated equation: single line with math operators & short tokens (e.g. "v = d / t").
-	const minX = Math.min(...runs.map(r => r.pointBBox.x));
-	const maxX = Math.max(...runs.map(r => r.pointBBox.x + r.pointBBox.width));
-	const centerRatio = ((minX + maxX) * 0.5) / pageWidthPt;
-	const isCentered = Math.abs(centerRatio - 0.5) <= 0.15;
+	// Heading: noticeably larger than the body font baseline (or standalone display-size
+	// single line on a page with no smaller body text).
+	const isStandaloneDisplay =
+		!pageHasMultipleSizes &&
+		lines.length === 1 &&
+		maxFont >= 14.5 &&
+		first.split(/\s+/).length <= 8;
+	const isLargerThanBody = pageHasMultipleSizes && maxFont >= bodyFontSize * 1.25;
 	if (
 		trimmed.length === 1 &&
-		/[=<>≤≥≈∑∫√±×÷]/.test(first) &&
-		first.length <= 48 &&
-		!/[.!?]$/.test(first) &&
-		(isCentered || /[+\-*/^_]/.test(first))
-	) {
-		return { kind: 'equation', ambiguous: false };
-	}
-
-	// Heading: noticeably larger font than body median (or standalone display-sized
-	// top line when no body text exists on the page) and short.
-	const effectiveBodySize = Math.min(bodyFontSize, 11.5);
-	if (
-		trimmed.length === 1 &&
-		maxFont >= effectiveBodySize * 1.25 &&
+		(isLargerThanBody || isStandaloneDisplay) &&
 		first.length <= 90 &&
 		!/[.!?]$/.test(first)
 	) {
@@ -417,17 +494,21 @@ function groupNativeTextRegions(
 	raw: RawPdfPage,
 	usedTextIndices: Set<number>,
 	usedStrokeIndices: Set<number>,
+	documentBodyFontSize: number | undefined,
 ): DraftRegion[] {
-	const available = raw.visibleTexts
-		.map((run, idx) => ({ idx, run }))
-		.filter(({ idx }) => !usedTextIndices.has(idx));
-	if (available.length === 0) return [];
+	const availableRuns = raw.visibleTexts.filter((_, idx) => !usedTextIndices.has(idx));
+	if (availableRuns.length === 0) return [];
 
-	// Median font size across visible native runs serves as body-text baseline.
-	const sortedSizes = available.map(({ run }) => run.fontSize).sort((a, b) => a - b);
-	const bodyFontSize = sortedSizes[Math.floor(sortedSizes.length / 2)] ?? 10;
+	const physicalLines = mergeNativeRunsToPhysicalLines(availableRuns);
+	const sortedSizes = physicalLines.map(l => l.fontSize).sort((a, b) => a - b);
+	const pageMedianSize = sortedSizes[Math.floor(sortedSizes.length / 2)] ?? 10;
+	const bodyFontSize = documentBodyFontSize ?? pageMedianSize;
+	const pageHasMultipleSizes =
+		documentBodyFontSize !== undefined
+			? physicalLines.some(l => l.fontSize >= documentBodyFontSize * 1.25)
+			: (sortedSizes[sortedSizes.length - 1] ?? pageMedianSize) >=
+				(sortedSizes[0] ?? pageMedianSize) * 1.2;
 
-	// Identify candidate horizontal rules (e.g. footnote dividers).
 	const rules: { idx: number; stroke: NativeStroke; bbox: NormalizedBBox }[] = [];
 	raw.strokes.forEach((stroke, idx) => {
 		if (usedStrokeIndices.has(idx) || stroke.orientation !== 'horizontal') return;
@@ -439,23 +520,21 @@ function groupNativeTextRegions(
 		rules.push({
 			idx,
 			stroke,
-			bbox: {
-				x: clamp01((sx0 - 1) / raw.widthPt),
-				y: clamp01((sy - 1) / raw.heightPt),
-				width: Math.max(1e-6, (sx1 - sx0 + 2) / raw.widthPt),
-				height: Math.max(1e-6, 2 / raw.heightPt),
-			},
+			bbox: makeClampedBBox(
+				(sx0 - 1) / raw.widthPt,
+				(sy - 1) / raw.heightPt,
+				(sx1 - sx0 + 2) / raw.widthPt,
+				2 / raw.heightPt,
+			),
 		});
 	});
 
-	// Sort text runs top-to-bottom, left-to-right.
-	const sorted = [...available].sort(
-		(a, b) => a.run.pointBBox.y - b.run.pointBBox.y || a.run.pointBBox.x - b.run.pointBBox.x,
+	const sorted = [...physicalLines].sort(
+		(a, b) => a.pointBBox.y - b.pointBBox.y || a.pointBBox.x - b.pointBBox.x,
 	);
 
-	// Cluster vertically close, horizontally compatible text runs into blocks.
 	type TextCluster = {
-		runs: NativeTextRun[];
+		lines: PhysicalNativeLine[];
 		minX: number;
 		maxX: number;
 		minY: number;
@@ -464,24 +543,20 @@ function groupNativeTextRegions(
 	};
 	const clusters: TextCluster[] = [];
 
-	for (const { run } of sorted) {
-		const rx0 = run.pointBBox.x;
-		const rx1 = rx0 + run.pointBBox.width;
-		const ry0 = run.pointBBox.y;
-		const ry1 = ry0 + run.pointBBox.height;
+	for (const line of sorted) {
+		const rx0 = line.pointBBox.x;
+		const rx1 = rx0 + line.pointBBox.width;
+		const ry0 = line.pointBBox.y;
+		const ry1 = ry0 + line.pointBBox.height;
 
 		const candidate = clusters.find(cluster => {
-			// Font size changes break blocks (e.g. heading vs paragraph).
-			if (Math.abs(cluster.maxFont - run.fontSize) > 2) return false;
-			// Check vertical gap from the bottom of the cluster.
+			if (Math.abs(cluster.maxFont - line.fontSize) > 2) return false;
 			const dy = ry0 - cluster.maxY;
-			const maxLineGap = Math.max(run.fontSize * 0.9, 9);
-			if (dy < -run.fontSize * 0.4 || dy > maxLineGap) return false;
-			// Check horizontal compatibility (prevents merging left & right columns).
+			const maxLineGap = Math.max(line.fontSize * 0.9, 9);
+			if (dy < -line.fontSize * 0.4 || dy > maxLineGap) return false;
 			const horizontalOverlap = Math.min(cluster.maxX, rx1) - Math.max(cluster.minX, rx0);
-			const leftAligned = Math.abs(cluster.minX - rx0) <= run.fontSize * 3;
+			const leftAligned = Math.abs(cluster.minX - rx0) <= line.fontSize * 3;
 			if (horizontalOverlap <= 0 && !leftAligned) return false;
-			// Do not merge across an intervening horizontal rule.
 			const separatedByRule = rules.some(rule => {
 				const ry = (rule.stroke.y1 + rule.stroke.y2) * 0.5;
 				return ry >= cluster.maxY - 2 && ry <= ry0 + 2;
@@ -490,20 +565,20 @@ function groupNativeTextRegions(
 		});
 
 		if (candidate) {
-			candidate.runs.push(run);
+			candidate.lines.push(line);
 			if (rx0 < candidate.minX) candidate.minX = rx0;
 			if (rx1 > candidate.maxX) candidate.maxX = rx1;
 			if (ry0 < candidate.minY) candidate.minY = ry0;
 			if (ry1 > candidate.maxY) candidate.maxY = ry1;
-			if (run.fontSize > candidate.maxFont) candidate.maxFont = run.fontSize;
+			if (line.fontSize > candidate.maxFont) candidate.maxFont = line.fontSize;
 		} else {
 			clusters.push({
-				runs: [run],
+				lines: [line],
 				minX: rx0,
 				maxX: rx1,
 				minY: ry0,
 				maxY: ry1,
-				maxFont: run.fontSize,
+				maxFont: line.fontSize,
 			});
 		}
 	}
@@ -512,13 +587,12 @@ function groupNativeTextRegions(
 	const padY = 1 / raw.heightPt;
 
 	return clusters.map(cluster => {
-		const clusterRuns = [...cluster.runs].sort(
+		const clusterLines = [...cluster.lines].sort(
 			(a, b) => a.pointBBox.y - b.pointBBox.y || a.pointBBox.x - b.pointBBox.x,
 		);
 		const marks: InventoryMark[] = [];
-		let box = padBox(unionBBox(clusterRuns.map(r => r.bbox)), padX, padY);
+		let box = padBox(unionBBox(clusterLines.map(r => r.bbox)), padX, padY);
 
-		// Attach any horizontal rule directly above this cluster (e.g. footnote rule).
 		for (const rule of rules) {
 			if (usedStrokeIndices.has(rule.idx)) continue;
 			const ruleY = (rule.stroke.y1 + rule.stroke.y2) * 0.5;
@@ -534,8 +608,9 @@ function groupNativeTextRegions(
 		}
 
 		const { kind, ambiguous } = classifyTextCluster(
-			clusterRuns,
+			clusterLines,
 			bodyFontSize,
+			pageHasMultipleSizes,
 			raw.widthPt,
 			marks.some(m => m.kind === 'rule'),
 		);
@@ -546,7 +621,7 @@ function groupNativeTextRegions(
 			bbox: box,
 			source: 'native',
 			ambiguous,
-			lines: clusterRuns.map(r => ({
+			lines: clusterLines.map(r => ({
 				bbox: r.bbox,
 				nativeText: r.text,
 				leadingSpaces: r.leadingSpaces,
@@ -557,78 +632,133 @@ function groupNativeTextRegions(
 	});
 }
 
+/**
+ * Partition regions into single-column and multi-column vertical zones so
+ * multi-paragraph two-column layouts read column-wise ([L1, L2, R1, R2])
+ * rather than row-wise ([L1, R1, L2, R2]), while preserving full-width
+ * headers, footnotes, and footers above/below the column zone.
+ */
 function assignColumnsAndReadingOrder(drafts: readonly DraftRegion[]): {
 	columns: InventoryColumn[];
 	ordered: (DraftRegion & { column: number; order: number })[];
-	readingPaths: string[][];
 } {
-	if (drafts.length === 0) return { columns: [], ordered: [], readingPaths: [] };
+	if (drafts.length === 0) return { columns: [], ordered: [] };
 
-	// Partition non-noise regions into horizontal bands that don't overlap vertically.
 	const meaningful = drafts.filter(r => r.kind !== 'noise');
 	const noise = drafts.filter(r => r.kind === 'noise');
-
 	const sortedY = [...meaningful].sort((a, b) => a.bbox.y - b.bbox.y || a.bbox.x - b.bbox.x);
-	type Band = { yStart: number; yEnd: number; items: DraftRegion[] };
-	const bands: Band[] = [];
+
+	type RowBand = {
+		yStart: number;
+		yEnd: number;
+		cols: { xStart: number; xEnd: number; items: DraftRegion[] }[];
+	};
+	const rawBands: RowBand[] = [];
 
 	for (const item of sortedY) {
 		const y0 = item.bbox.y;
 		const y1 = item.bbox.y + item.bbox.height;
-		const current = bands[bands.length - 1];
-		if (current && y0 < current.yEnd - 0.005) {
-			current.items.push(item);
-			if (y1 > current.yEnd) current.yEnd = y1;
+		const prev = rawBands[rawBands.length - 1];
+		if (prev && y0 < prev.yEnd - 0.005) {
+			if (y1 > prev.yEnd) prev.yEnd = y1;
+			prev.cols.push({ xStart: item.bbox.x, xEnd: item.bbox.x + item.bbox.width, items: [item] });
 		} else {
-			bands.push({ yStart: y0, yEnd: y1, items: [item] });
+			rawBands.push({
+				yStart: y0,
+				yEnd: y1,
+				cols: [{ xStart: item.bbox.x, xEnd: item.bbox.x + item.bbox.width, items: [item] }],
+			});
 		}
 	}
 
-	const columns: InventoryColumn[] = [];
-	const ordered: (DraftRegion & { column: number; order: number })[] = [];
-
-	for (const band of bands) {
-		// Group items within a band into x-separated columns (gutter >= 4% of page width).
-		const byX = [...band.items].sort((a, b) => a.bbox.x - b.bbox.x || a.bbox.y - b.bbox.y);
-		type ColCluster = { xStart: number; xEnd: number; items: DraftRegion[] };
-		const colClusters: ColCluster[] = [];
-
-		for (const item of byX) {
+	// Merge horizontally adjacent items within each row band into x-columns (gutter >= 4%).
+	for (const band of rawBands) {
+		const allItems = band.cols
+			.flatMap(c => c.items)
+			.sort((a, b) => a.bbox.x - b.bbox.x || a.bbox.y - b.bbox.y);
+		const mergedCols: { xStart: number; xEnd: number; items: DraftRegion[] }[] = [];
+		for (const item of allItems) {
 			const ix0 = item.bbox.x;
 			const ix1 = item.bbox.x + item.bbox.width;
-			const existing = colClusters.find(c => ix0 <= c.xEnd + 0.04);
+			const existing = mergedCols.find(c => ix0 <= c.xEnd + 0.04);
 			if (existing) {
 				existing.items.push(item);
 				if (ix1 > existing.xEnd) existing.xEnd = ix1;
 			} else {
-				colClusters.push({ xStart: ix0, xEnd: ix1, items: [item] });
+				mergedCols.push({ xStart: ix0, xEnd: ix1, items: [item] });
 			}
 		}
+		band.cols = mergedCols;
+	}
 
-		for (const [colIdx, cluster] of colClusters.entries()) {
-			if (colClusters.length > 1 || columns.length === 0) {
-				columns.push({
+	// Merge consecutive multi-column bands whose columns align vertically into one
+	// column zone, so L1/L2 precede R1/R2 even with paragraph gaps between them.
+	const zones: RowBand[] = [];
+	for (const band of rawBands) {
+		const prev = zones[zones.length - 1];
+		const canExtendZone =
+			prev &&
+			prev.cols.length > 1 &&
+			band.cols.length === prev.cols.length &&
+			band.cols.every((col, idx) => {
+				const pCol = prev.cols[idx];
+				if (!pCol) return false;
+				const overlapX = Math.min(pCol.xEnd, col.xEnd) - Math.max(pCol.xStart, col.xStart);
+				return overlapX > 0 || Math.abs(pCol.xStart - col.xStart) <= 0.05;
+			});
+
+		if (canExtendZone && prev) {
+			prev.yEnd = Math.max(prev.yEnd, band.yEnd);
+			band.cols.forEach((col, idx) => {
+				const pCol = prev.cols[idx];
+				if (!pCol) return;
+				pCol.xStart = Math.min(pCol.xStart, col.xStart);
+				pCol.xEnd = Math.max(pCol.xEnd, col.xEnd);
+				pCol.items.push(...col.items);
+			});
+		} else {
+			zones.push({
+				yStart: band.yStart,
+				yEnd: band.yEnd,
+				cols: band.cols.map(c => ({ ...c, items: [...c.items] })),
+			});
+		}
+	}
+
+	const ordered: (DraftRegion & { column: number; order: number })[] = [];
+	const colByIndex = new Map<number, InventoryColumn>();
+
+	for (const zone of zones) {
+		for (const [colIdx, col] of zone.cols.entries()) {
+			const existing = colByIndex.get(colIdx);
+			if (existing) {
+				existing.xStart = Math.min(existing.xStart, col.xStart);
+				existing.xEnd = Math.max(existing.xEnd, col.xEnd);
+				existing.yStart = Math.min(existing.yStart, zone.yStart);
+				existing.yEnd = Math.max(existing.yEnd, zone.yEnd);
+			} else {
+				colByIndex.set(colIdx, {
 					index: colIdx,
-					xStart: cluster.xStart,
-					xEnd: cluster.xEnd,
-					yStart: band.yStart,
-					yEnd: band.yEnd,
+					xStart: col.xStart,
+					xEnd: col.xEnd,
+					yStart: zone.yStart,
+					yEnd: zone.yEnd,
 				});
 			}
-			cluster.items.sort((a, b) => a.bbox.y - b.bbox.y || a.bbox.x - b.bbox.x);
-			for (const item of cluster.items) {
+			col.items.sort((a, b) => a.bbox.y - b.bbox.y || a.bbox.x - b.bbox.x);
+			for (const item of col.items) {
 				ordered.push({ ...item, column: colIdx, order: ordered.length });
 			}
 		}
 	}
 
-	// Keep noise regions deterministically sorted after meaningful regions.
 	const sortedNoise = [...noise].sort((a, b) => a.bbox.y - b.bbox.y || a.bbox.x - b.bbox.x);
 	for (const item of sortedNoise) {
 		ordered.push({ ...item, column: 0, order: ordered.length });
 	}
 
-	return { columns, ordered, readingPaths: [] };
+	const columns = [...colByIndex.values()].sort((a, b) => a.index - b.index);
+	return { columns, ordered };
 }
 
 function makeStableRegionId(
@@ -641,11 +771,10 @@ function makeStableRegionId(
 	return `p${page}-${kind}-${fingerprint(key).slice(0, 8)}`;
 }
 
-function attachRelationships(regions: InventoryRegion[]): string[][] {
+function attachPageRelationships(page: number, regions: InventoryRegion[]): string[][] {
 	const meaningful = regions.filter(r => r.kind !== 'noise');
 	const footnotes = meaningful.filter(r => r.kind === 'footnote');
 
-	// Connect footnote anchors (e.g. "[1]" in prose) to matching footnotes on the same page.
 	for (const fn of footnotes) {
 		const fnText = fn.lines
 			.map(l => l.nativeText ?? '')
@@ -657,25 +786,31 @@ function attachRelationships(regions: InventoryRegion[]): string[][] {
 			if (other.id === fn.id || other.kind === 'footnote') continue;
 			const otherText = other.lines.map(l => l.nativeText ?? '').join(' ');
 			if (otherText.includes(marker)) {
-				other.relationships.push({ relation: 'footnote', targetRegionId: fn.id });
+				other.relationships.push({
+					relation: 'footnote',
+					targetPage: page,
+					targetRegionId: fn.id,
+				});
 			}
 		}
 	}
 
-	// Connect captions on the same page to the nearest preceding figure/table.
 	for (let i = 0; i < meaningful.length; i++) {
 		const current = meaningful[i];
 		if (current?.kind !== 'caption') continue;
 		for (let j = i - 1; j >= 0; j--) {
 			const prev = meaningful[j];
 			if (prev && (prev.kind === 'figure' || prev.kind === 'table')) {
-				prev.relationships.push({ relation: 'caption', targetRegionId: current.id });
+				prev.relationships.push({
+					relation: 'caption',
+					targetPage: page,
+					targetRegionId: current.id,
+				});
 				break;
 			}
 		}
 	}
 
-	// Build primary reading-order path across non-noise regions.
 	const primaryPath: string[] = [];
 	for (let i = 0; i < meaningful.length; i++) {
 		const cur = meaningful[i];
@@ -683,32 +818,86 @@ function attachRelationships(regions: InventoryRegion[]): string[][] {
 		primaryPath.push(cur.id);
 		const next = meaningful[i + 1];
 		if (next) {
-			cur.relationships.push({ relation: 'precedes', targetRegionId: next.id });
+			cur.relationships.push({
+				relation: 'precedes',
+				targetPage: page,
+				targetRegionId: next.id,
+			});
 		}
 	}
 
 	return primaryPath.length > 0 ? [primaryPath] : [];
 }
 
+/**
+ * Link cross-page relationships between consecutive inspected pages:
+ * - Figure/table at the end of page p → leading caption at top of page p+1.
+ * - Trailing code region on page p → leading indented/code region on page p+1.
+ */
+function attachCrossPageRelationships(pages: InventoryPage[]): void {
+	for (let i = 0; i < pages.length - 1; i++) {
+		const prevPage = pages[i];
+		const nextPage = pages[i + 1];
+		if (prevPage?.status !== 'ok' || nextPage?.status !== 'ok') continue;
+		if (nextPage.page !== prevPage.page + 1) continue;
+
+		const prevMeaningful = prevPage.regions.filter(r => r.kind !== 'noise');
+		const nextMeaningful = nextPage.regions.filter(r => r.kind !== 'noise');
+		const lastPrev = prevMeaningful[prevMeaningful.length - 1];
+		const firstNext = nextMeaningful[0];
+		if (!lastPrev || !firstNext) continue;
+
+		if (
+			(lastPrev.kind === 'figure' || lastPrev.kind === 'table') &&
+			firstNext.kind === 'caption' &&
+			!lastPrev.relationships.some(r => r.relation === 'caption')
+		) {
+			lastPrev.relationships.push({
+				relation: 'caption',
+				targetPage: nextPage.page,
+				targetRegionId: firstNext.id,
+			});
+		}
+
+		if (lastPrev.kind === 'code' && firstNext.kind === 'code') {
+			const startsIndented = (firstNext.lines[0]?.leadingSpaces ?? 0) > 0;
+			const nearBottomOrTop =
+				lastPrev.bbox.y + lastPrev.bbox.height >= 0.7 || firstNext.bbox.y <= 0.25;
+			if (startsIndented || nearBottomOrTop) {
+				lastPrev.relationships.push({
+					relation: 'continues',
+					targetPage: nextPage.page,
+					targetRegionId: firstNext.id,
+				});
+			}
+		}
+	}
+}
+
 async function inspectSinglePage(
-	pdf: Buffer,
+	doc: ParsedPdfDocument,
 	pageNumber: number,
 	maxBufferBytes: number,
 	rasterizer: PageRasterizer | undefined,
+	documentBodyFontSize: number | undefined,
 ): Promise<InventoryPage> {
 	try {
-		const raw = inspectPdfPage(pdf, pageNumber);
+		const raw = inspectParsedPdfPage(doc, pageNumber, maxBufferBytes);
 		const usedTextIndices = new Set<number>();
 		const usedStrokeIndices = new Set<number>();
 
 		const nativeTables = detectNativeTables(raw, usedTextIndices, usedStrokeIndices);
-		const nativeTextBlocks = groupNativeTextRegions(raw, usedTextIndices, usedStrokeIndices);
+		const nativeTextBlocks = groupNativeTextRegions(
+			raw,
+			usedTextIndices,
+			usedStrokeIndices,
+			documentBodyFontSize,
+		);
 		const drafts: DraftRegion[] = [...nativeTables, ...nativeTextBlocks];
 
 		let skewDeg = 0;
 		let pageBufferBytes = 0;
 
-		// Analyze embedded raster scans one surface at a time within maxBufferBytes.
 		const surfaces: GrayscaleSurface[] = raw.images.map(img => ({
 			width: img.width,
 			height: img.height,
@@ -716,17 +905,16 @@ async function inspectSinglePage(
 			placement: img.bbox,
 		}));
 
-		// When an external rasterizer is supplied and the page has no embedded scans
-		// and no native text/vector objects, consult it inside the same buffer cap.
-		if (
-			rasterizer &&
-			surfaces.length === 0 &&
-			raw.visibleTexts.length === 0 &&
-			raw.rectangles.length === 0 &&
-			raw.strokes.length === 0
-		) {
+		// When an external rasterizer is supplied and the page has no inline decoded
+		// raster scans (e.g. compressed JPEG/CCITT scans or mixed vector+raster pages),
+		// consult it within the same buffer cap.
+		let usedRasterizer = false;
+		if (rasterizer && surfaces.length === 0) {
 			const rendered = await rasterizer(pageNumber);
-			if (rendered) surfaces.push(rendered);
+			if (rendered) {
+				surfaces.push(rendered);
+				usedRasterizer = true;
+			}
 		}
 
 		for (const rawSurface of surfaces) {
@@ -740,7 +928,6 @@ async function inspectSinglePage(
 			}
 
 			for (const candidate of analyzed.regions) {
-				// Avoid duplicating a region already extracted from visible native objects.
 				const overlapsNative = drafts.some(
 					existing => bboxIoU(existing.bbox, candidate.bbox) >= 0.4,
 				);
@@ -753,6 +940,24 @@ async function inspectSinglePage(
 					ambiguous: candidate.ambiguous,
 					lines: candidate.lineBoxes.map(bbox => ({ bbox })),
 					marks: candidate.marks,
+				});
+			}
+		}
+
+		// Preserve undecoded image XObject placements (e.g. JPEG/CCITT without rasterizer)
+		// as ambiguous figure candidates rather than silently dropping them.
+		if (!usedRasterizer) {
+			for (const img of raw.undecodedImages) {
+				const overlapsExisting = drafts.some(existing => bboxIoU(existing.bbox, img.bbox) >= 0.4);
+				if (overlapsExisting) continue;
+				drafts.push({
+					page: pageNumber,
+					kind: 'figure',
+					bbox: img.bbox,
+					source: 'pixel',
+					ambiguous: true,
+					lines: [],
+					marks: [],
 				});
 			}
 		}
@@ -773,7 +978,7 @@ async function inspectSinglePage(
 			relationships: [],
 		}));
 
-		const readingPaths = attachRelationships(regions);
+		const readingPaths = attachPageRelationships(pageNumber, regions);
 
 		return {
 			page: pageNumber,
@@ -813,7 +1018,8 @@ export async function buildSourceInventory(
 ): Promise<InventoryDocument> {
 	const pdf = typeof pdfInput === 'string' ? readFileSync(pdfInput) : pdfInput;
 	const pdfSha256 = fingerprint(pdf);
-	const totalPages = inspectPdfPageCount(pdf);
+	const doc = openPdfDocument(pdf);
+	const totalPages = doc.pages.length;
 	const maxBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
 
 	const selectedPages =
@@ -826,10 +1032,18 @@ export async function buildSourceInventory(
 
 	// Process one page at a time so at most one page render buffer is live.
 	for (const pageNumber of selectedPages) {
-		const result = await inspectSinglePage(pdf, pageNumber, maxBufferBytes, options.rasterizer);
+		const result = await inspectSinglePage(
+			doc,
+			pageNumber,
+			maxBufferBytes,
+			options.rasterizer,
+			undefined,
+		);
 		if (result.bufferBytes > peakBufferBytes) peakBufferBytes = result.bufferBytes;
 		pages.push(result);
 	}
+
+	attachCrossPageRelationships(pages);
 
 	return {
 		version: INVENTORY_VERSION,

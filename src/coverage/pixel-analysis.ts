@@ -13,7 +13,7 @@ export type GrayscaleSurface = {
 export type PixelMark = {
 	kind: 'arrow' | 'rule' | 'underline';
 	bbox: NormalizedBBox;
-	direction?: 'left-to-right' | 'right-to-left' | 'top-to-bottom' | 'bottom-to-top';
+	direction?: 'left-to-right' | 'right-to-left';
 };
 
 export type PixelRegionCandidate = {
@@ -81,8 +81,15 @@ export function boundGrayscaleSurface(
 		throw new Error(`Render buffer cap (${maxBufferBytes} bytes) is too small`);
 	}
 	const scale = Math.sqrt(maxBufferBytes / surface.pixels.byteLength);
-	const targetW = Math.max(4, Math.floor(surface.width * scale));
-	const targetH = Math.max(4, Math.floor(surface.height * scale));
+	let targetW = Math.max(1, Math.floor(surface.width * scale));
+	let targetH = Math.max(1, Math.floor(surface.height * scale));
+	if (targetW * targetH > maxBufferBytes) {
+		if (targetW >= targetH) {
+			targetW = Math.max(1, Math.floor(maxBufferBytes / targetH));
+		} else {
+			targetH = Math.max(1, Math.floor(maxBufferBytes / targetW));
+		}
+	}
 	const out = new Uint8Array(targetW * targetH);
 	for (let y = 0; y < targetH; y++) {
 		const sy0 = Math.floor((y * surface.height) / targetH);
@@ -90,7 +97,6 @@ export function boundGrayscaleSurface(
 		for (let x = 0; x < targetW; x++) {
 			const sx0 = Math.floor((x * surface.width) / targetW);
 			const sx1 = Math.max(sx0 + 1, Math.floor(((x + 1) * surface.width) / targetW));
-			// Preserve faint/thin ink by taking the darkest sample in the cell.
 			let darkest = 255;
 			for (let sy = sy0; sy < sy1; sy++) {
 				const row = sy * surface.width;
@@ -107,10 +113,6 @@ export function boundGrayscaleSurface(
 		: { width: targetW, height: targetH, pixels: out };
 }
 
-/**
- * Estimate small page skew in degrees using horizontal projection profile
- * variance over ink coordinates. Returns 0 for blank/noise-only pages.
- */
 function estimateSkewDegrees(mask: Uint8Array, width: number, height: number): number {
 	const xs: number[] = [];
 	const ys: number[] = [];
@@ -160,7 +162,6 @@ function estimateSkewDegrees(mask: Uint8Array, width: number, height: number): n
 			bestDeg = deg;
 		}
 	}
-	// Refine around best coarse angle.
 	const center = bestDeg;
 	for (let deg = center - 0.75; deg <= center + 0.75; deg += 0.25) {
 		const s = scoreAngle(deg);
@@ -169,7 +170,6 @@ function estimateSkewDegrees(mask: Uint8Array, width: number, height: number): n
 			bestDeg = deg;
 		}
 	}
-	// Only report skew if the rotated profile improves variance meaningfully.
 	if (bestScore < zeroScore * 1.04 || Math.abs(bestDeg) < 0.5) return 0;
 	return Number(bestDeg.toFixed(2));
 }
@@ -211,13 +211,14 @@ function isHollowRectangle(
 	comp: Omit<Component, 'hollowFrame'>,
 	labels: Int32Array,
 	width: number,
+	scale: number,
 ): boolean {
-	if (comp.width < 16 || comp.height < 16) return false;
+	const minDim = Math.round(16 * scale);
+	if (comp.width < minDim || comp.height < minDim) return false;
 	const bboxArea = comp.width * comp.height;
 	const fillRatio = comp.area / bboxArea;
 	if (fillRatio > 0.45) return false;
 
-	// Check that top, bottom, left, and right perimeter edges are largely ink.
 	const band = Math.max(2, Math.round(Math.min(comp.width, comp.height) * 0.08));
 	let topHits = 0;
 	let bottomHits = 0;
@@ -255,13 +256,14 @@ function isGeometricDiagramComponent(
 	comp: Omit<Component, 'hollowFrame'>,
 	labels: Int32Array,
 	width: number,
+	scale: number,
 ): boolean {
-	if (isHollowRectangle(comp, labels, width)) return true;
-	if (comp.width < 40 || comp.height < 24) return false;
+	if (isHollowRectangle(comp, labels, width, scale)) return true;
+	if (comp.width < Math.round(40 * scale) || comp.height < Math.round(24 * scale)) return false;
 	const fillRatio = comp.area / (comp.width * comp.height);
 	if (fillRatio > 0.35) return false;
 
-	// Count long horizontal and vertical straight runs (strokes, frames, connectors).
+	const minRun = Math.max(12, Math.round(20 * scale));
 	let longHorizontalRuns = 0;
 	for (let y = comp.minY; y <= comp.maxY; y++) {
 		let run = 0;
@@ -270,11 +272,11 @@ function isGeometricDiagramComponent(
 			if (labels[row + x] === comp.id) {
 				run++;
 			} else {
-				if (run >= 20) longHorizontalRuns++;
+				if (run >= minRun) longHorizontalRuns++;
 				run = 0;
 			}
 		}
-		if (run >= 20) longHorizontalRuns++;
+		if (run >= minRun) longHorizontalRuns++;
 	}
 
 	let longVerticalRuns = 0;
@@ -284,21 +286,23 @@ function isGeometricDiagramComponent(
 			if (labels[y * width + x] === comp.id) {
 				run++;
 			} else {
-				if (run >= 20) longVerticalRuns++;
+				if (run >= minRun) longVerticalRuns++;
 				run = 0;
 			}
 		}
-		if (run >= 20) longVerticalRuns++;
+		if (run >= minRun) longVerticalRuns++;
 	}
 
 	return longHorizontalRuns >= 3 && longVerticalRuns >= 3;
 }
+
 function extractConnectedComponents(
 	mask: Uint8Array,
 	pixels: Uint8Array,
 	background: number,
 	width: number,
 	height: number,
+	scale: number,
 ): { components: Component[]; labels: Int32Array } {
 	const labels = new Int32Array(width * height);
 	const components: Component[] = [];
@@ -364,7 +368,7 @@ function extractConnectedComponents(
 			};
 			components.push({
 				...base,
-				hollowFrame: isGeometricDiagramComponent(base, labels, width),
+				hollowFrame: isGeometricDiagramComponent(base, labels, width, scale),
 			});
 		}
 	}
@@ -410,10 +414,43 @@ function containsBox(outer: Component, inner: Component): boolean {
 	);
 }
 
-/**
- * Detect horizontal arrow connectors inside a diagram region, whether the
- * shaft touches the flanking nodes/frames or sits in a gap between them.
- */
+function classifyArrowSegment(
+	colSpans: readonly number[],
+	minX: number,
+	minY: number,
+	maxX: number,
+	maxY: number,
+	surfaceWidth: number,
+	surfaceHeight: number,
+	placement: NormalizedBBox,
+	allowRuleFallback: boolean,
+): PixelMark | undefined {
+	const segLen = colSpans.length;
+	const spanX = maxX - minX + 1;
+	const spanY = maxY - minY + 1;
+	if (segLen < 6 || spanX < 8) return undefined;
+
+	const q = Math.max(2, Math.floor(segLen * 0.25));
+	let leftMax = 0;
+	let midMax = 0;
+	let rightMax = 0;
+	for (let k = 0; k < q; k++) leftMax = Math.max(leftMax, colSpans[k] ?? 0);
+	for (let k = q; k < segLen - q; k++) midMax = Math.max(midMax, colSpans[k] ?? 0);
+	for (let k = segLen - q; k < segLen; k++) rightMax = Math.max(rightMax, colSpans[k] ?? 0);
+
+	const bbox = toPageBox(minX, minY, maxX, maxY, surfaceWidth, surfaceHeight, placement);
+	if (rightMax > midMax * 2 && rightMax > leftMax) {
+		return { kind: 'arrow', bbox, direction: 'left-to-right' };
+	}
+	if (leftMax > midMax * 2 && leftMax > rightMax) {
+		return { kind: 'arrow', bbox, direction: 'right-to-left' };
+	}
+	if (allowRuleFallback && spanY <= Math.max(4, spanX * 0.08)) {
+		return { kind: 'rule', bbox };
+	}
+	return undefined;
+}
+
 function detectArrowsInDiagram(
 	mask: Uint8Array,
 	width: number,
@@ -428,8 +465,7 @@ function detectArrowsInDiagram(
 	const spanY = maxY - minY + 1;
 	if (spanX < 24 || spanY < 16) return [];
 
-	// Compute vertical ink span for every column inside the diagram box.
-	const colSpans = new Int32Array(spanX);
+	const colSpans: number[] = new Array(spanX).fill(0);
 	const colMinY = new Int32Array(spanX);
 	const colMaxY = new Int32Array(spanX);
 	for (let i = 0; i < spanX; i++) {
@@ -449,8 +485,6 @@ function detectArrowsInDiagram(
 		}
 	}
 
-	// Find contiguous horizontal spans whose columns are shorter than the
-	// flanking nodes (e.g. a connector/arrow between taller boxes).
 	const nodeThreshold = Math.max(16, Math.round(spanY * 0.75));
 	const marks: PixelMark[] = [];
 	let i = 0;
@@ -464,10 +498,6 @@ function detectArrowsInDiagram(
 			i++;
 		}
 		const segEnd = i - 1;
-		const segLen = segEnd - segStart + 1;
-		if (segLen < 12) continue;
-
-		// Require taller flanking structure on both sides for an internal connector.
 		const hasLeftNode = segStart > 0 && (colSpans[segStart - 1] ?? 0) >= nodeThreshold;
 		const hasRightNode = segEnd + 1 < spanX && (colSpans[segEnd + 1] ?? 0) >= nodeThreshold;
 		if (!hasLeftNode || !hasRightNode) continue;
@@ -480,15 +510,8 @@ function detectArrowsInDiagram(
 			if (cMin < aMinY) aMinY = cMin;
 			if (cMax > aMaxY) aMaxY = cMax;
 		}
-		const q = Math.max(2, Math.floor(segLen * 0.25));
-		let leftMax = 0;
-		let midMax = 0;
-		let rightMax = 0;
-		for (let k = segStart; k < segStart + q; k++) leftMax = Math.max(leftMax, colSpans[k] ?? 0);
-		for (let k = segStart + q; k <= segEnd - q; k++) midMax = Math.max(midMax, colSpans[k] ?? 0);
-		for (let k = segEnd - q + 1; k <= segEnd; k++) rightMax = Math.max(rightMax, colSpans[k] ?? 0);
-
-		const bbox = toPageBox(
+		const mark = classifyArrowSegment(
+			colSpans.slice(segStart, segEnd + 1),
 			minX + segStart,
 			aMinY,
 			minX + segEnd,
@@ -496,20 +519,13 @@ function detectArrowsInDiagram(
 			width,
 			surfaceHeight,
 			placement,
+			false,
 		);
-		if (rightMax > midMax * 2 && rightMax > leftMax) {
-			marks.push({ kind: 'arrow', bbox, direction: 'left-to-right' });
-		} else if (leftMax > midMax * 2 && leftMax > rightMax) {
-			marks.push({ kind: 'arrow', bbox, direction: 'right-to-left' });
-		}
+		if (mark) marks.push(mark);
 	}
 	return marks;
 }
 
-/**
- * Inspect an ink connector between two frames to classify an arrow mark and
- * determine its pointing direction (wider vertical span at the arrowhead end).
- */
 function detectArrowBetweenFrames(
 	mask: Uint8Array,
 	width: number,
@@ -550,39 +566,18 @@ function detectArrowBetweenFrames(
 		}
 	}
 	if (maxX < minX || maxY < minY) return undefined;
-	const spanX = maxX - minX + 1;
-	const spanY = maxY - minY + 1;
-	if (spanX < 8) return undefined;
-
-	// Compare vertical spread near left quarter vs right quarter to find arrowhead.
-	const q = Math.max(2, Math.floor(colSpans.length * 0.25));
-	const leftMax = Math.max(...colSpans.slice(0, q));
-	const rightMax = Math.max(...colSpans.slice(-q));
-	const midMax = Math.max(...colSpans.slice(q, Math.max(q + 1, colSpans.length - q)));
-
-	const bbox = toPageBox(minX, minY, maxX, maxY, width, height, placement);
-	if (rightMax > midMax * 2 && rightMax > leftMax) {
-		return { kind: 'arrow', bbox, direction: 'left-to-right' };
-	}
-	if (leftMax > midMax * 2 && leftMax > rightMax) {
-		return { kind: 'arrow', bbox, direction: 'right-to-left' };
-	}
-	if (spanY <= Math.max(4, spanX * 0.08)) {
-		return { kind: 'rule', bbox };
-	}
-	return undefined;
+	return classifyArrowSegment(colSpans, minX, minY, maxX, maxY, width, height, placement, true);
 }
 
 /**
  * Analyze a single bounded grayscale page/image surface for visible ink regions,
- * skew, tiny noise specks, diagrams with frames/arrows, and standalone text.
+ * skew, resolution-scaled noise specks, diagrams with frames/arrows, and text.
  */
 export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysisResult {
 	const { width, height, pixels } = surface;
 	const placement: NormalizedBBox = surface.placement ?? { x: 0, y: 0, width: 1, height: 1 };
+	const scale = Math.max(1, Math.min(width, height) / 320);
 	const background = estimateBackground(pixels);
-	// Adaptive contrast floor that detects faint ink (e.g. 190 on 255) without
-	// catching single-level compression noise.
 	const inkThreshold = Math.max(20, Math.round(background * 0.1));
 
 	const rawMask = new Uint8Array(width * height);
@@ -600,6 +595,7 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 		background,
 		width,
 		height,
+		scale,
 	);
 
 	if (components.length === 0) {
@@ -609,14 +605,17 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 	const consumed = new Set<number>();
 	const regions: PixelRegionCandidate[] = [];
 
-	// 1. Identify tiny isolated specks (scanner dust) with no nearby non-speck ink.
-	const isTinySpeck = (c: Component) => c.area <= 6 && c.width <= 3 && c.height <= 3;
+	const maxSpeckDim = Math.max(3, Math.round(3 * scale));
+	const maxSpeckArea = Math.max(6, Math.round(6 * scale * scale));
+	const speckProximity = Math.max(12, Math.round(12 * scale));
+	const isTinySpeck = (c: Component) =>
+		c.area <= maxSpeckArea && c.width <= maxSpeckDim && c.height <= maxSpeckDim;
 	const nonSpecks = components.filter(c => !isTinySpeck(c));
 	for (const comp of components) {
 		if (!isTinySpeck(comp)) continue;
 		const nearBody = nonSpecks.some(other => {
 			const gap = boxGap(comp, other);
-			return gap.dx <= 12 && gap.dy <= 12;
+			return gap.dx <= speckProximity && gap.dy <= speckProximity;
 		});
 		if (!nearBody) {
 			consumed.add(comp.id);
@@ -632,7 +631,6 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 		}
 	}
 
-	// 2. Detect framed diagrams / figures (hollow frames, internal labels, connectors/arrows).
 	const frames = components.filter(c => !consumed.has(c.id) && c.hollowFrame);
 	if (frames.length > 0) {
 		const frameGroupVisited = new Set<number>();
@@ -641,7 +639,6 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 			const groupFrames: Component[] = [seed];
 			frameGroupVisited.add(seed.id);
 
-			// Group frames connected by proximity or an ink connector bridging them.
 			let expanded = true;
 			while (expanded) {
 				expanded = false;
@@ -649,7 +646,10 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 					if (frameGroupVisited.has(candidate.id)) continue;
 					const touchesGroup = groupFrames.some(f => {
 						const gap = boxGap(f, candidate);
-						return gap.dx <= Math.max(width * 0.45, 160) && gap.dy <= Math.max(height * 0.15, 60);
+						return (
+							gap.dx <= Math.max(width * 0.45, Math.round(160 * scale)) &&
+							gap.dy <= Math.max(height * 0.15, Math.round(60 * scale))
+						);
 					});
 					if (touchesGroup) {
 						frameGroupVisited.add(candidate.id);
@@ -659,20 +659,20 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 				}
 			}
 
-			// Collect all components inside the frames or bridging between them.
 			let minX = Math.min(...groupFrames.map(f => f.minX));
 			let minY = Math.min(...groupFrames.map(f => f.minY));
 			let maxX = Math.max(...groupFrames.map(f => f.maxX));
 			let maxY = Math.max(...groupFrames.map(f => f.maxY));
 
 			const members: Component[] = [];
+			const pad = Math.max(2, Math.round(2 * scale));
 			for (const comp of components) {
 				if (consumed.has(comp.id)) continue;
 				const insideBounds =
-					comp.minX >= minX - 2 &&
-					comp.maxX <= maxX + 2 &&
-					comp.minY >= minY - 2 &&
-					comp.maxY <= maxY + 2;
+					comp.minX >= minX - pad &&
+					comp.maxX <= maxX + pad &&
+					comp.minY >= minY - pad &&
+					comp.maxY <= maxY + pad;
 				const insideAnyFrame = groupFrames.some(f => containsBox(f, comp));
 				if (insideBounds || insideAnyFrame) {
 					members.push(comp);
@@ -684,7 +684,6 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 				}
 			}
 
-			// Detect connector arrows both between separate frames and inside connected diagrams.
 			const sortedFrames = [...groupFrames].sort((a, b) => a.minX - b.minX);
 			const marks: PixelMark[] = [];
 			for (let i = 0; i < sortedFrames.length - 1; i++) {
@@ -714,10 +713,9 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 		}
 	}
 
-	// 3. Group remaining non-noise ink components into text lines and blocks.
 	const remaining = components
 		.filter(c => !consumed.has(c.id))
-		.sort((a, b) => a.minY - b.minY || a.minX - b.minX);
+		.sort((a, b) => a.minX - b.minX || a.minY - b.minY);
 
 	if (remaining.length > 0) {
 		type LineCluster = {
@@ -728,17 +726,22 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 			members: Component[];
 		};
 		const lines: LineCluster[] = [];
+		const minWordGap = Math.round(18 * scale);
+
+		const linesCompatible = (
+			a: { minX: number; minY: number; maxX: number; maxY: number },
+			b: { minX: number; minY: number; maxX: number; maxY: number },
+		): boolean => {
+			const overlapY = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY) + 1;
+			const minH = Math.max(1, Math.min(a.maxY - a.minY + 1, b.maxY - b.minY + 1));
+			if (overlapY / minH < 0.35) return false;
+			const avgH = Math.max(a.maxY - a.minY + 1, b.maxY - b.minY + 1);
+			const gap = boxGap(a, b);
+			return gap.dx <= Math.max(avgH * 1.4, minWordGap);
+		};
 
 		for (const comp of remaining) {
-			const best = lines.find(line => {
-				const overlapY = Math.min(line.maxY, comp.maxY) - Math.max(line.minY, comp.minY) + 1;
-				const minH = Math.max(1, Math.min(line.maxY - line.minY + 1, comp.height));
-				const verticalAligned = overlapY / minH >= 0.4;
-				if (!verticalAligned) return false;
-				const avgH = Math.max(line.maxY - line.minY + 1, comp.height);
-				const gap = boxGap(line, comp);
-				return gap.dx <= Math.max(avgH * 1.4, 18);
-			});
+			const best = lines.find(line => linesCompatible(line, comp));
 			if (best) {
 				best.members.push(comp);
 				if (comp.minX < best.minX) best.minX = comp.minX;
@@ -756,7 +759,26 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 			}
 		}
 
-		// Group vertically adjacent, horizontally overlapping lines into regions.
+		let merged = true;
+		while (merged) {
+			merged = false;
+			for (let i = 0; i < lines.length && !merged; i++) {
+				for (let j = i + 1; j < lines.length && !merged; j++) {
+					const a = lines[i];
+					const b = lines[j];
+					if (a && b && linesCompatible(a, b)) {
+						a.members.push(...b.members);
+						a.minX = Math.min(a.minX, b.minX);
+						a.minY = Math.min(a.minY, b.minY);
+						a.maxX = Math.max(a.maxX, b.maxX);
+						a.maxY = Math.max(a.maxY, b.maxY);
+						lines.splice(j, 1);
+						merged = true;
+					}
+				}
+			}
+		}
+
 		lines.sort((a, b) => a.minY - b.minY || a.minX - b.minX);
 		type BlockCluster = {
 			minX: number;
@@ -766,15 +788,15 @@ export function analyzeGrayscaleSurface(surface: GrayscaleSurface): PixelAnalysi
 			lines: LineCluster[];
 		};
 		const blocks: BlockCluster[] = [];
+		const minBlockGap = Math.round(14 * scale);
 
 		for (const line of lines) {
 			const lineH = line.maxY - line.minY + 1;
 			const target = blocks.find(block => {
 				const dy = line.minY - block.maxY - 1;
-				if (dy < -lineH || dy > Math.max(lineH * 1.1, 14)) return false;
+				if (dy < -lineH || dy > Math.max(lineH * 1.1, minBlockGap)) return false;
 				const overlapX = Math.min(block.maxX, line.maxX) - Math.max(block.minX, line.minX);
-				const minW = Math.min(block.maxX - block.minX + 1, line.maxX - line.minX + 1);
-				return overlapX > 0 || Math.abs(block.minX - line.minX) <= Math.max(lineH, 16) || minW <= 0;
+				return overlapX > 0 || Math.abs(block.minX - line.minX) <= Math.max(lineH, minBlockGap);
 			});
 			if (target) {
 				target.lines.push(line);
