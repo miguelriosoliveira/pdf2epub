@@ -366,6 +366,29 @@ describe('independent source-region inventory (01.03)', () => {
 		const hiResult = analyzeGrayscaleSurface({ width: hiW, height: hiH, pixels: hiPixels });
 		expect(hiResult.regions).toHaveLength(1);
 		expect(hiResult.regions[0]?.kind).toBe('noise');
+
+		// Superscript baseline offset on the same line stays merged in left-to-right order,
+		// and a 2-line [heading, prose] page still classifies the heading accurately.
+		const superscriptAndHeading = makeSyntheticPdf([
+			{
+				commands: [
+					'BT /F 16 Tf 0 Tr 20 360 Td (Section title) Tj ET',
+					'BT /F 10 Tf 0 Tr 20 300 Td (See note) Tj ET',
+					'BT /F 7 Tf 0 Tr 69 302 Td ([1]) Tj ET',
+					'BT /F 10 Tf 0 Tr 84 300 Td (for details.) Tj ET',
+				],
+			},
+		]);
+		const supInv = await buildSourceInventory(superscriptAndHeading);
+		const supPage = supInv.pages[0];
+		expect(supPage?.status).toBe('ok');
+		if (supPage?.status === 'ok') {
+			expect(supPage.regions[0]?.kind).toBe('heading');
+			expect(supPage.regions[1]?.lines).toHaveLength(1);
+			expect(supPage.regions[1]?.lines[0]?.nativeText).toContain('See note');
+			expect(supPage.regions[1]?.lines[0]?.nativeText).toContain('[1]');
+			expect(supPage.regions[1]?.lines[0]?.nativeText).toContain('for details.');
+		}
 	});
 
 	it('bounds render buffers (including strip images) and continues on independent pages after a page error', async () => {
