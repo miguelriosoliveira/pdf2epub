@@ -331,7 +331,7 @@ export function loadAllPageDocuments(bookDir: string): PageDocument[] {
 	}
 	const files = readdirSync(pagesDir)
 		.filter(f => /^page-\d+\.md$/.test(f))
-		.sort();
+		.sort((a, b) => a.localeCompare(b));
 
 	return files.map(file => {
 		const raw = readFileSync(resolveWorkspacePath(pagesDir, file), 'utf8');

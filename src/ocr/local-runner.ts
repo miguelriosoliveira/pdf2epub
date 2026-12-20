@@ -17,8 +17,10 @@ const OFFLINE_ENV = {
 };
 
 function processArgument(value: string, label: string): string {
-	if (value.length === 0 || value.includes('\0') || /[\r\n]/.test(value)) {
-		throw new Error(`${label} must be a non-empty single-line process argument`);
+	if (!/^[\p{L}\p{N}\p{M}_./:@%+=,~-]+$/u.test(value)) {
+		throw new Error(
+			`${label} contains unsupported characters; use a direct alphanumeric path or option`,
+		);
 	}
 	return value;
 }

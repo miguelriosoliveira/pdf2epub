@@ -331,7 +331,7 @@ export function consolidateHorizontalRows(
 		if (meaningfulSegments.length === 1) {
 			const single = meaningfulSegments[0];
 			if (!single) continue;
-			const inlineMatch = single.text.trim().match(INLINE_TOC_WITH_DOTS_REGEX);
+			const inlineMatch = INLINE_TOC_WITH_DOTS_REGEX.exec(single.text.trim());
 			if (inlineMatch?.[1] && inlineMatch[2]) {
 				const label = cleanTocLabel(inlineMatch[1]);
 				const pageNum = inlineMatch[2].trim();
@@ -417,7 +417,7 @@ export function consolidateHorizontalRows(
 }
 
 export function isTocEntryLine(text: string): boolean {
-	return TOC_ENTRY_LINE_REGEX.test(text.trim());
+	return TOC_ENTRY_LINE_REGEX.exec(text.trim()) !== null;
 }
 
 export function joinLinesWithDehyphenation(lines: readonly OcrLine[]): string {
@@ -432,8 +432,8 @@ export function joinLinesWithDehyphenation(lines: readonly OcrLine[]): string {
 			continue;
 		}
 
-		const hyphenMatch = result.match(/([A-Za-z]{2,})[-‐‑]\s*$/);
-		const nextStartsLower = /^[a-z]{2,}/.test(nextText);
+		const hyphenMatch = /([A-Za-z]{2,})[-‐‑]\s*$/.exec(result);
+		const nextStartsLower = /^[a-z]{2,}/.exec(nextText) !== null;
 
 		if (hyphenMatch?.[1] && nextStartsLower) {
 			const prefix = hyphenMatch[1].toLowerCase();
