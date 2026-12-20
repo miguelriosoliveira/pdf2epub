@@ -254,9 +254,10 @@ function preservesStructuredFormat(block: TextBlock, repairedText: string): bool
 	}
 	if (block.kind !== 'table') return true;
 	if (block.text.trimStart().startsWith('<table>')) {
-		const match = repairedText.match(
-			/^<table>\s*<thead><tr><th>([^<]*)<\/th><th>([^<]*)<\/th><\/tr><\/thead>\s*<tbody><tr>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<\/tr><\/tbody>\s*<\/table>$/,
-		);
+		const match =
+			/^<table>\s*<thead><tr><th>([^<]*)<\/th><th>([^<]*)<\/th><\/tr><\/thead>\s*<tbody><tr>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<\/tr><\/tbody>\s*<\/table>$/.exec(
+				repairedText,
+			);
 		return Boolean(match?.slice(1).every(value => value !== undefined && !/[<>]/.test(value)));
 	}
 	const lines = repairedText.trim().split(/\r?\n/);

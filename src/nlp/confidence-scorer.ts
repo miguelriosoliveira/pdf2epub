@@ -232,7 +232,7 @@ function hasPossibleSectionHeading(block: RawReconstructedBlock): boolean {
 	const first = block.lines[0];
 	if (!first) return false;
 	const titlePattern = /^[\p{Lu}][\p{L}\p{N}\s,&:'’–-]{2,75}$/u;
-	const bullet = first.text.trim().match(/^[•◦▪▸]\s+(.+)$/u);
+	const bullet = /^[•◦▪▸]\s+(.+)$/u.exec(first.text.trim());
 	if (bullet?.[1] && titlePattern.test(bullet[1].trim())) return true;
 	const next = block.lines[1];
 	if (!next || !titlePattern.test(first.text.trim())) return false;

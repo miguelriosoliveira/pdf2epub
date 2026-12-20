@@ -93,7 +93,7 @@ function proseWithEquations(parts: MineruBlock[]): string {
 		afterMath = part.type === 'equation_inline';
 		if (afterMath) {
 			// MinerU may put only the index in the equation, leaving its base in prose.
-			const base = /^_\{[\p{L}\p{N}]+\}$/u.test(value) && text.match(/[\p{L}\p{N}]+$/u)?.[0];
+			const base = /^_\{[\p{L}\p{N}]+\}$/u.test(value) && /[\p{L}\p{N}]+$/u.exec(text)?.[0];
 			if (base) {
 				text = text.slice(0, -base.length);
 				value = base + value;

@@ -23,7 +23,7 @@ const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/m;
 const pageMarkdown = createBookMarkdown();
 
 export function pageMarkdownBody(markdown: string): string {
-	return markdown.match(FRONTMATTER_REGEX)?.[2] ?? markdown;
+	return FRONTMATTER_REGEX.exec(markdown)?.[2] ?? markdown;
 }
 
 export function formatPageFilename(page: number): string {
@@ -102,7 +102,7 @@ function parseTextContentToBlock(
 	attrs?: Record<string, string>,
 ): TextBlock {
 	const trimmed = rawContent.trim();
-	const codeMatch = trimmed.match(/^(`{3,})[^\r\n]*\r?\n([\s\S]*?)\r?\n\1$/);
+	const codeMatch = /^(`{3,})[^\r\n]*\r?\n([\s\S]*?)\r?\n\1$/.exec(trimmed);
 	const isCode = codeMatch?.[2] !== undefined;
 	const isTable = !isCode && isMarkdownTable(trimmed);
 	const heading = !isCode && !isTable ? HEADING_REGEX.exec(trimmed) : null;
@@ -169,7 +169,7 @@ function isMarkdownTable(markdown: string): boolean {
 }
 
 export function parsePageDocument(markdown: string): PageDocument {
-	const fmMatch = markdown.match(FRONTMATTER_REGEX);
+	const fmMatch = FRONTMATTER_REGEX.exec(markdown);
 	if (!fmMatch?.[1]) {
 		throw new Error('Markdown file is missing valid YAML frontmatter');
 	}
@@ -207,7 +207,7 @@ export function parsePageDocument(markdown: string): PageDocument {
 			continue;
 		}
 
-		const flaggedOpen = currentLine.match(FLAGGED_ANNOTATION_REGEX);
+		const flaggedOpen = FLAGGED_ANNOTATION_REGEX.exec(currentLine);
 		if (flaggedOpen?.[1] !== undefined) {
 			const attrs = parseAttributes(flaggedOpen[1]);
 			index += 1;
@@ -231,7 +231,7 @@ export function parsePageDocument(markdown: string): PageDocument {
 			continue;
 		}
 
-		const codeFence = currentLine.match(/^(`{3,})/);
+		const codeFence = /^(`{3,})/.exec(currentLine);
 		if (codeFence?.[1]) {
 			const codeLines = [lines[index] ?? ''];
 			index += 1;

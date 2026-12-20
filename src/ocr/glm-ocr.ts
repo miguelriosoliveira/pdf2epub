@@ -51,7 +51,7 @@ export function selectGlmCrops(
 function cropText(text: string, kind: TextBlock['kind']): string {
 	const content = text.trimEnd();
 	if (kind !== 'code') return content.trim();
-	const fenced = content.match(/^\s*(`{3,})[^\r\n]*\r?\n([\s\S]*)\r?\n\1$/);
+	const fenced = /^\s*(`{3,})[^\r\n]*\r?\n([\s\S]*)\r?\n\1$/.exec(content);
 	return (fenced?.[2] ?? content).replace(/^(?:[ \t]*\r?\n)+/, '');
 }
 

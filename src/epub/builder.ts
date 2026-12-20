@@ -223,7 +223,7 @@ function renderParagraphOrTocXhtml(text: string): string {
 	if (lines.length > 0 && lines.every(l => TOC_ENTRY_LINE_REGEX.test(l))) {
 		return lines
 			.map(line => {
-				const match = line.match(TOC_ENTRY_LINE_REGEX);
+				const match = TOC_ENTRY_LINE_REGEX.exec(line);
 				const label = match?.[1]?.trim() ?? line;
 				const pageNum = match?.[2]?.trim() ?? '';
 				return `\t\t<p class="toc-row"><span class="toc-label">${escapeXml(label)}</span><span class="toc-leader" aria-hidden="true"></span><span class="toc-page">${escapeXml(pageNum)}</span></p>`;
@@ -257,9 +257,10 @@ function renderListing(text: string, firstLine?: number): string {
 
 function renderTableXhtml(markdown: string): string {
 	const htmlTable = sanitizeHtmlTable(markdown, renderEscapedPowers);
-	const comparisonTable = htmlTable?.match(
-		/^<table>\s*<thead><tr><th>([^<]*)<\/th><th>([^<]*)<\/th><\/tr><\/thead>\s*<tbody><tr>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<\/tr><\/tbody>\s*<\/table>$/,
-	);
+	const comparisonTable =
+		/^<table>\s*<thead><tr><th>([^<]*)<\/th><th>([^<]*)<\/th><\/tr><\/thead>\s*<tbody><tr>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<\/tr><\/tbody>\s*<\/table>$/.exec(
+			htmlTable ?? '',
+		);
 	if (comparisonTable?.slice(1).every(value => value !== undefined && !/[<>]/.test(value))) {
 		const [, leftHeading = '', rightHeading = '', leftCode = '', rightCode = ''] = comparisonTable;
 		return [
@@ -293,7 +294,7 @@ function renderTableXhtml(markdown: string): string {
 		cell
 			.split(/<br\s*\/?\s*>/i)
 			.map(value => {
-				const code = value.match(/^`([^`]*)`$/);
+				const code = /^`([^`]*)`$/.exec(value);
 				return code?.[1] !== undefined ? `<code>${escapeXml(code[1])}</code>` : renderPowers(value);
 			})
 			.join('<br />');

@@ -84,7 +84,7 @@ function indentCodeLines(lines: readonly string[]): string[] {
 	let precedingText = '';
 	return lines.map(rawLine => {
 		const line = rawLine.trim();
-		const leadingClosers = line.match(/^}+/)?.[0].length ?? 0;
+		const leadingClosers = /^}+/.exec(line)?.[0].length ?? 0;
 		const depth = Math.max(0, unclosedBraceDepth(precedingText) - leadingClosers);
 		const formatted = `${'  '.repeat(depth)}${line}`;
 		precedingText += `${line}\n`;
@@ -242,7 +242,7 @@ function createTableBlock(
 			}
 			if (cells.length >= 2 && !cells[0] && /^\d+$/.test(cells[1] ?? '')) {
 				const layerLine = page.textLayerLines?.find(line => {
-					const numbers = line.text.trim().match(/^(\d+)\s+(\d+)(?:\s|$)/);
+					const numbers = /^(\d+)\s+(\d+)(?:\s|$)/.exec(line.text.trim());
 					return (
 						numbers?.[2] === cells[1] &&
 						Math.abs(lineCenterY(line) - row.centerY) <= 0.007 &&
@@ -250,7 +250,7 @@ function createTableBlock(
 						line.bbox.x + line.bbox.width >= (anchors[1] ?? 1) - 0.02
 					);
 				});
-				const missingCell = layerLine?.text.trim().match(/^(\d+)\s+(\d+)(?:\s|$)/)?.[1];
+				const missingCell = /^(\d+)\s+(\d+)(?:\s|$)/.exec(layerLine?.text.trim() ?? '')?.[1];
 				if (layerLine && missingCell !== undefined) {
 					cells[0] = missingCell;
 					textLayerEvidence.push({
@@ -291,7 +291,7 @@ function createCodeBlocks(
 	const recoveredClosers: OcrLine[] = [];
 	const textLayerLines = page.textLayerLines ?? [];
 	for (const layerLine of textLayerLines) {
-		const match = layerLine.text.trim().match(/^(\d{1,2})\s+}\s*$/);
+		const match = /^(\d{1,2})\s+}\s*$/.exec(layerLine.text.trim());
 		if (!match?.[1]) continue;
 		const sameRow = (line: OcrLine) =>
 			Math.abs(lineCenterY(line) - lineCenterY(layerLine)) <= 0.007;
@@ -308,7 +308,7 @@ function createCodeBlocks(
 		const lineNumber = Number.parseInt(match[1], 10);
 		const corroboratesNeighbor = (number: number): boolean =>
 			textLayerLines.some(candidate => {
-				const neighbor = candidate.text.trim().match(/^(\d{1,2})\s+(.+)$/);
+				const neighbor = /^(\d{1,2})\s+(.+)$/.exec(candidate.text.trim());
 				if (
 					!neighbor?.[1] ||
 					!neighbor[2] ||

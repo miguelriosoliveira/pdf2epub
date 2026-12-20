@@ -848,7 +848,7 @@ function attachPageRelationships(page: number, regions: InventoryRegion[]): stri
 			.map(l => l.nativeText ?? '')
 			.join(' ')
 			.trim();
-		const marker = fnText.match(/^(\[\d+\]|\d+[.)])/)?.[1];
+		const marker = /^(\[\d+\]|\d+[.)])/.exec(fnText)?.[1];
 		if (!marker) continue;
 		for (const other of meaningful) {
 			if (other.id === fn.id || other.kind === 'footnote') continue;

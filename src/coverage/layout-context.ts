@@ -215,12 +215,12 @@ function parseEmbeddedEdgeFolio(raw: string):
 	  }
 	| undefined {
 	const trimmed = raw.trim();
-	const leadMatch = trimmed.match(/^([A-Za-z0-9]+)(?:\s{2,}|\s+[—–|·]\s+)(.+)$/);
+	const leadMatch = /^([A-Za-z0-9]+)(?:\s{2,}|\s+[—–|·]\s+)(.+)$/.exec(trimmed);
 	if (leadMatch?.[1] && leadMatch[2]) {
 		const parsed = parseFolioToken(leadMatch[1]);
 		if (parsed) return { folio: parsed, titleText: leadMatch[2].replace(/\s+/g, ' ').trim() };
 	}
-	const trailMatch = trimmed.match(/^(.+?)(?:\s{2,}|\s+[—–|·]\s+)([A-Za-z0-9]+)$/);
+	const trailMatch = /^(.+?)(?:\s{2,}|\s+[—–|·]\s+)([A-Za-z0-9]+)$/.exec(trimmed);
 	if (trailMatch?.[1] && trailMatch[2]) {
 		const parsed = parseFolioToken(trailMatch[2]);
 		if (parsed) return { folio: parsed, titleText: trailMatch[1].replace(/\s+/g, ' ').trim() };
