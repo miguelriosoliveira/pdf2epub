@@ -51,7 +51,7 @@ const ALLOWED_ALPHANUMERIC_TOKENS = new Set([
 
 const VALID_SINGLE_LETTER_WORDS = new Set(['a', 'A', 'i', 'I', 'o', 'O', 'Θ', 'θ', 'Ω', 'ω']);
 
-const DIGIT_INSIDE_WORD_REGEX = /\b[A-Za-z]+\d+[A-Za-z\d]*\b|\b\d+[A-Za-z]+\d+\b/g;
+const ALPHANUMERIC_WORD_REGEX = /[A-Za-z\d]+/g;
 const STRAY_OCR_NOISE_REGEX = /[~^§¤¦¨´¸¬°±]|\|{2,}|(?<=[a-z])\|(?=[a-z])/g;
 const IMPOSSIBLE_CONSONANTS_REGEX = /\b[A-Za-z]*[bcdfghjklmnpqrstvwxz]{6,}[A-Za-z]*\b/gi;
 const REPEATED_PUNCTUATION_REGEX = /(?:[,;:]{2,}|[!?]{4,}|\.{4,})/g;
@@ -248,9 +248,20 @@ export function analyzeGarbleHeuristics(text: string): GarbleAnalysis {
 	const normalizedText = text.replace(/\s+\.{3,}\s+(?:\d{1,4}|[ivxlcdm]{1,8})$/i, '');
 	let anomalyCount = 0;
 
-	const digitInsideMatches = normalizedText.match(DIGIT_INSIDE_WORD_REGEX) ?? [];
+	const digitInsideMatches = [...normalizedText.matchAll(ALPHANUMERIC_WORD_REGEX)].filter(match => {
+		const token = match[0];
+		const startsWithLetter = /[A-Za-z]/.test(token[0] ?? '');
+		const containsDigit = /\d/.test(token);
+		const startsWithDigit = /\d/.test(token[0] ?? '');
+		const endsWithDigit = /\d$/.test(token);
+		const containsLetter = /[A-Za-z]/.test(token);
+		return (
+			(startsWithLetter && containsDigit) || (startsWithDigit && endsWithDigit && containsLetter)
+		);
+	});
 	for (const match of digitInsideMatches) {
-		if (!ALLOWED_ALPHANUMERIC_TOKENS.has(match.toLowerCase())) {
+		const token = match[0];
+		if (!ALLOWED_ALPHANUMERIC_TOKENS.has(token.toLowerCase())) {
 			anomalyCount += 1;
 		}
 	}
