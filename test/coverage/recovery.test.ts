@@ -1,0 +1,1036 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { CheckpointInput, SourceInventoryInput } from '../../src/coverage/matcher.ts';
+import type { CoverageManifest } from '../../src/coverage/model.ts';
+import {
+	coordinateLocalRecovery,
+	type FallbackHandoffRequest,
+	type ImageFallbackHandler,
+	type LocalRecoveryRequest,
+	type LocalRecoveryResult,
+	type LocalRecoveryStrategy,
+	type LocalStrategyExecutor,
+	MAX_LOCAL_STRATEGIES_PER_REGION,
+	SystemicRecoveryError,
+} from '../../src/coverage/recovery.ts';
+import { fingerprint, initializeCoverage, readCoveragePage } from '../../src/coverage/store.ts';
+
+const tempDirs: string[] = [];
+
+function createWorkspace(pages: number[]): {
+	bookDir: string;
+	manifest: CoverageManifest;
+	pageDigests: Map<number, string>;
+} {
+	const bookDir = mkdtempSync(join(tmpdir(), 'pdf2epub-recovery-'));
+	tempDirs.push(bookDir);
+	const manifest: CoverageManifest = {
+		version: 1,
+		pdfSha256: fingerprint('fixture-pdf'),
+		selectedPages: pages,
+		engine: 'macos-vision',
+		engineVersion: '1.0.0',
+		configSha256: fingerprint('config'),
+		verifierVersion: '0.1.0',
+	};
+	initializeCoverage(bookDir, manifest);
+	const pageDigests = new Map(pages.map(p => [p, fingerprint(`page-content-${p}`)]));
+	return { bookDir, manifest, pageDigests };
+}
+
+afterEach(() => {
+	while (tempDirs.length > 0) {
+		const dir = tempDirs.pop();
+		if (dir) rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+function makeTwoRegionPage1Inventory(): SourceInventoryInput {
+	return {
+		selectedPages: [1],
+		regions: [
+			{
+				id: 'p1-intro',
+				page: 1,
+				order: 0,
+				kind: 'prose',
+				bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.15 },
+				lines: [{ nativeText: 'Compilers verify every source region before publishing.' }],
+				relationships: [{ relation: 'precedes', targetPage: 1, targetRegionId: 'p1-missing' }],
+			},
+			{
+				id: 'p1-missing',
+				page: 1,
+				order: 1,
+				kind: 'prose',
+				bbox: { x: 0.1, y: 0.35, width: 0.8, height: 0.15 },
+				lines: [{ nativeText: 'Bounded local retries recover dropped lines cleanly.' }],
+				relationships: [],
+			},
+		],
+	};
+}
+
+function makeMissingSecondRegionInput(): CheckpointInput {
+	return {
+		items: [
+			{
+				location: 'blocks#0',
+				page: 1,
+				order: 0,
+				kind: 'prose',
+				bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.15 },
+				bboxMeasured: true,
+				lines: ['Compilers verify every source region before publishing.'],
+				text: 'Compilers verify every source region before publishing.',
+			},
+		],
+	};
+}
+
+describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => {
+	it('simulates immediate success on 1st strategy, needs no human approval, skips fallback, and persists history', async () => {
+		const ws = createWorkspace([1]);
+		const inventory = makeTwoRegionPage1Inventory();
+		const input = makeMissingSecondRegionInput();
+
+		const calledStrategies: LocalRecoveryStrategy[] = [];
+		const calledAreas: LocalRecoveryRequest['area'][] = [];
+		let fallbackCalls = 0;
+
+		const executor: LocalStrategyExecutor = {
+			async runStrategy(req) {
+				calledStrategies.push(req.strategy);
+				calledAreas.push(req.area);
+				return {
+					observations: [
+						{
+							source: `local:${req.strategy}`,
+							version: '1.0',
+							bbox: req.region.bbox,
+							text: 'Bounded local retries recover dropped lines cleanly.',
+						},
+					],
+					replacementItems: [
+						{
+							location: 'blocks#recovered-p1-missing',
+							page: 1,
+							order: 1,
+							kind: 'prose',
+							bbox: req.region.bbox,
+							bboxMeasured: true,
+							lines: ['Bounded local retries recover dropped lines cleanly.'],
+							text: 'Bounded local retries recover dropped lines cleanly.',
+						},
+					],
+				};
+			},
+		};
+
+		const fallback: ImageFallbackHandler = {
+			async requestFallback() {
+				fallbackCalls++;
+				return null;
+			},
+		};
+
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor,
+			fallback,
+			persistence: ws,
+		});
+
+		expect(result.status).toBe('completed');
+		expect(result.processedPages).toEqual([1]);
+		expect(result.skippedPages).toEqual([]);
+		expect(fallbackCalls).toBe(0);
+		expect(calledStrategies).toHaveLength(1);
+		// Smallest affected area first (exact region bbox, not widened!)
+		expect(calledAreas[0]).toEqual(inventory.regions[1]?.bbox);
+
+		expect(result.regionReports).toHaveLength(1);
+		expect(result.regionReports[0]).toMatchObject({
+			regionId: 'p1-missing',
+			page: 1,
+			checkpoint: 'extraction',
+			initialState: 'missing',
+			finalState: 'verified',
+			attemptCount: 1,
+			totalRecordedAttempts: 1,
+			requiresHumanApproval: false,
+			fallback: { status: 'not-needed' },
+		});
+		expect(result.verified.findings).toEqual([]);
+
+		// Persisted history in coverage store matches!
+		const persisted = readCoveragePage(ws.bookDir, ws.manifest, 1, ws.pageDigests);
+		expect(persisted.status).toBe('current');
+		if (persisted.status === 'current') {
+			const reg = persisted.data.regions.find(r => r.id === 'p1-missing');
+			expect(reg?.disposition.state).toBe('verified');
+			expect(reg?.recovery).toHaveLength(1);
+			expect(reg?.recovery[0]).toMatchObject({
+				checkpoint: 'extraction',
+				strategy: calledStrategies[0],
+				outcome: 'verified',
+			});
+		}
+	});
+
+	it('simulates success on the 2nd strategy with distinct strategies, widening only on wider-context, and persists 2 attempts', async () => {
+		const ws = createWorkspace([1]);
+		const inventory = makeTwoRegionPage1Inventory();
+		const input = makeMissingSecondRegionInput();
+
+		const requested: LocalRecoveryRequest[] = [];
+		const executor: LocalStrategyExecutor = {
+			async runStrategy(req) {
+				requested.push(req);
+				if (requested.length === 1) {
+					// 1st strategy returns new evidence that is still incomplete (fails verification)
+					return {
+						observations: [
+							{
+								source: `local:${req.strategy}`,
+								version: '1.0',
+								bbox: req.region.bbox,
+								text: 'Bounded local retries',
+							},
+						],
+						replacementItems: [
+							{
+								location: 'blocks#try1',
+								page: 1,
+								order: 1,
+								kind: 'prose',
+								bbox: req.region.bbox,
+								bboxMeasured: true,
+								lines: ['Bounded local retries'],
+								text: 'Bounded local retries',
+							},
+						],
+					};
+				}
+				// 2nd strategy (`wider-context`) recovers full text cleanly!
+				return {
+					observations: [
+						{
+							source: `local:${req.strategy}`,
+							version: '1.0',
+							bbox: req.area,
+							text: 'Bounded local retries recover dropped lines cleanly.',
+						},
+					],
+					replacementItems: [
+						{
+							location: 'blocks#try2',
+							page: 1,
+							order: 1,
+							kind: 'prose',
+							bbox: req.region.bbox,
+							bboxMeasured: true,
+							lines: ['Bounded local retries recover dropped lines cleanly.'],
+							text: 'Bounded local retries recover dropped lines cleanly.',
+						},
+					],
+				};
+			},
+		};
+
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor,
+			strategyOrderForRegion: () => ['higher-resolution', 'wider-context', 'secondary-reading'],
+			persistence: ws,
+		});
+
+		expect(result.status).toBe('completed');
+		expect(requested.map(r => r.strategy)).toEqual(['higher-resolution', 'wider-context']);
+		// 1st strategy uses exact bbox; 2nd strategy (`wider-context`) widens bounds!
+		expect(requested[0]?.area).toEqual(inventory.regions[1]?.bbox);
+		expect(requested[1]?.area.width).toBeGreaterThan(inventory.regions[1]?.bbox.width ?? 0);
+
+		expect(result.regionReports[0]).toMatchObject({
+			regionId: 'p1-missing',
+			attemptCount: 2,
+			totalRecordedAttempts: 2,
+			finalState: 'verified',
+			requiresHumanApproval: false,
+		});
+		expect(result.regionReports[0]?.attempts.map(a => a.outcome)).toEqual([
+			'verification-failed',
+			'verified',
+		]);
+
+		const persisted = readCoveragePage(ws.bookDir, ws.manifest, 1, ws.pageDigests);
+		expect(persisted.status).toBe('current');
+		if (persisted.status === 'current') {
+			const reg = persisted.data.regions.find(r => r.id === 'p1-missing');
+			expect(reg?.recovery.map(r => r.strategy)).toEqual(['higher-resolution', 'wider-context']);
+			expect(reg?.disposition.state).toBe('verified');
+		}
+	});
+
+	it('stops early on no new evidence without wasting attempts 2 and 3, and records persisted history', async () => {
+		const ws = createWorkspace([1]);
+		const inventory = makeTwoRegionPage1Inventory();
+		// Put a partial failing output item already present for `p1-missing`
+		const input: CheckpointInput = {
+			items: [
+				...makeMissingSecondRegionInput().items,
+				{
+					location: 'blocks#1',
+					page: 1,
+					order: 1,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.35, width: 0.8, height: 0.15 },
+					bboxMeasured: true,
+					lines: ['Bounded local'],
+					text: 'Bounded local',
+				},
+			],
+		};
+
+		let strategyCalls = 0;
+		const executor: LocalStrategyExecutor = {
+			async runStrategy(req) {
+				strategyCalls++;
+				// Returns exact same observation already seen -> NO NEW EVIDENCE!
+				return {
+					observations: [
+						{
+							source: `local:${req.strategy}`,
+							version: '1.0',
+							bbox: { x: 0.1, y: 0.35, width: 0.8, height: 0.15 },
+							text: 'Bounded local',
+						},
+					],
+					replacementItems: [
+						{
+							location: 'blocks#1',
+							page: 1,
+							order: 1,
+							kind: 'prose',
+							bbox: { x: 0.1, y: 0.35, width: 0.8, height: 0.15 },
+							bboxMeasured: true,
+							lines: ['Bounded local'],
+							text: 'Bounded local',
+						},
+					],
+				};
+			},
+		};
+
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor,
+			persistence: ws,
+		});
+
+		expect(result.status).toBe('completed');
+		// Stopped immediately after 1st strategy yielded no new evidence!
+		expect(strategyCalls).toBe(1);
+		expect(result.regionReports[0]).toMatchObject({
+			regionId: 'p1-missing',
+			attemptCount: 1,
+			totalRecordedAttempts: 1,
+			requiresHumanApproval: true,
+			fallback: { status: 'unavailable' },
+		});
+		expect(result.regionReports[0]?.attempts[0]?.outcome).toBe('no-new-evidence');
+
+		const persisted = readCoveragePage(ws.bookDir, ws.manifest, 1, ws.pageDigests);
+		expect(persisted.status).toBe('current');
+		if (persisted.status === 'current') {
+			const reg = persisted.data.regions.find(r => r.id === 'p1-missing');
+			expect(reg?.recovery).toHaveLength(1);
+			expect(reg?.recovery[0]?.outcome).toBe('no-new-evidence');
+		}
+	});
+
+	it('caps retries at 3 distinct strategies across runs, hands off to fallback, verifies replacement, and accepts without approval', async () => {
+		const ws = createWorkspace([1]);
+		const inventory = makeTwoRegionPage1Inventory();
+		const input = makeMissingSecondRegionInput();
+
+		let attemptNum = 0;
+		const seenStrategies: LocalRecoveryStrategy[] = [];
+		const executor: LocalStrategyExecutor = {
+			async runStrategy(req) {
+				attemptNum++;
+				seenStrategies.push(req.strategy);
+				// Each strategy returns distinct new (but still broken) evidence so retries exhaust at 3!
+				const partial = `Partial fragment attempt ${attemptNum}`;
+				return {
+					observations: [
+						{
+							source: `local:${req.strategy}`,
+							version: '1.0',
+							bbox: req.area,
+							text: partial,
+						},
+					],
+					replacementItems: [
+						{
+							location: `blocks#fail-${attemptNum}`,
+							page: 1,
+							order: 1,
+							kind: 'prose',
+							bbox: req.region.bbox,
+							bboxMeasured: true,
+							lines: [partial],
+							text: partial,
+						},
+					],
+				};
+			},
+		};
+
+		const handoffRequests: FallbackHandoffRequest[] = [];
+		const validFallback: ImageFallbackHandler = {
+			async requestFallback(req) {
+				handoffRequests.push(req);
+				return {
+					asset: {
+						src: 'fallbacks/p1-missing.png',
+						present: true,
+						bytes: new Uint8Array([137, 80, 78, 71]),
+						width: 600,
+						height: 120,
+					},
+					bbox: req.contextBBox,
+				};
+			},
+		};
+
+		// Offer 5 strategies; coordinator MUST cap strictly at 3 distinct strategies!
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor,
+			fallback: validFallback,
+			strategyOrderForRegion: () => [
+				'native-text',
+				'higher-resolution',
+				'contrast-deskew',
+				'wider-context',
+				'secondary-reading',
+			],
+			persistence: ws,
+		});
+
+		expect(result.status).toBe('completed');
+		expect(seenStrategies).toHaveLength(MAX_LOCAL_STRATEGIES_PER_REGION);
+		expect(new Set(seenStrategies).size).toBe(3);
+		expect(handoffRequests).toHaveLength(1);
+		expect(handoffRequests[0]).toMatchObject({
+			regionId: 'p1-missing',
+			page: 1,
+			bbox: inventory.regions[1]?.bbox,
+			attemptedStrategies: ['native-text', 'higher-resolution', 'contrast-deskew'],
+		});
+
+		expect(result.regionReports[0]).toMatchObject({
+			regionId: 'p1-missing',
+			attemptCount: 3,
+			totalRecordedAttempts: 3,
+			finalState: 'preserved',
+			requiresHumanApproval: false,
+			fallback: { status: 'accepted-preserved' },
+		});
+
+		// Persisted history holds all 3 attempts + preserved disposition
+		const persisted = readCoveragePage(ws.bookDir, ws.manifest, 1, ws.pageDigests);
+		expect(persisted.status).toBe('current');
+		if (persisted.status === 'current') {
+			const reg = persisted.data.regions.find(r => r.id === 'p1-missing');
+			expect(reg?.recovery).toHaveLength(3);
+			expect(reg?.disposition.state).toBe('preserved');
+		}
+
+		// Re-running coordinator against the persisted store MUST NOT exceed 3 total local attempts!
+		let secondRunCalls = 0;
+		const secondRun = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor: {
+				async runStrategy() {
+					secondRunCalls++;
+					return { observations: [] };
+				},
+			},
+			persistence: ws,
+		});
+		expect(secondRunCalls).toBe(0);
+		expect(secondRun.regionReports[0]?.attemptCount).toBe(0);
+		expect(secondRun.regionReports[0]?.totalRecordedAttempts).toBe(3);
+	});
+
+	it('rejects invalid fallback crops (clipped bbox or empty bytes) and leaves region unresolved', async () => {
+		const inventory = makeTwoRegionPage1Inventory();
+		const input = makeMissingSecondRegionInput();
+
+		const failingExecutor: LocalStrategyExecutor = {
+			async runStrategy() {
+				return { observations: [] };
+			},
+		};
+
+		// Case A: Clipped bbox covering only ~25% of target region
+		const clippedFallback: ImageFallbackHandler = {
+			async requestFallback() {
+				return {
+					asset: { src: 'fallbacks/clipped.png', present: true, bytes: new Uint8Array([1, 2, 3]) },
+					bbox: { x: 0.1, y: 0.35, width: 0.2, height: 0.15 },
+				};
+			},
+		};
+		const resClipped = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor: failingExecutor,
+			fallback: clippedFallback,
+		});
+		expect(resClipped.regionReports[0]).toMatchObject({
+			regionId: 'p1-missing',
+			finalState: 'missing',
+			requiresHumanApproval: true,
+			fallback: { status: 'rejected-invalid' },
+		});
+		expect(resClipped.updatedInput.items).toHaveLength(1);
+
+		// Case B: Empty 0-byte asset
+		const emptyBytesFallback: ImageFallbackHandler = {
+			async requestFallback(req) {
+				return {
+					asset: { src: 'fallbacks/empty.png', present: true, bytes: new Uint8Array(0) },
+					bbox: req.bbox,
+				};
+			},
+		};
+		const resEmpty = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor: failingExecutor,
+			fallback: emptyBytesFallback,
+		});
+		expect(resEmpty.regionReports[0]?.fallback).toMatchObject({
+			status: 'rejected-invalid',
+		});
+		expect(resEmpty.regionReports[0]?.finalState).toBe('missing');
+	});
+
+	it('protects user-edited neighbors, rejects neighbor-clobbering strategies, and continues independent pages on localized failure', async () => {
+		const ws = createWorkspace([1, 2]);
+		const inventory: SourceInventoryInput = {
+			selectedPages: [1, 2],
+			regions: [
+				{
+					id: 'p1-user-edited',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.15 },
+					lines: [{ nativeText: 'Original text before human edit.' }],
+					relationships: [{ relation: 'precedes', targetPage: 1, targetRegionId: 'p1-target' }],
+				},
+				{
+					id: 'p1-target',
+					page: 1,
+					order: 1,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.35, width: 0.8, height: 0.15 },
+					lines: [{ nativeText: 'Localized region on page one fails locally.' }],
+					relationships: [],
+				},
+				{
+					id: 'p2-independent',
+					page: 2,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.15 },
+					lines: [
+						{ nativeText: 'Independent page two recovers cleanly despite page one failure.' },
+					],
+					relationships: [],
+				},
+			],
+		};
+
+		const userEditedText = 'Human-curated replacement text that must never be overwritten.';
+		const input: CheckpointInput = {
+			items: [
+				{
+					location: 'blocks#user-edit',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.15 },
+					bboxMeasured: true,
+					lines: [userEditedText],
+					text: userEditedText,
+				},
+			],
+		};
+
+		const executor: LocalStrategyExecutor = {
+			async runStrategy(req): Promise<LocalRecoveryResult> {
+				if (req.region.id === 'p1-target') {
+					if (req.strategy === 'native-text') {
+						// Strategy 1 illegally attempts to overwrite the user-edited neighbor's location!
+						return {
+							observations: [
+								{
+									source: 'local:native-text',
+									version: '1.0',
+									bbox: req.region.bbox,
+									text: 'Localized region on page one fails locally.',
+								},
+							],
+							replacementItems: [
+								{
+									location: 'blocks#user-edit',
+									page: 1,
+									order: 0,
+									kind: 'prose',
+									bbox: req.region.bbox,
+									bboxMeasured: true,
+									lines: ['Overwritten!'],
+									text: 'Overwritten!',
+								},
+							],
+						};
+					}
+					// Remaining strategies on page 1 suffer a localized OCR error!
+					throw new Error('Localized single-crop OCR timeout');
+				}
+				// Independent page 2 succeeds immediately!
+				return {
+					observations: [
+						{
+							source: `local:${req.strategy}`,
+							version: '1.0',
+							bbox: req.region.bbox,
+							text: 'Independent page two recovers cleanly despite page one failure.',
+						},
+					],
+					replacementItems: [
+						{
+							location: 'blocks#p2-recovered',
+							page: 2,
+							order: 0,
+							kind: 'prose',
+							bbox: req.region.bbox,
+							bboxMeasured: true,
+							lines: ['Independent page two recovers cleanly despite page one failure.'],
+							text: 'Independent page two recovers cleanly despite page one failure.',
+						},
+					],
+				};
+			},
+		};
+
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor,
+			userModifiedRegionIds: new Set(['p1-user-edited']),
+			userModifiedLocations: new Set(['blocks#user-edit']),
+			persistence: ws,
+		});
+
+		expect(result.status).toBe('completed');
+		// Both page 1 and independent page 2 were processed!
+		expect(result.processedPages).toEqual([1, 2]);
+		expect(result.skippedPages).toEqual([]);
+
+		// User-edited neighbor is preserved byte-for-byte!
+		const preservedNeighbor = result.updatedInput.items.find(
+			it => it.location === 'blocks#user-edit',
+		);
+		expect(preservedNeighbor?.text).toBe(userEditedText);
+
+		const p1Report = result.regionReports.find(r => r.regionId === 'p1-target');
+		expect(p1Report?.attempts[0]?.outcome).toBe('neighbor-conflict');
+		expect(p1Report?.attempts[1]?.outcome).toBe('strategy-error');
+		expect(p1Report?.finalState).toBe('missing');
+
+		// Independent page 2 recovered and verified cleanly!
+		const p2Report = result.regionReports.find(r => r.regionId === 'p2-independent');
+		expect(p2Report).toMatchObject({
+			page: 2,
+			finalState: 'verified',
+			attemptCount: 1,
+			requiresHumanApproval: false,
+		});
+
+		// Persisted page 1 records `user-modified` on the human-edited neighbor!
+		const p1Stored = readCoveragePage(ws.bookDir, ws.manifest, 1, ws.pageDigests);
+		expect(p1Stored.status).toBe('current');
+		if (p1Stored.status === 'current') {
+			expect(p1Stored.data.regions.find(r => r.id === 'p1-user-edited')?.disposition.state).toBe(
+				'user-modified',
+			);
+		}
+	});
+
+	it('stops immediately and clearly on systemic errors (missing input ENOENT / exhausted storage ENOSPC) without modal prompts', async () => {
+		const inventory: SourceInventoryInput = {
+			selectedPages: [1, 2],
+			regions: [
+				{
+					id: 'p1-r1',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.15 },
+					lines: [{ nativeText: 'Page one text.' }],
+					relationships: [],
+				},
+				{
+					id: 'p2-r1',
+					page: 2,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.15 },
+					lines: [{ nativeText: 'Page two text.' }],
+					relationships: [],
+				},
+			],
+		};
+
+		// Case 1: Missing source PDF (`ENOENT`)
+		let enoentCalls = 0;
+		const enoentExecutor: LocalStrategyExecutor = {
+			async runStrategy() {
+				enoentCalls++;
+				const err = Object.assign(new Error('ENOENT: source PDF not found'), { code: 'ENOENT' });
+				throw err;
+			},
+		};
+		const enoentResult = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input: { items: [] },
+			executor: enoentExecutor,
+		});
+		expect(enoentResult.status).toBe('stopped-systemic');
+		expect(enoentCalls).toBe(1);
+		expect(enoentResult.processedPages).toEqual([]);
+		expect(enoentResult.skippedPages).toEqual([1, 2]);
+		expect(enoentResult.systemicError).toMatchObject({
+			code: 'MISSING_INPUT',
+			originalCode: 'ENOENT',
+			page: 1,
+			regionId: 'p1-r1',
+		});
+
+		// Case 2: Exhausted storage (`ENOSPC` via SystemicRecoveryError or fs error)
+		let enospcCalls = 0;
+		const enospcExecutor: LocalStrategyExecutor = {
+			async runStrategy() {
+				enospcCalls++;
+				throw new SystemicRecoveryError('EXHAUSTED_STORAGE', 'No space left on device', 'ENOSPC');
+			},
+		};
+		const enospcResult = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input: { items: [] },
+			executor: enospcExecutor,
+		});
+		expect(enospcResult.status).toBe('stopped-systemic');
+		expect(enospcCalls).toBe(1);
+		expect(enospcResult.skippedPages).toEqual([1, 2]);
+		expect(enospcResult.systemicError).toMatchObject({
+			code: 'EXHAUSTED_STORAGE',
+			originalCode: 'ENOSPC',
+			page: 1,
+		});
+	});
+
+	it('handles Round 1 edge cases: subsequent recovery after accepted fallback, insertion before user-edited item, multi-page order, oversized fallback rejection, and persisted user-modified reload', async () => {
+		// 1) Subsequent recovery AFTER an accepted fallback crop on a non-figure region MUST succeed cleanly!
+		const multiFallbackInv: SourceInventoryInput = {
+			selectedPages: [1, 2],
+			regions: [
+				{
+					id: 'p1-fb',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.12 },
+					lines: [{ nativeText: 'Unrecoverable prose falls back to image crop.' }],
+					relationships: [{ relation: 'precedes', targetPage: 1, targetRegionId: 'p1-after' }],
+				},
+				{
+					id: 'p1-after',
+					page: 1,
+					order: 1,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.35, width: 0.8, height: 0.12 },
+					lines: [{ nativeText: 'Second region on page one recovers locally after fallback.' }],
+					relationships: [],
+				},
+				{
+					id: 'p2-first',
+					page: 2,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.12 },
+					lines: [{ nativeText: 'Page two opening paragraph stays intact.' }],
+					relationships: [{ relation: 'precedes', targetPage: 2, targetRegionId: 'p2-second' }],
+				},
+				{
+					id: 'p2-second',
+					page: 2,
+					order: 1,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.35, width: 0.8, height: 0.12 },
+					lines: [{ nativeText: 'Page two second region recovers in exact multi-page order.' }],
+					relationships: [{ relation: 'precedes', targetPage: 2, targetRegionId: 'p2-edited' }],
+				},
+				{
+					id: 'p2-edited',
+					page: 2,
+					order: 2,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.6, width: 0.8, height: 0.12 },
+					lines: [{ nativeText: 'Original page two third paragraph.' }],
+					relationships: [],
+				},
+				{
+					id: 'p2-fourth',
+					page: 2,
+					order: 3,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.8, width: 0.8, height: 0.12 },
+					lines: [
+						{ nativeText: 'Page two fourth region recovers after insertion before user edit.' },
+					],
+					relationships: [],
+				},
+			],
+		};
+
+		const ws = createWorkspace([1, 2]);
+		const multiRes = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory: multiFallbackInv,
+			input: {
+				items: [
+					{
+						location: 'blocks#p2-0',
+						page: 2,
+						order: 5,
+						kind: 'prose',
+						bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.12 },
+						bboxMeasured: true,
+						lines: ['Page two opening paragraph stays intact.'],
+						text: 'Page two opening paragraph stays intact.',
+					},
+					{
+						location: 'blocks#p2-user-edit',
+						page: 2,
+						order: 6,
+						kind: 'prose',
+						bbox: { x: 0.1, y: 0.6, width: 0.8, height: 0.12 },
+						bboxMeasured: true,
+						lines: ['Human-edited page two third paragraph.'],
+						text: 'Human-edited page two third paragraph.',
+					},
+				],
+			},
+			userModifiedRegionIds: new Set(['p2-edited']),
+			userModifiedLocations: new Set(['blocks#p2-user-edit']),
+			executor: {
+				async runStrategy(req) {
+					if (req.region.id === 'p1-fb') {
+						return { observations: [] };
+					}
+					const text = req.region.lines.map(l => l.nativeText ?? '').join('\n');
+					return {
+						observations: [
+							{ source: `local:${req.strategy}`, version: '1.0', bbox: req.area, text },
+						],
+						replacementItems: [
+							{
+								location: `blocks#rec-${req.region.id}`,
+								page: req.region.page,
+								order: req.region.order,
+								kind: req.region.kind,
+								bbox: req.region.bbox,
+								bboxMeasured: true,
+								lines: [text],
+								text,
+							},
+						],
+					};
+				},
+			},
+			fallback: {
+				async requestFallback(req) {
+					return {
+						asset: {
+							src: `fallbacks/${req.regionId}.png`,
+							present: true,
+							bytes: new Uint8Array([1, 2, 3, 4]),
+							width: 400,
+							height: 80,
+						},
+						bbox: req.contextBBox,
+					};
+				},
+			},
+			persistence: ws,
+		});
+
+		expect(multiRes.status).toBe('completed');
+		expect(multiRes.regionReports.find(r => r.regionId === 'p1-fb')?.finalState).toBe('preserved');
+		expect(multiRes.regionReports.find(r => r.regionId === 'p1-after')?.finalState).toBe(
+			'verified',
+		);
+		expect(multiRes.regionReports.find(r => r.regionId === 'p2-second')?.finalState).toBe(
+			'verified',
+		);
+		expect(multiRes.regionReports.find(r => r.regionId === 'p2-fourth')?.finalState).toBe(
+			'verified',
+		);
+		// Verify exact reading order on page 2: p2-first -> p2-second -> p2-edited -> p2-fourth!
+		const p2Locations = multiRes.updatedInput.items
+			.filter(it => it.page === 2)
+			.sort((a, b) => a.order - b.order)
+			.map(it => it.location);
+		expect(p2Locations).toEqual([
+			'blocks#p2-0',
+			'blocks#rec-p2-second',
+			'blocks#p2-user-edit',
+			'blocks#rec-p2-fourth',
+		]);
+
+		// 2) Reloading from persisted coverage store WITHOUT re-passing `userModifiedRegionIds`
+		//    MUST respect persisted `user-modified` on `p2-edited` AND keep `p1-fb` `preserved` with 0 new attempts & 0 findings!
+		let reloadStrategyCalls = 0;
+		const reloadRes = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory: multiFallbackInv,
+			input: multiRes.updatedInput,
+			executor: {
+				async runStrategy() {
+					reloadStrategyCalls++;
+					return { observations: [] };
+				},
+			},
+			persistence: ws,
+		});
+		expect(reloadStrategyCalls).toBe(0);
+		expect(reloadRes.regionReports).toEqual([]);
+		expect(
+			reloadRes.verified.findings.filter(
+				f => f.regionId !== 'p2-edited' && !f.outputLocation?.startsWith('blocks#p2-user-edit'),
+			),
+		).toEqual([]);
+		expect(reloadRes.verified.regions.find(r => r.id === 'p1-fb')?.disposition.state).toBe(
+			'preserved',
+		);
+
+		// 3) Raster PNG fallback MUST work for BOTH marked `figure` (with arrow mark) AND `uncertainClassification: true` regions!
+		const markedFigAndUncertainInv: SourceInventoryInput = {
+			selectedPages: [1],
+			regions: [
+				{
+					id: 'fig-arrow',
+					page: 1,
+					order: 0,
+					kind: 'figure',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+					lines: [{ nativeText: 'A' }, { nativeText: 'B' }],
+					marks: [{ kind: 'arrow', bbox: { x: 0.3, y: 0.15, width: 0.3, height: 0.05 } }],
+					relationships: [],
+				},
+				{
+					id: 'uncertain-box',
+					page: 1,
+					order: 1,
+					kind: 'prose',
+					uncertainClassification: true,
+					bbox: { x: 0.1, y: 0.5, width: 0.8, height: 0.2 },
+					lines: [{ nativeText: 'Ambiguous callout.' }],
+					relationships: [],
+				},
+			],
+		};
+		const rasterFallbackRes = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory: markedFigAndUncertainInv,
+			input: { items: [] },
+			executor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+			fallback: {
+				async requestFallback(req) {
+					return {
+						asset: {
+							src: `fallbacks/${req.regionId}.png`,
+							present: true,
+							bytes: new Uint8Array([137, 80, 78, 71]),
+							width: 400,
+							height: 150,
+						},
+						bbox: req.contextBBox,
+					};
+				},
+			},
+		});
+		expect(rasterFallbackRes.regionReports.find(r => r.regionId === 'fig-arrow')?.finalState).toBe(
+			'preserved',
+		);
+		expect(
+			rasterFallbackRes.regionReports.find(r => r.regionId === 'uncertain-box')?.finalState,
+		).toBe('preserved');
+
+		// 4) Arbitrarily oversized full-page fallback crop & NaN dimensions MUST be rejected!
+		const smallInv = makeTwoRegionPage1Inventory();
+		const oversizedRes = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory: smallInv,
+			input: makeMissingSecondRegionInput(),
+			executor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+			fallback: {
+				async requestFallback() {
+					return {
+						asset: {
+							src: 'fallbacks/fullpage.png',
+							present: true,
+							bytes: new Uint8Array([1, 2, 3]),
+							width: 1000,
+							height: 1500,
+						},
+						bbox: { x: 0, y: 0, width: 1, height: 1 },
+					};
+				},
+			},
+		});
+		expect(oversizedRes.regionReports[0]?.fallback.status).toBe('rejected-invalid');
+	});
+});
