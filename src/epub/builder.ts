@@ -708,11 +708,7 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 			zip.file('OEBPS/cover.xhtml', renderCoverXhtml(manifest.language), {
 				compression: 'DEFLATE',
 			});
-			const coverDiskPath = resolveWorkspacePath(
-				options.bookDir,
-				'pages',
-				BOOK_COVER_ASSET_PATH,
-			);
+			const coverDiskPath = resolveWorkspacePath(options.bookDir, 'pages', BOOK_COVER_ASSET_PATH);
 			if (existsSync(coverDiskPath)) {
 				const coverBytes = readFileSync(coverDiskPath);
 				expectedAssets.set('OEBPS/images/cover.png', coverBytes);
