@@ -530,12 +530,15 @@ export async function importMineruArchive(
 							continue;
 						}
 						const isCaption = part.type.includes('caption');
+						let regionKind: CoverageRegion['kind'] = 'prose';
+						if (code) regionKind = 'code';
+						else if (isCaption) regionKind = 'caption';
 						addBlock(
 							code ? 'code' : 'paragraph',
 							part.type === 'code_body' ? alignTechnicalExample(text) : text,
 							partBox,
 							{
-								regionKind: code ? 'code' : isCaption ? 'caption' : 'prose',
+								regionKind,
 								bboxMeasured: hasPartBox,
 								rawText: text,
 							},
@@ -547,13 +550,10 @@ export async function importMineruArchive(
 
 			const heading = ['doc_title', 'paragraph_title'].includes(block.type);
 			const text = blockText(block);
-			const regionKind: CoverageRegion['kind'] = heading
-				? 'heading'
-				: block.type.includes('caption')
-					? 'caption'
-					: block.type.includes('footnote')
-						? 'footnote'
-						: 'prose';
+			let regionKind: CoverageRegion['kind'] = 'prose';
+			if (heading) regionKind = 'heading';
+			else if (block.type.includes('caption')) regionKind = 'caption';
+			else if (block.type.includes('footnote')) regionKind = 'footnote';
 			addBlock(heading ? 'heading' : 'paragraph', text, bbox, {
 				regionKind,
 				bboxMeasured: hasBlockBox,
@@ -561,7 +561,9 @@ export async function importMineruArchive(
 			});
 			const added = blocks.at(-1);
 			if (heading && text.trim() && added) {
-				const inferred = block.type === 'doc_title' ? 1 : text.trimEnd().endsWith(':') ? 3 : 2;
+				let inferred = 2;
+				if (block.type === 'doc_title') inferred = 1;
+				else if (text.trimEnd().endsWith(':')) inferred = 3;
 				const level = block.level;
 				added.headingLevel =
 					level !== undefined && level >= 1 && level <= 6 && level !== 2 ? level : inferred;
@@ -612,17 +614,16 @@ export async function importMineruArchive(
 			const bbox = meta?.bbox ?? block.bbox;
 			const bboxMeasured = (meta?.bboxMeasured ?? false) && isValidMeasuredBBox(bbox);
 			const rawText = meta?.rawText ?? block.text;
+			let kind = meta?.kind;
+			if (!kind) {
+				if (block.kind === 'heading') kind = 'heading';
+				else if (block.kind === 'code') kind = 'code';
+				else if (block.kind === 'table') kind = 'table';
+				else kind = 'prose';
+			}
 			return {
 				blockId: block.id,
-				kind:
-					meta?.kind ??
-					(block.kind === 'heading'
-						? 'heading'
-						: block.kind === 'code'
-							? 'code'
-							: block.kind === 'table'
-								? 'table'
-								: 'prose'),
+				kind,
 				bbox,
 				bboxMeasured,
 				observations: bboxMeasured

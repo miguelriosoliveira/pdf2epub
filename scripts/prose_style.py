@@ -62,8 +62,11 @@ def source_characters(page):
             if size:
                 raw.FPDFText_GetFontInfo(text, index, font, size, None)
             name = font.value.lower()
-            style = ("italic" if b"italic" in name or b"oblique" in name else
-                     "bold" if b"bold" in name else None)
+            style = None
+            if b"italic" in name or b"oblique" in name:
+                style = "italic"
+            elif b"bold" in name:
+                style = "bold"
             characters.append((chr(value), (x0 - left) / (right - left), (x1 - left) / (right - left),
                                (top - (y0 + y1) / 2) / (top - bottom), style))
     return characters

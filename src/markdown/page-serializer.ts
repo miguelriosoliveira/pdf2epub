@@ -36,23 +36,17 @@ function escapeAttrValue(value: string): string {
 
 function renderBlockMarkdown(block: TextBlock): string {
 	const trimmed = block.text.trim();
-	const codeFenceLength =
-		block.kind === 'code'
-			? Math.max(
-					3,
-					...Array.from(
-						block.text.matchAll(/^ {0,3}(`{3,})/gm),
-						match => match[0].trim().length + 1,
-					),
-				)
-			: 3;
+	let codeFenceLength = 3;
+	if (block.kind === 'code') {
+		codeFenceLength = Math.max(
+			3,
+			...Array.from(block.text.matchAll(/^ {0,3}(`{3,})/gm), match => match[0].trim().length + 1),
+		);
+	}
 	const fence = '`'.repeat(codeFenceLength);
-	const content =
-		block.kind === 'heading'
-			? `${'#'.repeat(block.headingLevel ?? 1)} ${trimmed}`
-			: block.kind === 'code'
-				? `${fence}\n${block.text.trimEnd()}\n${fence}`
-				: trimmed;
+	let content = trimmed;
+	if (block.kind === 'heading') content = `${'#'.repeat(block.headingLevel ?? 1)} ${trimmed}`;
+	else if (block.kind === 'code') content = `${fence}\n${block.text.trimEnd()}\n${fence}`;
 	if (!block.confidence.flagged) {
 		return content;
 	}
@@ -106,8 +100,13 @@ function parseTextContentToBlock(
 	const isCode = codeMatch?.[2] !== undefined;
 	const isTable = !isCode && isMarkdownTable(trimmed);
 	const heading = !isCode && !isTable ? HEADING_REGEX.exec(trimmed) : null;
-	const kind = isCode ? 'code' : isTable ? 'table' : heading ? 'heading' : 'paragraph';
-	const text = isCode ? (codeMatch?.[2] ?? '') : (heading?.[2]?.trim() ?? trimmed);
+	let kind: TextBlock['kind'] = 'paragraph';
+	if (isCode) kind = 'code';
+	else if (isTable) kind = 'table';
+	else if (heading) kind = 'heading';
+	let text = trimmed;
+	if (isCode) text = codeMatch?.[2] ?? '';
+	else if (heading) text = heading[2]?.trim() ?? trimmed;
 	const headingInfo = heading?.[1] ? { headingLevel: heading[1].length } : {};
 
 	if (!attrs) {

@@ -1036,14 +1036,10 @@ export function parseTableGrid(text: string, explicitSpans?: TableCellSpan[]): P
 	let gfmSepColCount: number | null = null;
 	for (const line of lines) {
 		if (!line.includes('|')) continue;
-		const inner =
-			line.startsWith('|') && line.endsWith('|')
-				? line.slice(1, -1)
-				: line.startsWith('|')
-					? line.slice(1)
-					: line.endsWith('|')
-						? line.slice(0, -1)
-						: line;
+		let inner = line;
+		if (line.startsWith('|') && line.endsWith('|')) inner = line.slice(1, -1);
+		else if (line.startsWith('|')) inner = line.slice(1);
+		else if (line.endsWith('|')) inner = line.slice(0, -1);
 		const cells = inner.split('|');
 		if (cells.length > 0 && cells.every(c => /^:?-{2,}:?$/.test(c.trim()))) {
 			gfmSepColCount = cells.length;
@@ -2676,12 +2672,13 @@ export function verifyReconciledByKind(
 				rec.disposition.state === 'preserved' ||
 				(rec.disposition.state === 'uncertain' && f.category !== 'uncertain')
 			) {
-				rec.disposition =
-					f.category === 'missing'
-						? { state: 'missing', reason: f.reason }
-						: f.category === 'uncertain'
-							? { state: 'uncertain', reason: f.reason }
-							: { state: 'conflicting', reason: f.reason };
+				if (f.category === 'missing') {
+					rec.disposition = { state: 'missing', reason: f.reason };
+				} else if (f.category === 'uncertain') {
+					rec.disposition = { state: 'uncertain', reason: f.reason };
+				} else {
+					rec.disposition = { state: 'conflicting', reason: f.reason };
+				}
 			}
 		}
 	}

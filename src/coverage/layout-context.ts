@@ -677,13 +677,16 @@ function detectRunningMatter(
 			const uniquePages = [...new Set(cluster.map(c => c.page))].sort((a, b) => a - b);
 			const allEven = uniquePages.every(p => p % 2 === 0);
 			const allOdd = uniquePages.every(p => p % 2 === 1);
-			const parity: 'even' | 'odd' | 'all' = allEven ? 'even' : allOdd ? 'odd' : 'all';
+			let parity: 'even' | 'odd' | 'all' = 'all';
+			if (allEven) parity = 'even';
+			else if (allOdd) parity = 'odd';
 
 			const first = cluster[0];
 			if (!first) continue;
 			const category = first.band === 'top-margin' ? 'running-header' : 'running-footer';
-			const parityLabel =
-				parity === 'even' ? 'alternating verso ' : parity === 'odd' ? 'alternating recto ' : '';
+			let parityLabel = '';
+			if (parity === 'even') parityLabel = 'alternating verso ';
+			else if (parity === 'odd') parityLabel = 'alternating recto ';
 			const roleLabel = category === 'running-header' ? 'running header' : 'running footer';
 
 			for (const item of cluster) {
