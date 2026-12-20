@@ -9,6 +9,7 @@ const TABLE_TAGS = new Set([
 	'td',
 	'b',
 	'i',
+	'u',
 	'strong',
 	'em',
 	'sub',
