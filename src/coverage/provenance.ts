@@ -1289,8 +1289,7 @@ export function reconcileWorkspaceEdits(
 				const wasAlreadyRemovedAndAcknowledged =
 					region.disposition.state === 'user-modified' &&
 					region.outputs.length === 0 &&
-					prevRegionState !== undefined &&
-					prevRegionState.blockIndex === null;
+					prevRegionState?.blockIndex === null;
 				region.outputs = [];
 				nextPageRegionsState[region.id] = {
 					blockText: null,

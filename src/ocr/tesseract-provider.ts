@@ -53,7 +53,7 @@ export class TesseractOcrProvider implements OcrProvider {
 			return this.macHelper.getPdfPageCount(pdfPath);
 		}
 		const { stdout } = await execFileAsync('pdfinfo', [resolve(pdfPath)]);
-		const match = stdout.match(/Pages:\s+(\d+)/);
+		const match = /Pages:\s+(\d+)/.exec(stdout);
 		if (!match?.[1]) {
 			throw new Error(`Could not determine page count from pdfinfo for ${pdfPath}`);
 		}
