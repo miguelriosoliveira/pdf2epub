@@ -77,11 +77,15 @@ const INLINE_TOC_WITH_DOTS_REGEX =
 function trailingDotLeaderStart(text: string): number | undefined {
 	let dots = 0;
 	let index = text.length - 1;
-	while (index >= 0 && ' .•·…'.includes(text[index] ?? '')) {
-		if ((text[index] ?? '') !== ' ') dots += 1;
+	while (index >= 0 && isDotLeaderCharacter(text[index] ?? '')) {
+		if ((text[index] ?? '').trim().length > 0) dots += 1;
 		index -= 1;
 	}
 	return dots >= 2 ? index + 1 : undefined;
+}
+
+function isDotLeaderCharacter(char: string): boolean {
+	return '.•·…'.includes(char) || char.trim().length === 0;
 }
 
 function normalizeHeaderFooterKey(text: string): string {

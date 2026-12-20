@@ -470,9 +470,13 @@ export function computePageContentDigest(bookDir: string, page: number): string 
 					return path ? [path] : [];
 				}),
 			),
-		].sort((a, b) => a.localeCompare(b));
+		].sort(compareCodeUnits);
 	} catch {
 		// Temporarily malformed Markdown still hashes deterministically from raw bytes.
+	}
+
+	function compareCodeUnits(left: string, right: string): number {
+		return left < right ? -1 : left > right ? 1 : 0;
 	}
 	const parts: Uint8Array[] = [Buffer.from(rawMarkdown, 'utf8')];
 	for (const assetPath of assetPaths) {
