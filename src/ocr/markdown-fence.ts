@@ -17,7 +17,11 @@ function validClosingFence(line: string, openingLength: number): boolean {
 	while (markerStart < 3 && line[markerStart] === ' ') markerStart += 1;
 	const markerEnd = repeatedCharacterEnd(line, markerStart, '`');
 	if (markerEnd - markerStart < openingLength) return false;
-	return [...line.slice(markerEnd)].every(character => character === ' ' || character === '\t');
+	for (let cursor = markerEnd; cursor < line.length; cursor += 1) {
+		const character = line[cursor];
+		if (character !== ' ' && character !== '\t') return false;
+	}
+	return true;
 }
 
 export function fencedBody(text: string, allowLeadingWhitespace = false): string | undefined {
