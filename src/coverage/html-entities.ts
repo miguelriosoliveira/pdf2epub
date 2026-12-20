@@ -24,14 +24,18 @@ export function decodeHtmlEntities(text: string): string {
 		.replaceAll('&amp;', '&');
 }
 
-export function stripMarkupTags(text: string, replacement = ''): string {
+function stripMarkupTagsWhere(
+	text: string,
+	replacement: string,
+	accepts: (text: string, start: number, end: number) => boolean,
+): string {
 	let result = '';
 	let cursor = 0;
 	while (cursor < text.length) {
 		const start = text.indexOf('<', cursor);
 		if (start === -1) return result + text.slice(cursor);
 		const end = text.indexOf('>', start + 1);
-		if (end === -1 || end === start + 1) {
+		if (end === -1 || end === start + 1 || !accepts(text, start, end)) {
 			result += text.slice(cursor, start + 1);
 			cursor = start + 1;
 			continue;
@@ -40,4 +44,42 @@ export function stripMarkupTags(text: string, replacement = ''): string {
 		cursor = end + 1;
 	}
 	return result;
+}
+
+export function stripMarkupTags(text: string, replacement = ''): string {
+	return stripMarkupTagsWhere(text, replacement, () => true);
+}
+
+export function stripMarkupTagsExcept(
+	text: string,
+	excludedTags: readonly string[],
+	replacement = '',
+): string {
+	return stripMarkupTagsWhere(text, replacement, (input, start, end) => {
+		let cursor = start + 1;
+		if (input[cursor] === '/') cursor++;
+		const nameStart = cursor;
+		while (cursor < end && /[A-Za-z0-9:-]/.test(input[cursor] ?? '')) cursor++;
+		const name = input.slice(nameStart, cursor).toLowerCase();
+		const boundary = input[cursor] ?? '';
+		return (
+			!excludedTags.includes(name) || (boundary !== '>' && boundary !== '/' && !/\s/.test(boundary))
+		);
+	});
+}
+
+function isHtmlTag(text: string, start: number, end: number): boolean {
+	let cursor = start + 1;
+	if (text[cursor] === '/') cursor++;
+	const first = text[cursor] ?? '';
+	if (!/[A-Za-z]/.test(first)) return false;
+	cursor++;
+	while (cursor < end && /[A-Za-z0-9:-]/.test(text[cursor] ?? '')) cursor++;
+	if (cursor === end) return true;
+	if (text[cursor] === '/' && cursor === end - 1) return true;
+	return /\s/.test(text[cursor] ?? '');
+}
+
+export function stripHtmlMarkupTags(text: string, replacement = ''): string {
+	return stripMarkupTagsWhere(text, replacement, isHtmlTag);
 }

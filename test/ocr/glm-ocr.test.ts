@@ -22,6 +22,32 @@ it('keeps aligned numeric examples without flagging different padding after the 
 	expect(block.confidence.reasons).toEqual(['glm-ocr:disagreement']);
 });
 
+it('recognizes bounded Big O forms without crossing syntax outside the expression', () => {
+	const paragraphs = [
+		'0(2 ^ n), 0(n + 1), and 0(log n).',
+		'0(2 + n), 0(), and 0x(1) stay unchanged.',
+		'0(n); the close is followed by an unrelated ).',
+	];
+	const blocks = paragraphs.map(text => ({ ...code(text), kind: 'paragraph' as const }));
+	const selections = selectGlmCrops(
+		[
+			{
+				frontmatter: {
+					page: 1,
+					status: 'clean',
+					confidence: 1,
+					flaggedBlocks: 0,
+					continuesFromPrev: false,
+					continuesToNext: false,
+				},
+				blocks,
+			},
+		],
+		new Map(),
+	);
+	expect(selections.map(selection => selection.block)).toEqual([blocks[0], blocks[2]]);
+});
+
 it('treats apostrophes in comments as equivalent and flags string or syntax differences', () => {
 	const source = 'print("it\'s set"); /* don\'t change the value */';
 	const block = code(source);
@@ -35,6 +61,15 @@ it('treats apostrophes in comments as equivalent and flags string or syntax diff
 		applyGlmReading(block, alternative);
 		expect(block.confidence.reasons).toEqual(['glm-ocr:disagreement']);
 	}
+});
+
+it('unwraps complete backtick fences before comparing code readings', () => {
+	const block = code('const value = 1;');
+	applyGlmReading(block, '````ts\nconst value = 1;\n```');
+	expect(block.text).toBe('const value = 1;');
+	expect(block.confidence.flagged).toBe(false);
+	applyGlmReading(block, '````ts\nconst value = 1;\n`````');
+	expect(block.confidence.reasons).toEqual(['glm-ocr:disagreement']);
 });
 
 it('accepts alignment of comment stars but keeps executable indentation significant', () => {

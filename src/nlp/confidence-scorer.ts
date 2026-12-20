@@ -53,7 +53,6 @@ const VALID_SINGLE_LETTER_WORDS = new Set(['a', 'A', 'i', 'I', 'o', 'O', 'Θ', '
 
 const ALPHANUMERIC_WORD_REGEX = /[A-Za-z\d]+/g;
 const STRAY_OCR_NOISE_REGEX = /[~^§¤¦¨´¸¬°±]|\|{2,}|(?<=[a-z])\|(?=[a-z])/g;
-const IMPOSSIBLE_CONSONANTS_REGEX = /\b[A-Za-z]*[bcdfghjklmnpqrstvwxz]{6,}[A-Za-z]*\b/gi;
 const REPEATED_PUNCTUATION_REGEX = /(?:[,;:]{2,}|[!?]{4,}|\.{4,})/g;
 const OCR_ANGLE_BRACKET_REGEX = /[‹›]/u;
 const UNICODE_FRACTION_REGEX = /[¼½¾⅓⅔⅛⅜⅝⅞]/u;
@@ -114,11 +113,28 @@ function round4(val: number): number {
 	return Math.round(val * 10000) / 10000;
 }
 
+function isAsciiLetter(char: string): boolean {
+	const code = char.codePointAt(0) ?? 0;
+	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiWordCharacter(char: string): boolean {
+	const code = char.codePointAt(0) ?? 0;
+	return isAsciiLetter(char) || (code >= 48 && code <= 57) || char === '_';
+}
+
+function trimWordPunctuation(token: string): string {
+	const punctuation = "'’_-";
+	let start = 0;
+	let end = token.length;
+	while (start < end && punctuation.includes(token[start] ?? '')) start += 1;
+	while (end > start && punctuation.includes(token[end - 1] ?? '')) end -= 1;
+	return token.slice(start, end);
+}
+
 export function extractWords(text: string): string[] {
 	const rawTokens = text.match(/[\p{L}\p{N}'’_-]+/gu) ?? [];
-	return rawTokens
-		.map(token => token.replace(/^['’_-]+|['’_-]+$/g, ''))
-		.filter(token => token.length > 0);
+	return rawTokens.map(trimWordPunctuation).filter(token => token.length > 0);
 }
 
 export function buildBookVocabulary(
@@ -147,11 +163,27 @@ export function buildBookVocabulary(
 }
 
 function splitIdentifierSubwords(word: string): string[] {
-	return word
-		.replace(/([a-z])([A-Z])/g, '$1 $2')
-		.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-		.split(/[\s_-]+/)
-		.filter(Boolean);
+	const pieces: string[] = [];
+	let pieceStart = 0;
+	for (let index = 1; index < word.length; index += 1) {
+		const previous = word[index - 1] ?? '';
+		const current = word[index] ?? '';
+		const next = word[index + 1] ?? '';
+		const lowerToUpper = previous >= 'a' && previous <= 'z' && current >= 'A' && current <= 'Z';
+		const acronymToWord =
+			previous >= 'A' &&
+			previous <= 'Z' &&
+			current >= 'A' &&
+			current <= 'Z' &&
+			next >= 'a' &&
+			next <= 'z';
+		if (lowerToUpper || acronymToWord) {
+			pieces.push(word.slice(pieceStart, index));
+			pieceStart = index;
+		}
+	}
+	pieces.push(word.slice(pieceStart));
+	return pieces.flatMap(piece => piece.split(/[\s_-]+/)).filter(Boolean);
 }
 
 export function isWordLexicallyValid(
@@ -231,13 +263,87 @@ function hasPossibleSectionHeading(block: RawReconstructedBlock): boolean {
 	if (block.kind !== 'paragraph') return false;
 	const first = block.lines[0];
 	if (!first) return false;
-	const titlePattern = /^[\p{Lu}][\p{L}\p{N}\s,&:'’–-]{2,75}$/u;
-	const bullet = /^[•◦▪▸]\s+(.+)$/u.exec(first.text.trim());
-	if (bullet?.[1] && titlePattern.test(bullet[1].trim())) return true;
+	const trimmed = first.text.trim();
+	const bullet = parseBulletText(trimmed);
+	if (bullet && isPossibleSectionTitle(bullet)) return true;
 	const next = block.lines[1];
-	if (!next || !titlePattern.test(first.text.trim())) return false;
+	if (!next || !isPossibleSectionTitle(trimmed)) return false;
 	const gap = next.bbox.y - (first.bbox.y + first.bbox.height);
 	return next.bbox.width > first.bbox.width * 1.35 && gap >= first.bbox.height * 0.35;
+}
+
+function parseBulletText(text: string): string | undefined {
+	if (!'•◦▪▸'.includes(text[0] ?? '')) return undefined;
+	let cursor = 1;
+	while (cursor < text.length && (text[cursor] ?? '').trim() === '') cursor += 1;
+	if (cursor === 1 || cursor === text.length) return undefined;
+	const bulletText = text.slice(cursor);
+	return bulletText.includes('\r') || bulletText.includes('\n') ? undefined : bulletText;
+}
+
+function isPossibleSectionTitle(text: string): boolean {
+	const characters = Array.from(text);
+	if (characters.length < 3 || characters.length > 76) return false;
+	if (!/^\p{Lu}$/u.test(characters[0] ?? '')) return false;
+	return characters
+		.slice(1)
+		.every(
+			character =>
+				/^[\p{L}\p{N}]$/u.test(character) ||
+				character.trim() === '' ||
+				",&:'’–-".includes(character),
+		);
+}
+
+function isPageToken(value: string): boolean {
+	if (value.length >= 1 && value.length <= 4 && /^\d+$/.test(value)) return true;
+	return value.length >= 1 && value.length <= 8 && /^[ivxlcdm]+$/i.test(value);
+}
+
+function stripTrailingDotLeaderPage(text: string): string {
+	let pageStart = text.length;
+	while (pageStart > 0 && /[A-Za-z\d]/u.test(text[pageStart - 1] ?? '')) pageStart -= 1;
+	const pageToken = text.slice(pageStart);
+	if (!isPageToken(pageToken)) return text;
+	let cursor = pageStart;
+	let whitespace = 0;
+	while (cursor > 0 && (text[cursor - 1] ?? '').trim() === '') {
+		cursor -= 1;
+		whitespace += 1;
+	}
+	if (whitespace === 0) return text;
+	let dots = 0;
+	while (cursor > 0 && text[cursor - 1] === '.') {
+		cursor -= 1;
+		dots += 1;
+	}
+	if (dots < 3) return text;
+	const beforeDots = cursor;
+	while (cursor > 0 && (text[cursor - 1] ?? '').trim() === '') cursor -= 1;
+	return cursor < beforeDots ? text.slice(0, cursor) : text;
+}
+
+function countImpossibleConsonantRuns(text: string): number {
+	const consonants = 'bcdfghjklmnpqrstvwxz';
+	let count = 0;
+	let cursor = 0;
+	while (cursor < text.length) {
+		if (!isAsciiLetter(text[cursor] ?? '') || isAsciiWordCharacter(text[cursor - 1] ?? '')) {
+			cursor += 1;
+			continue;
+		}
+		const start = cursor;
+		let consecutive = 0;
+		let impossible = false;
+		while (cursor < text.length && isAsciiLetter(text[cursor] ?? '')) {
+			consecutive = consonants.includes((text[cursor] ?? '').toLowerCase()) ? consecutive + 1 : 0;
+			impossible ||= consecutive >= 6;
+			cursor += 1;
+		}
+		if (impossible && !isAsciiWordCharacter(text[cursor] ?? '')) count += 1;
+		if (cursor === start) cursor += 1;
+	}
+	return count;
 }
 
 export function analyzeGarbleHeuristics(text: string): GarbleAnalysis {
@@ -245,7 +351,7 @@ export function analyzeGarbleHeuristics(text: string): GarbleAnalysis {
 		return { score: 1, anomalyCount: 0 };
 	}
 
-	const normalizedText = text.replace(/\s+\.{3,}\s+(?:\d{1,4}|[ivxlcdm]{1,8})$/i, '');
+	const normalizedText = stripTrailingDotLeaderPage(text);
 	let anomalyCount = 0;
 
 	const digitInsideMatches = [...normalizedText.matchAll(ALPHANUMERIC_WORD_REGEX)].filter(match => {
@@ -269,8 +375,7 @@ export function analyzeGarbleHeuristics(text: string): GarbleAnalysis {
 	const straySymbols = normalizedText.match(STRAY_OCR_NOISE_REGEX) ?? [];
 	anomalyCount += straySymbols.length;
 
-	const consonantRuns = normalizedText.match(IMPOSSIBLE_CONSONANTS_REGEX) ?? [];
-	anomalyCount += consonantRuns.length;
+	anomalyCount += countImpossibleConsonantRuns(normalizedText);
 
 	const repeatedPunct = normalizedText.match(REPEATED_PUNCTUATION_REGEX) ?? [];
 	anomalyCount += repeatedPunct.length;

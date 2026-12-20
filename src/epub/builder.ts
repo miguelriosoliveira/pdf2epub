@@ -16,7 +16,7 @@ import {
 	writeCoverageReport,
 } from '../coverage/report.ts';
 import { createBookMarkdown, renderMathBlock } from '../markdown/book-markdown.ts';
-import { escapeXml, sanitizeHtmlTable } from '../markdown/html-table.ts';
+import { escapeXml, parseCodeComparisonTable, sanitizeHtmlTable } from '../markdown/html-table.ts';
 import { MATH_FRACTION_CSS, renderEscapedPowers, renderPowers } from '../markdown/math.ts';
 import { loadAllPageDocuments, readBookManifest } from '../markdown/page-serializer.ts';
 import { indentCodeContinuation, unclosedBraceDepth } from '../nlp/code-structure.ts';
@@ -25,7 +25,7 @@ import {
 	figureAssetPathFromMarkdown,
 	isBookCoverMarkdown,
 } from '../nlp/figure-detector.ts';
-import { isTocEntryLine, TOC_ENTRY_LINE_REGEX } from '../nlp/layout-reconstructor.ts';
+import { isTocEntryLine, parseTocEntryLine } from '../nlp/layout-reconstructor.ts';
 import type { BookManifest, PageDocument } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
 
@@ -220,12 +220,12 @@ function renderParagraphOrTocXhtml(text: string): string {
 		.map(l => l.trim())
 		.filter(Boolean);
 
-	if (lines.length > 0 && lines.every(l => TOC_ENTRY_LINE_REGEX.test(l))) {
+	if (lines.length > 0 && lines.every(l => parseTocEntryLine(l) !== undefined)) {
 		return lines
 			.map(line => {
-				const match = TOC_ENTRY_LINE_REGEX.exec(line);
-				const label = match?.[1]?.trim() ?? line;
-				const pageNum = match?.[2]?.trim() ?? '';
+				const entry = parseTocEntryLine(line);
+				const label = entry?.label.trim() ?? line;
+				const pageNum = entry?.page.trim() ?? '';
 				return `\t\t<p class="toc-row"><span class="toc-label">${escapeXml(label)}</span><span class="toc-leader" aria-hidden="true"></span><span class="toc-page">${escapeXml(pageNum)}</span></p>`;
 			})
 			.join('\n');
@@ -257,12 +257,9 @@ function renderListing(text: string, firstLine?: number): string {
 
 function renderTableXhtml(markdown: string): string {
 	const htmlTable = sanitizeHtmlTable(markdown, renderEscapedPowers);
-	const comparisonTable =
-		/^<table>\s*<thead><tr><th>([^<]*)<\/th><th>([^<]*)<\/th><\/tr><\/thead>\s*<tbody><tr>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<\/tr><\/tbody>\s*<\/table>$/.exec(
-			htmlTable ?? '',
-		);
-	if (comparisonTable?.slice(1).every(value => value !== undefined && !/[<>]/.test(value))) {
-		const [, leftHeading = '', rightHeading = '', leftCode = '', rightCode = ''] = comparisonTable;
+	const comparisonTable = parseCodeComparisonTable(htmlTable ?? '');
+	if (comparisonTable) {
+		const { leftHeading, rightHeading, leftCode, rightCode } = comparisonTable;
 		return [
 			'\t\t<table>',
 			`\t\t<thead><tr><th>${leftHeading}</th><th>${rightHeading}</th></tr></thead>`,
@@ -290,9 +287,32 @@ function renderTableXhtml(markdown: string): string {
 		return `\t\t<p>${escapeXml(markdown)}</p>`;
 	}
 
+	const splitHtmlBreaks = (cell: string): string[] => {
+		const parts: string[] = [];
+		let start = 0;
+		let cursor = 0;
+		while (cursor < cell.length) {
+			if (cell.slice(cursor, cursor + 3).toLowerCase() !== '<br') {
+				cursor += 1;
+				continue;
+			}
+			let end = cursor + 3;
+			while (end < cell.length && (cell[end] ?? '').trim() === '') end += 1;
+			if (cell[end] === '/') end += 1;
+			while (end < cell.length && (cell[end] ?? '').trim() === '') end += 1;
+			if (cell[end] !== '>') {
+				cursor += 1;
+				continue;
+			}
+			parts.push(cell.slice(start, cursor));
+			start = end + 1;
+			cursor = start;
+		}
+		parts.push(cell.slice(start));
+		return parts;
+	};
 	const renderCell = (cell: string) =>
-		cell
-			.split(/<br\s*\/?\s*>/i)
+		splitHtmlBreaks(cell)
 			.map(value => {
 				const code = /^`([^`]*)`$/.exec(value);
 				return code?.[1] !== undefined ? `<code>${escapeXml(code[1])}</code>` : renderPowers(value);

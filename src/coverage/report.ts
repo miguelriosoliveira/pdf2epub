@@ -473,22 +473,48 @@ function imageDispositionReason(disposition: CoverageDisposition): string {
 	}
 }
 
+function isReaderNoticeDelimiter(ch: string): boolean {
+	return /\s|["'()<>;,]/.test(ch);
+}
+
+function sanitizedReaderPathToken(token: string): string | undefined {
+	let coreEnd = token.length;
+	while (coreEnd > 0 && '.!?'.includes(token[coreEnd - 1] ?? '')) coreEnd--;
+	const suffix = token.slice(coreEnd);
+	const normalized = token.slice(0, coreEnd).replaceAll('\\', '/').toLowerCase();
+	const pathSegment = `/${normalized}`;
+	if (pathSegment.endsWith('/.coverage-enabled')) return `coverage marker${suffix}`;
+	if (pathSegment.startsWith('/coverage/') || pathSegment.includes('/coverage/'))
+		return `coverage evidence${suffix}`;
+	if (pathSegment.startsWith('/pages/page-') || pathSegment.includes('/pages/page-'))
+		return `workspace content${suffix}`;
+	return undefined;
+}
+
+function sanitizeReaderPathTokens(raw: string): string {
+	let result = '';
+	let cursor = 0;
+	while (cursor < raw.length) {
+		const start = cursor;
+		while (cursor < raw.length && !isReaderNoticeDelimiter(raw[cursor] ?? '')) cursor++;
+		if (cursor === start) {
+			result += raw[cursor];
+			cursor++;
+			continue;
+		}
+		const token = raw.slice(start, cursor);
+		result += sanitizedReaderPathToken(token) ?? token;
+	}
+	return result;
+}
+
 /**
  * Strip internal workspace paths, coverage store paths, hashes, and private provenance attribute
  * patterns from reader-facing notice text so generated EPUB notices never leak internal metadata
  * or trip `PRIVATE_PROVENANCE_LEAK` checks during packaging validation.
  */
-function sanitizeReaderNoticeReason(raw: string): string {
-	return raw
-		.replace(
-			/(?:[A-Za-z]:)?(?:[^\s"'()<>]*[/\\])?coverage[/\\][^\s"'()<>,;]+/gi,
-			'coverage evidence',
-		)
-		.replace(/(?:[A-Za-z]:)?(?:[^\s"'()<>]*[/\\])?\.coverage-enabled\b/gi, 'coverage marker')
-		.replace(
-			/(?:[A-Za-z]:)?(?:[^\s"'()<>]*[/\\])?pages[/\\]page-\d+\.md(?:#block-\d+)?/gi,
-			'workspace content',
-		)
+export function sanitizeReaderNoticeReason(raw: string): string {
+	return sanitizeReaderPathTokens(raw)
 		.replace(/\b(?:pdfSha256|manifestSha256|coverage-report)\b/gi, 'source fingerprint')
 		.replace(/\bdata-(?:source-)?(?:bbox|coords|region-id|ocr(?:-[a-z-]+)?)\s*=/gi, 'metadata=');
 }

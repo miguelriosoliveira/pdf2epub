@@ -74,10 +74,11 @@ it('marks program identifiers in prose and preserves code, links, and ordinary p
 		[
 			'The sampleArray variable is passed to the read_chunk function.',
 			'The compiler adds a vptr that points to the vtable of the derived class.',
+			'The visit is a useful public helper function, while visit alone stays plain.',
 			'The array `sampleArray` is documented at [sampleArray](guide.md) and https://sampleArray.test.',
 			'Inside the formula $index_value^{2}$, preserve the variable syntax.',
 			'The perimeter is a virtual method in the Shape class and its derived classes (Polygon, etc). An ordinary sentence can also mention the perimeter.',
-			'```\nclass Shape { int perimeter() { return 0; } };\nclass Polygon : Shape {};\nconst sampleArray = read_chunk();\n```',
+			'```\nclass Shape { int perimeter() { return 0; } };\nclass Polygon : Shape {};\nconst sampleArray = read_chunk();\nvoid visit(const Node& node) {}\n```',
 		].join('\n\n'),
 	);
 	const ordinary = page(2, 'I read about macOS, iPhone, and a screen name user_name.');
@@ -86,6 +87,9 @@ it('marks program identifiers in prose and preserves code, links, and ordinary p
 	const markdown = serializePageDocument(technical);
 	expect(markdown).toContain('The `sampleArray` variable is passed to the `read_chunk` function.');
 	expect(markdown).toContain('The compiler adds a `vptr` that points to the `vtable`');
+	expect(markdown).toContain(
+		'The `visit` is a useful public helper function, while visit alone stays plain.',
+	);
 	expect(markdown).toContain('`sampleArray` is documented at [sampleArray](guide.md)');
 	expect(markdown).toContain('https://sampleArray.test.');
 	expect(markdown).toContain('$index_value^{2}$');

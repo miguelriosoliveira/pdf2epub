@@ -107,4 +107,57 @@ describe('Markdown round-trip serialization', () => {
 		expect(parsed.blocks[0]?.text).toBe('int value = 1;\n\nreturn value;');
 		expect(parsed.blocks[1]?.text).toBe('| A | B |\n| --- | --- |\n| 1 | 2 |');
 	});
+
+	it('parses bounded headings, attributes, and fenced code without ambiguous matches', () => {
+		const frontmatter = [
+			'---',
+			'page: 45',
+			'status: needs-review',
+			'confidence: 0.5',
+			'flaggedBlocks: 1',
+			'continuesFromPrev: false',
+			'continuesToNext: false',
+			'---',
+			'',
+		].join('\n');
+		const markdown = [
+			frontmatter,
+			'####### Not a heading',
+			'',
+			'<!-- @flagged id="code" score="0.4" ocr="0.5" dict="0.8" garble="0.9" reasons="none" bbox="0,0,1,0.1" -->',
+			'```typescript',
+			'const marker = "```";',
+			'',
+			'```',
+			'<!-- /@flagged -->',
+		].join('\n');
+
+		const parsed = parsePageDocument(markdown);
+		expect(parsed.blocks).toHaveLength(2);
+		expect(parsed.blocks[0]?.kind).toBe('paragraph');
+		expect(parsed.blocks[1]?.kind).toBe('code');
+		expect(parsed.blocks[1]?.text).toBe('const marker = "```";\n');
+		expect(parsed.blocks[1]?.id).toBe('code');
+	});
+
+	it('does not treat an annotation containing a tag character as flagged metadata', () => {
+		const markdown = [
+			'---',
+			'page: 46',
+			'status: clean',
+			'confidence: 1',
+			'flaggedBlocks: 0',
+			'continuesFromPrev: false',
+			'continuesToNext: false',
+			'---',
+			'',
+			'<!-- @flagged id="not>metadata" -->',
+			'Body text',
+		].join('\n');
+
+		const parsed = parsePageDocument(markdown);
+		expect(parsed.blocks).toHaveLength(1);
+		expect(parsed.blocks[0]?.confidence.flagged).toBe(false);
+		expect(parsed.blocks[0]?.text).toContain('@flagged');
+	});
 });

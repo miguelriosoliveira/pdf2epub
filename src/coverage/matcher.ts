@@ -674,11 +674,40 @@ function longestMissingTokenRun(totalSourceTokens: number, matchedSourceIndices:
 function countSentences(text: string): number {
 	const normalized = normalizeWhitespace(text);
 	if (normalized.length === 0) return 0;
-	const parts = normalized
-		.split(/(?<=[.!?](?:["'”’)\]]|\[\d+\])*)\s+/)
-		.map(s => s.trim())
-		.filter(s => /[\p{L}\p{N}]/u.test(s));
-	return parts.length;
+	let sentences = 0;
+	let start = 0;
+	for (let index = 0; index < normalized.length; index++) {
+		if (!'!.?'.includes(normalized[index] ?? '')) continue;
+		let next = index + 1;
+		while (next < normalized.length) {
+			const ch = normalized[next] ?? '';
+			if (`"'”’)]`.includes(ch)) {
+				next++;
+				continue;
+			}
+			if (ch === '[') {
+				let citationEnd = next + 1;
+				while (citationEnd < normalized.length && /\d/.test(normalized[citationEnd] ?? ''))
+					citationEnd++;
+				if (citationEnd > next + 1 && normalized[citationEnd] === ']') {
+					next = citationEnd + 1;
+					continue;
+				}
+			}
+			break;
+		}
+		let separatorEnd = next;
+		while (separatorEnd < normalized.length && /\s/.test(normalized[separatorEnd] ?? ''))
+			separatorEnd++;
+		if (separatorEnd === next) continue;
+		const candidate = normalized.slice(start, separatorEnd).trim();
+		if (/[\p{L}\p{N}]/u.test(candidate)) sentences++;
+		start = separatorEnd;
+		index = separatorEnd - 1;
+	}
+	const remainder = normalized.slice(start).trim();
+	if (remainder && /[\p{L}\p{N}]/u.test(remainder)) sentences++;
+	return sentences;
 }
 
 // ─── SVG & Figure Clipping Checks ────────────────────────────────────────────
@@ -3136,6 +3165,23 @@ function detectGeneratedRole(text: string): GeneratedRole | undefined {
 const SOLO_GENERATED_COMMENT_RE =
 	/^<!--\s*pdf2epub:generated:(navigation|accessibility|draft-notice)\s*-->$/i;
 
+function parseMarkdownHeading(line: string): { level: number; text: string } | undefined {
+	let level = 0;
+	while (line[level] === '#') level++;
+	if (level < 1 || level > 6 || !/\s/.test(line[level] ?? '')) return undefined;
+	const text = line.slice(level).trimStart();
+	return text ? { level, text } : undefined;
+}
+
+function parseMarkdownImage(line: string): { alt: string; source: string } | undefined {
+	if (!line.startsWith('![') || !line.endsWith(')')) return undefined;
+	const separator = line.indexOf('](', 2);
+	if (separator === -1 || line.indexOf(']', 2) !== separator) return undefined;
+	const source = line.slice(separator + 2, -1);
+	if (!source) return undefined;
+	return { alt: line.slice(2, separator), source };
+}
+
 function isParagraphBoundary(lines: readonly string[], index: number): boolean {
 	const line = (lines[index] ?? '').trim();
 	const startsGfmTable =
@@ -3143,8 +3189,8 @@ function isParagraphBoundary(lines: readonly string[], index: number): boolean {
 	return (
 		line.length === 0 ||
 		/^(`{3,}|~{3,})/.test(line) ||
-		/^#{1,6}\s+/.test(line) ||
-		/^!\[[^\]]*\]\([^)]+\)$/.test(line) ||
+		parseMarkdownHeading(line) !== undefined ||
+		parseMarkdownImage(line) !== undefined ||
 		line.startsWith('<table') ||
 		/^<(?:nav|aside)\b/i.test(line) ||
 		SOLO_GENERATED_COMMENT_RE.test(line) ||
@@ -3243,18 +3289,18 @@ export function parseTransformationMarkdown(
 			continue;
 		}
 
-		const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
-		if (headingMatch?.[1] && headingMatch[2]) {
-			pushItem('heading', [headingMatch[2].trim()], { headingLevel: headingMatch[1].length });
+		const heading = parseMarkdownHeading(trimmed);
+		if (heading) {
+			pushItem('heading', [heading.text], { headingLevel: heading.level });
 			i++;
 			continue;
 		}
 
-		const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(trimmed);
-		if (imgMatch) {
-			const src = (imgMatch[2] ?? '').trim();
+		const image = parseMarkdownImage(trimmed);
+		if (image) {
+			const src = image.source.trim();
 			const asset = options?.assets?.[src] ?? { src, present: false };
-			const equationPage = /^Equation from page (\d+)$/i.exec(imgMatch[1] ?? '')?.[1];
+			const equationPage = /^Equation from page (\d+)$/i.exec(image.alt)?.[1];
 			pushItem(equationPage ? 'equation' : 'figure', [trimmed], {
 				asset,
 				...(equationPage ? { page: Number.parseInt(equationPage, 10) } : {}),

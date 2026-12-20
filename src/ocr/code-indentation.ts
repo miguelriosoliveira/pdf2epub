@@ -26,8 +26,50 @@ export const CodeIndentationFindingSchema = z.object({
 });
 type IndentationFinding = z.infer<typeof CodeIndentationFindingSchema>;
 
-const NUMBERED_DECLARATION = /^\d{1,4}[ \t]+(?=(?:[\w$]+[ \t]+)+[\w$]+[ \t]*[({])/;
 const FLATTENED_TAIL = /\n}\n\w[^;\n]*;\n}$/;
+
+function declarationPrefix(text: string): number | undefined {
+	let current = 0;
+	while (current < 4 && (text[current] ?? '') >= '0' && (text[current] ?? '') <= '9') current += 1;
+	if (!current || current === text.length || (text[current] !== ' ' && text[current] !== '\t'))
+		return undefined;
+	while (text[current] === ' ' || text[current] === '\t') current += 1;
+	const prefixEnd = current;
+	let words = 0;
+	while (true) {
+		const start = current;
+		while (declarationWord(text[current] ?? '')) current += 1;
+		if (current === start) return undefined;
+		words += 1;
+		let spaces = 0;
+		while (text[current] === ' ' || text[current] === '\t') {
+			spaces += 1;
+			current += 1;
+		}
+		if ((text[current] === '(' || text[current] === '{') && words >= 2) return prefixEnd;
+		if (!spaces) return undefined;
+	}
+}
+
+function declarationWord(character: string): boolean {
+	const code = character.charCodeAt(0);
+	return (
+		(code >= 48 && code <= 57) ||
+		(code >= 65 && code <= 90) ||
+		(code >= 97 && code <= 122) ||
+		character === '_' ||
+		character === '$'
+	);
+}
+
+function isNumberedDeclaration(text: string): boolean {
+	return declarationPrefix(text) !== undefined;
+}
+
+function stripNumberedDeclaration(text: string): string {
+	const end = declarationPrefix(text);
+	return end === undefined ? text : text.slice(end);
+}
 
 function completeCodeContinuations(documents: readonly PageDocument[]) {
 	return codeContinuationPairs(documents).filter(({ previousCode, currentCode }) => {
@@ -125,7 +167,7 @@ function median(numbers: readonly number[]): number {
 function fitIndentation(rows: MeasuredCode['rows'], initialDepth?: number) {
 	// Long rows establish that the source uses a consistent monospace font.
 	const longRows = rows.filter(
-		({ text }) => text.trimEnd().length >= 8 && !NUMBERED_DECLARATION.test(text),
+		({ text }) => text.trimEnd().length >= 8 && !isNumberedDeclaration(text),
 	);
 	const pitch = median(longRows.map(({ text, width }) => width / text.trimEnd().length));
 	if (longRows.length < 3 || !pitch) return undefined;
@@ -167,7 +209,7 @@ function restoreIndentation(
 ) {
 	const lines = [...code.lines];
 	for (const { index, offset, width, text } of code.rows) {
-		const candidate = text.replace(NUMBERED_DECLARATION, '');
+		const candidate = stripNumberedDeclaration(text);
 		const error = (value: string) => Math.abs(width - fit.pitch * value.trimEnd().length);
 		const body = error(candidate) + fit.pitch * 0.7 < error(text) ? candidate : text;
 		if (body.trimEnd().length >= 8 && error(body) > width * 0.15) return undefined;

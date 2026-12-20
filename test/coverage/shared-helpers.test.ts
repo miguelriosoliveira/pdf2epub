@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { decodeHtmlEntities, stripMarkupTags } from '../../src/coverage/html-entities.ts';
+import {
+	decodeHtmlEntities,
+	stripHtmlMarkupTags,
+	stripMarkupTags,
+	stripMarkupTagsExcept,
+} from '../../src/coverage/html-entities.ts';
 import { isValidMeasuredBBox, unionMeasuredBBoxes } from '../../src/geometry.ts';
 
 describe('shared coverage helpers', () => {
@@ -22,6 +27,15 @@ describe('shared coverage helpers', () => {
 		expect(stripMarkupTags('a < b > c', ' ')).toBe('a   c');
 		expect(stripMarkupTags('a<>b<c')).toBe('a<>b<c');
 		expect(stripMarkupTags('<b>one</b> two')).toBe('one two');
+	});
+
+	it('strips HTML tags without treating equation comparisons as markup', () => {
+		expect(stripHtmlMarkupTags('a < b > c <em>d</em>')).toBe('a < b > c d');
+		expect(stripHtmlMarkupTags('<img/>x<br title="y">', ' ')).toBe(' x ');
+	});
+
+	it('preserves selected markup tags while stripping the rest', () => {
+		expect(stripMarkupTagsExcept('<sup>x</sup><em>y</em>', ['sup'])).toBe('<sup>x</sup>y');
 	});
 
 	it('accepts finite normalized boxes and rejects every invalid bound', () => {

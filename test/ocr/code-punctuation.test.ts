@@ -56,10 +56,10 @@ it('changes a repeated bit only when GLM and the measured glyph count agree', ()
 });
 
 it('verifies shifts independently and retains the whole-block fallback without aligned rows', () => {
-	const text = '  a >>= 1;\r\n\r\n    b>>=2;\r\n  c >>= 3;';
+	const text = '  a >>= 1;\r\n\r\n    b>>=2;\r\n  c >>= 3;\r\n  d >>>>= 4;';
 	const document = page(text);
 	expect(selectCodeLineProbes([document])).toMatchObject([
-		{ targets: [0, 2, 3], lineHasText: [true, false, true, true] },
+		{ targets: [0, 2, 3], lineHasText: [true, false, true, true, true] },
 	]);
 	expect(selectGlmCrops([document], new Map())).toHaveLength(1);
 	expect(selectGlmCrops([document], new Map([['p1-b1', new Set([0, 2, 3])]]))).toEqual([]);
@@ -74,7 +74,7 @@ it('verifies shifts independently and retains the whole-block fallback without a
 		]),
 	);
 	expect(document.blocks[0]).toMatchObject({
-		text: '  a >>= 1;\r\n\r\n    b>>>=2;\r\n  c >>= 3;',
+		text: '  a >>= 1;\r\n\r\n    b>>>=2;\r\n  c >>= 3;\r\n  d >>>>= 4;',
 		confidence: { flagged: true, reasons: ['glm-ocr:code-punctuation'] },
 	});
 });

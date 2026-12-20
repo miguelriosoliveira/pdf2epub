@@ -13,21 +13,33 @@ const RUNTIME_ZERO = new RegExp(
 	String.raw`(\b(?:runtime|time complexity|space complexity) (?:is|of) \$?)0${ZERO_ARGUMENT}`,
 	'giu',
 );
-const PROTECTED_SPAN =
-	/(`+)[^`\r\n]*\1|\$[^$\r\n]+\$|!?\[[^\]\r\n]*\]\([^\r\n)]*\)|(?:https?:\/\/|www\.)\S+/gu;
-const PROSE_WORD =
-	/(?<![\p{L}\p{N}_])([A-Za-z]_\{[A-Za-z][+−-]\d+\}|[A-Za-z]\w*(?:\.[A-Za-z]\w*)?)(?![\p{L}\p{N}_])/u;
-const PROSE_TOKEN = new RegExp(`${PROTECTED_SPAN.source}|${PROSE_WORD.source}`, 'gu');
 const INDEXED_SEQUENCE =
 	/\b(([A-Za-z])_\d) *(?:…|\.{3}) *(\2_(?:[A-Za-z]|\{[A-Za-z][+−-]\d+\}))(?!\w)/g;
-const PROGRAMMING_CONTEXT =
-	/\b(?:arrays?|class(?:es)?|functions?|variables?|pointers?|arguments?|parameters?|code|methods?|elements?|compiler)\b/i;
 const CPP_CONTEXT = /\b(?:virtual|derived|compiler)\b|\bC\+\+/i;
-const IDENTIFIER_STYLE = /^[a-z][a-z\d]*_[a-z\d][\w]*$|^[a-z]{2,}[\da-z]*[A-Z][a-z][\w]*$/;
-const CODE_CALLABLE = /\b([a-z][\w]*)\s*\(/g;
-const CODE_TYPE = /\b(?:class|enum|interface|struct)\s+([A-Z][\w]*)/g;
-const CALLABLE_REFERENCE =
-	/^\s+(?:(?:is|was)\s+(?:an?|the)\s+(?:\w+\s+){0,3})?(?:function|method)\b/i;
+const PROGRAMMING_WORDS = new Set([
+	'array',
+	'arrays',
+	'class',
+	'classes',
+	'function',
+	'functions',
+	'variable',
+	'variables',
+	'pointer',
+	'pointers',
+	'argument',
+	'arguments',
+	'parameter',
+	'parameters',
+	'code',
+	'method',
+	'methods',
+	'element',
+	'elements',
+	'compiler',
+]);
+const CODE_CALLABLE = /\b([a-z]\w*)\s*\(/g;
+const CODE_TYPE = /\b(?:class|enum|interface|struct)\s+([A-Z]\w*)/g;
 const TYPE_EXAMPLE = /\b(?:classes|types|interfaces)\s+\([ \t]*(?:\w+[ \t]*,[ \t]*)*$/i;
 
 export function correctContextualComplexity(documents: readonly PageDocument[]): void {
@@ -85,13 +97,244 @@ function indexedTerms(text: string) {
 	const terms = new Set<string>();
 	if (!text.includes('…') && !text.includes('...')) return terms;
 	// Only promote the endpoints and their repeats in this paragraph, not arbitrary snake_case.
-	for (const [, first, , last] of text.replace(PROTECTED_SPAN, '#').matchAll(INDEXED_SEQUENCE)) {
+	for (const [, first, , last] of maskProtectedSpans(text).matchAll(INDEXED_SEQUENCE)) {
 		if (first && last) {
 			terms.add(first);
 			terms.add(last);
 		}
 	}
 	return terms;
+}
+
+function isAsciiLetter(character: string): boolean {
+	const code = character.charCodeAt(0);
+	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigit(character: string): boolean {
+	const code = character.charCodeAt(0);
+	return code >= 48 && code <= 57;
+}
+
+function isAsciiWord(character: string): boolean {
+	return isAsciiLetter(character) || isAsciiDigit(character) || character === '_';
+}
+
+function isUnicodeIdentifier(character: string): boolean {
+	return isAsciiWord(character) || /\p{L}|\p{N}/u.test(character);
+}
+
+function previousCharacter(text: string, index: number): string {
+	let start = index - 1;
+	const code = text.charCodeAt(start);
+	if (code >= 0xdc00 && code <= 0xdfff && start > 0) start -= 1;
+	return text.slice(start, index);
+}
+
+function protectedSpanEnd(text: string, index: number): number | undefined {
+	const character = text[index];
+	if (character === '`') {
+		let openingEnd = index;
+		while (text[openingEnd] === '`') openingEnd += 1;
+		const delimiter = text.slice(index, openingEnd);
+		let end = openingEnd;
+		while (end < text.length && text[end] !== '\r' && text[end] !== '\n') {
+			if (text[end] !== '`') {
+				end += 1;
+				continue;
+			}
+			const close = text.indexOf(delimiter, end);
+			return close === end ? close + delimiter.length : undefined;
+		}
+		return undefined;
+	}
+	if (character === '$') {
+		const end = text.slice(index + 1).search(/[$\r\n]/);
+		return end > 0 && text[index + 1 + end] === '$' ? index + 2 + end : undefined;
+	}
+	const linkStart =
+		character === '[' ? index : character === '!' && text[index + 1] === '[' ? index + 1 : -1;
+	if (linkStart !== -1) {
+		const labelEnd = text.indexOf(']', linkStart + 1);
+		if (
+			labelEnd !== -1 &&
+			!text.slice(linkStart, labelEnd).includes('\n') &&
+			!text.slice(linkStart, labelEnd).includes('\r') &&
+			text[labelEnd + 1] === '('
+		) {
+			const targetEnd = text.indexOf(')', labelEnd + 2);
+			if (
+				targetEnd !== -1 &&
+				!text.slice(labelEnd + 2, targetEnd).includes('\n') &&
+				!text.slice(labelEnd + 2, targetEnd).includes('\r')
+			)
+				return targetEnd + 1;
+		}
+	}
+	for (const prefix of ['https://', 'http://', 'www.']) {
+		if (!text.startsWith(prefix, index)) continue;
+		let end = index + prefix.length;
+		const start = end;
+		while (end < text.length && !/\s/u.test(text[end] ?? '')) end += 1;
+		return end > start ? end : undefined;
+	}
+	return undefined;
+}
+
+function proseWordAt(text: string, index: number): { word: string; end: number } | undefined {
+	const character = text[index] ?? '';
+	if (
+		!isAsciiLetter(character) ||
+		(index > 0 && isUnicodeIdentifier(previousCharacter(text, index)))
+	)
+		return undefined;
+	if (text[index + 1] === '_' && text[index + 2] === '{') {
+		const letter = text[index + 3] ?? '';
+		const sign = text[index + 4] ?? '';
+		let end = index + 5;
+		if (isAsciiLetter(letter) && (sign === '+' || sign === '−' || sign === '-')) {
+			while (isAsciiDigit(text[end] ?? '')) end += 1;
+			if (end > index + 5 && text[end] === '}') {
+				end += 1;
+				const following = String.fromCodePoint(text.codePointAt(end) ?? 0);
+				if (!isUnicodeIdentifier(following)) return { word: text.slice(index, end), end };
+			}
+		}
+	}
+
+	let end = index + 1;
+	while (isAsciiWord(text[end] ?? '')) end += 1;
+	if (text[end] === '.' && isAsciiLetter(text[end + 1] ?? '')) {
+		end += 2;
+		while (isAsciiWord(text[end] ?? '')) end += 1;
+	}
+	const following = String.fromCodePoint(text.codePointAt(end) ?? 0);
+	return isUnicodeIdentifier(following) ? undefined : { word: text.slice(index, end), end };
+}
+
+function maskProtectedSpans(text: string): string {
+	let output = '';
+	for (let index = 0; index < text.length; ) {
+		const end = protectedSpanEnd(text, index);
+		if (end !== undefined) {
+			output += '#';
+			index = end;
+		} else {
+			output += text[index];
+			index += 1;
+		}
+	}
+	return output;
+}
+
+function hasProgrammingContext(text: string): boolean {
+	for (let index = 0; index < text.length; index += 1) {
+		if (!isAsciiWord(text[index] ?? '')) continue;
+		const start = index;
+		while (isAsciiWord(text[index] ?? '')) index += 1;
+		if (PROGRAMMING_WORDS.has(text.slice(start, index).toLowerCase())) return true;
+		index -= 1;
+	}
+	return false;
+}
+
+function hasIdentifierStyle(word: string): boolean {
+	if (word.length < 3 || !isAsciiLetter(word[0] ?? '') || word[0] !== word[0]?.toLowerCase())
+		return false;
+	let index = 1;
+	while (isAsciiDigit(word[index] ?? '') || /^[a-z]$/.test(word[index] ?? '')) index += 1;
+	if (
+		word[index] === '_' &&
+		(isAsciiDigit(word[index + 1] ?? '') ||
+			(isAsciiLetter(word[index + 1] ?? '') && word[index + 1] === word[index + 1]?.toLowerCase()))
+	) {
+		const rest = word.slice(index + 2);
+		return [...rest].every(isAsciiWord);
+	}
+	index = 1;
+	while (
+		isAsciiDigit(word[index] ?? '') ||
+		(isAsciiLetter(word[index] ?? '') && word[index] === word[index]?.toLowerCase())
+	)
+		index += 1;
+	const capital = word[index] ?? '';
+	return (
+		index >= 2 &&
+		isAsciiLetter(capital) &&
+		capital === capital.toUpperCase() &&
+		isAsciiLetter(word[index + 1] ?? '') &&
+		word[index + 1] === word[index + 1]?.toLowerCase() &&
+		[...word.slice(index + 2)].every(isAsciiWord)
+	);
+}
+
+function skipSpaces(text: string, index: number): number {
+	let current = index;
+	while (current < text.length && /\s/u.test(text[current] ?? '')) current += 1;
+	return current;
+}
+
+function keywordAt(text: string, index: number, word: string): number | undefined {
+	const end = index + word.length;
+	return text.slice(index, end).toLowerCase() === word && !isAsciiWord(text[end] ?? '')
+		? end
+		: undefined;
+}
+
+function callableReference(text: string): boolean {
+	let index = skipSpaces(text, 0);
+	if (index === 0) return false;
+	const direct = keywordAt(text, index, 'function') ?? keywordAt(text, index, 'method');
+	if (direct !== undefined) return true;
+
+	const verb =
+		keywordAt(text, index, 'is') !== undefined
+			? (keywordAt(text, index, 'is') ?? index)
+			: keywordAt(text, index, 'was');
+	if (verb === undefined) return false;
+	index = skipSpaces(text, verb);
+	if (index === verb) return false;
+	const article =
+		keywordAt(text, index, 'an') ?? keywordAt(text, index, 'a') ?? keywordAt(text, index, 'the');
+	if (article === undefined) return false;
+	index = skipSpaces(text, article);
+	if (index === article) return false;
+	for (let words = 0; words <= 3; words += 1) {
+		if (
+			keywordAt(text, index, 'function') !== undefined ||
+			keywordAt(text, index, 'method') !== undefined
+		)
+			return true;
+		const start = index;
+		while (isAsciiWord(text[index] ?? '')) index += 1;
+		index = skipSpaces(text, index);
+		if (index === start || index >= text.length || !/\s/u.test(text[index - 1] ?? '')) return false;
+	}
+	return false;
+}
+
+function formatProseTokens(
+	text: string,
+	format: (word: string, offset: number, prose: string) => string,
+): string {
+	let output = '';
+	for (let index = 0; index < text.length; ) {
+		const protectedEnd = protectedSpanEnd(text, index);
+		if (protectedEnd !== undefined) {
+			output += text.slice(index, protectedEnd);
+			index = protectedEnd;
+			continue;
+		}
+		const token = proseWordAt(text, index);
+		if (token) {
+			output += format(token.word, index, text);
+			index = token.end;
+		} else {
+			output += text[index];
+			index += 1;
+		}
+	}
+	return output;
 }
 
 export function formatInlineIdentifiers(documents: readonly PageDocument[]): void {
@@ -107,26 +350,22 @@ export function formatInlineIdentifiers(documents: readonly PageDocument[]): voi
 		for (const block of blocks) {
 			if (block.kind !== 'paragraph' || block.text.startsWith('<')) continue;
 			const technical =
-				Boolean(code) || PROGRAMMING_CONTEXT.test(block.text) || /\$\w+_\{\w+\}\$/.test(block.text);
+				Boolean(code) || hasProgrammingContext(block.text) || /\$\w+_\{\w+\}\$/.test(block.text);
 			const cpp = CPP_CONTEXT.test(block.text);
 			const terms = indexedTerms(block.text);
 			if (!technical && !cpp && !terms.size) continue;
-			block.text = block.text.replace(
-				PROSE_TOKEN,
-				(literal, _delimiter, word: string | undefined, offset: number, prose: string) => {
-					if (!word) return literal;
-					if (terms.has(word)) return `$${word}$`;
-					if (
-						(technical && IDENTIFIER_STYLE.test(word)) ||
-						(word.includes('.') && receivers.has(word.split('.')[0])) ||
-						(cpp && (word === 'vptr' || word === 'vtable')) ||
-						(callables.has(word) && CALLABLE_REFERENCE.test(prose.slice(offset + word.length))) ||
-						(types.has(word) && TYPE_EXAMPLE.test(prose.slice(0, offset)))
-					)
-						return `\`${word}\``;
-					return literal;
-				},
-			);
+			block.text = formatProseTokens(block.text, (word, offset, prose) => {
+				if (terms.has(word)) return `$${word}$`;
+				if (
+					(technical && hasIdentifierStyle(word)) ||
+					(word.includes('.') && receivers.has(word.split('.')[0])) ||
+					(cpp && (word === 'vptr' || word === 'vtable')) ||
+					(callables.has(word) && callableReference(prose.slice(offset + word.length))) ||
+					(types.has(word) && TYPE_EXAMPLE.test(prose.slice(0, offset)))
+				)
+					return `\`${word}\``;
+				return word;
+			});
 		}
 	}
 }
