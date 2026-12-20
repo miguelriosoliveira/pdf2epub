@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	analyzeGarbleHeuristics,
 	buildBookVocabulary,
+	extractWords,
 	scoreBlockConfidence,
 } from '../../src/nlp/index.ts';
 import type { OcrPageResult } from '../../src/types/domain.ts';
@@ -69,5 +70,11 @@ describe('multi-signal NLP confidence scoring', () => {
 		const garble = analyzeGarbleHeuristics('Normal clean text without OCR artifacts.');
 		expect(garble.anomalyCount).toBe(0);
 		expect(garble.score).toBe(1);
+	});
+
+	it('handles punctuation trimming and long consonant runs deterministically', () => {
+		expect(extractWords(`--'alpha'_`)).toEqual(['alpha']);
+		expect(analyzeGarbleHeuristics('bcdfghjkl word').anomalyCount).toBe(1);
+		expect(analyzeGarbleHeuristics('Readable chapter ... 123').anomalyCount).toBe(0);
 	});
 });

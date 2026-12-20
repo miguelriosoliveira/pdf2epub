@@ -56,23 +56,150 @@ const COMPOUND_PREFIXES = new Set([
 	'big',
 ]);
 
-const EXPLICIT_HEADING_REGEX =
-	/^(?:(?:chapter|part|section|appendix|prologue|epilogue|preface|introduction|foreword)\b|(?:[IVXLCDM]{1,6}|\d{1,2})\s*[.|•—-]\s+[A-Z])/i;
-
 const LIST_ITEM_START_REGEX = /^(?:[•◦▪▸*-]|\d{1,2}[.)])\s+/;
 
 const STANDALONE_PAGE_NUMBER_REGEX =
 	/^(?:page\s+)?(?:\d{1,4}|[ivxlcdm]{1,8})(?:\s*(?:of|\/)\s*\d{1,4})?$/i;
 
-const RUNNING_HEADER_PAGE_NUM_REGEX = /^(?:\d{1,4}\s*[|•—-]\s*.+|.+\s*[|•—-]\s*\d{1,4})$/;
-
-export const TOC_ENTRY_LINE_REGEX = /^(.+?)\s+\.{3,}\s+(\d{1,4}|[ivxlcdm]{1,8})$/i;
-
 const PURE_DOT_LEADER_REGEX = /^[.•·…\s_-]+$/;
 const NOISY_DOT_LEADER_REGEX = /^[.•·…\s]{3,}[a-z0-9.•·…\s]{0,4}$/i;
 const RIGHT_PAGE_TOKEN_REGEX = /^[:\-•·….\s]*(\d{1,4}|[ivxlcdm]{1,8})[.•·…\s]*$/i;
-const INLINE_TOC_WITH_DOTS_REGEX =
-	/^(.+?)\s*[.•·…]{2,}[\s:.\-•·…]*(\d{1,4}|[ivxlcdm]{1,8})[.•·…\s]*$/i;
+const EXPLICIT_HEADING_WORDS = new Set([
+	'chapter',
+	'part',
+	'section',
+	'appendix',
+	'prologue',
+	'epilogue',
+	'preface',
+	'introduction',
+	'foreword',
+]);
+
+export interface TocEntry {
+	label: string;
+	page: string;
+}
+
+function isAsciiLetter(char: string): boolean {
+	const code = char.codePointAt(0) ?? 0;
+	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiWordCharacter(char: string): boolean {
+	const code = char.codePointAt(0) ?? 0;
+	return isAsciiLetter(char) || (code >= 48 && code <= 57) || char === '_';
+}
+
+function isBoundedDecimal(value: string, maxLength: number): boolean {
+	if (value.length < 1 || value.length > maxLength) return false;
+	return [...value].every(char => char >= '0' && char <= '9');
+}
+
+function isRomanNumeralToken(value: string, maxLength: number): boolean {
+	return (
+		value.length >= 1 &&
+		value.length <= maxLength &&
+		[...value].every(char => 'ivxlcdm'.includes(char.toLowerCase()))
+	);
+}
+
+function isTocPageToken(value: string): boolean {
+	return isBoundedDecimal(value, 4) || isRomanNumeralToken(value, 8);
+}
+
+function isExplicitHeading(text: string): boolean {
+	let cursor = 0;
+	while (isAsciiLetter(text[cursor] ?? '')) cursor += 1;
+	if (
+		cursor > 0 &&
+		EXPLICIT_HEADING_WORDS.has(text.slice(0, cursor).toLowerCase()) &&
+		!isAsciiWordCharacter(text[cursor] ?? '')
+	)
+		return true;
+
+	cursor = 0;
+	while (cursor < 6 && 'ivxlcdmIVXLCDM'.includes(text[cursor] ?? '')) cursor += 1;
+	let numbering: string;
+	if (cursor > 0) {
+		numbering = text.slice(0, cursor);
+	} else {
+		while (cursor < 2 && /\d/.test(text[cursor] ?? '')) cursor += 1;
+		numbering = text.slice(0, cursor);
+	}
+	if (
+		numbering.length === 0 ||
+		(!isRomanNumeralToken(numbering, 6) && !isBoundedDecimal(numbering, 2))
+	)
+		return false;
+	while (text[cursor] !== undefined && (text[cursor] ?? '').trim() === '') cursor += 1;
+	if (!'.|•—-'.includes(text[cursor] ?? '')) return false;
+	cursor += 1;
+	const whitespaceStart = cursor;
+	while (cursor < text.length && (text[cursor] ?? '').trim() === '') cursor += 1;
+	return cursor > whitespaceStart && isAsciiLetter(text[cursor] ?? '');
+}
+
+function hasRunningHeaderPageNumber(text: string): boolean {
+	for (let cursor = 0; cursor < text.length; cursor += 1) {
+		if (!'|•—-'.includes(text[cursor] ?? '')) continue;
+		const left = text.slice(0, cursor).trim();
+		const right = text.slice(cursor + 1).trim();
+		if (
+			(isBoundedDecimal(left, 4) && right.length > 0) ||
+			(left.length > 0 && isBoundedDecimal(right, 4))
+		)
+			return true;
+	}
+	return false;
+}
+
+export function parseTocEntryLine(text: string): TocEntry | undefined {
+	let pageStart = text.length;
+	while (pageStart > 0 && /[A-Za-z\d]/u.test(text[pageStart - 1] ?? '')) pageStart -= 1;
+	const page = text.slice(pageStart);
+	if (!isTocPageToken(page)) return undefined;
+	let cursor = pageStart;
+	const pageWhitespace = cursor;
+	while (cursor > 0 && (text[cursor - 1] ?? '').trim() === '') cursor -= 1;
+	if (cursor === pageWhitespace) return undefined;
+	const leaderEnd = cursor;
+	while (cursor > 0 && text[cursor - 1] === '.') cursor -= 1;
+	if (leaderEnd - cursor < 3) return undefined;
+	const beforeLeader = cursor;
+	while (cursor > 0 && (text[cursor - 1] ?? '').trim() === '') cursor -= 1;
+	if (cursor === beforeLeader || cursor === 0) return undefined;
+	const label = text.slice(0, cursor).trimEnd();
+	return label ? { label, page } : undefined;
+}
+
+function parseInlineTocEntry(text: string): TocEntry | undefined {
+	let end = text.length;
+	while (end > 0) {
+		const char = text[end - 1] ?? '';
+		if (char.trim() !== '' && !'.•·…'.includes(char)) break;
+		end -= 1;
+	}
+	let pageStart = end;
+	while (pageStart > 0 && /[A-Za-z\d]/u.test(text[pageStart - 1] ?? '')) pageStart -= 1;
+	const page = text.slice(pageStart, end);
+	if (!isTocPageToken(page)) return undefined;
+	let separatorStart = pageStart;
+	while (separatorStart > 0) {
+		const char = text[separatorStart - 1] ?? '';
+		if (char.trim() !== '' && !':-.•·…'.includes(char)) break;
+		separatorStart -= 1;
+	}
+	for (let cursor = separatorStart; cursor < pageStart; cursor += 1) {
+		const leaderStart = cursor;
+		while (cursor < pageStart && '.•·…'.includes(text[cursor] ?? '')) cursor += 1;
+		if (cursor - leaderStart >= 2) {
+			const label = text.slice(0, leaderStart).trimEnd();
+			return label ? { label, page } : undefined;
+		}
+	}
+	return undefined;
+}
 
 function trailingDotLeaderStart(text: string): number | undefined {
 	let dots = 0;
@@ -177,7 +304,7 @@ export function isRunningHeaderOrFooter(
 	if (STANDALONE_PAGE_NUMBER_REGEX.test(trimmed)) {
 		return true;
 	}
-	if (RUNNING_HEADER_PAGE_NUM_REGEX.test(trimmed)) {
+	if (hasRunningHeaderPageNumber(trimmed)) {
 		return true;
 	}
 	const key = normalizeHeaderFooterKey(trimmed);
@@ -233,16 +360,22 @@ function isDotLeaderSegment(line: OcrLine, medianHeight: number): boolean {
 }
 
 function normalizeRomanNumeralPrefix(text: string): string {
-	return text.replace(/^([IVXLCDMixvxlcdml]+)(\.\s+)/, (full, prefix: string, suffix: string) => {
+	return text.replace(/^([IVXLCDM]+)(\.\s+)/i, (full, prefix: string, suffix: string) => {
 		const normalized = prefix.replaceAll('l', 'I').toUpperCase();
 		return /^[IVXLCDM]+$/.test(normalized) ? `${normalized}${suffix}` : full;
 	});
 }
 
+function stripTocLabelTrailingNoise(text: string): string {
+	let cursor = text.length;
+	while (cursor > 0 && isDotLeaderCharacter(text[cursor - 1] ?? '')) cursor -= 1;
+	return text.slice(0, cursor);
+}
+
 function cleanTocLabel(rawLabel: string): string {
-	const strippedDots = rawLabel
-		.slice(0, trailingDotLeaderStart(rawLabel) ?? rawLabel.length)
-		.replace(/[\s.•·…]+$/, '')
+	const strippedDots = stripTocLabelTrailingNoise(
+		rawLabel.slice(0, trailingDotLeaderStart(rawLabel) ?? rawLabel.length),
+	)
 		.replace(/\s+/g, ' ')
 		.trim();
 	return normalizeRomanNumeralPrefix(strippedDots);
@@ -335,10 +468,10 @@ export function consolidateHorizontalRows(
 		if (meaningfulSegments.length === 1) {
 			const single = meaningfulSegments[0];
 			if (!single) continue;
-			const inlineMatch = INLINE_TOC_WITH_DOTS_REGEX.exec(single.text.trim());
-			if (inlineMatch?.[1] && inlineMatch[2]) {
-				const label = cleanTocLabel(inlineMatch[1]);
-				const pageNum = inlineMatch[2].trim();
+			const inlineMatch = parseInlineTocEntry(single.text.trim());
+			if (inlineMatch) {
+				const label = cleanTocLabel(inlineMatch.label);
+				const pageNum = inlineMatch.page;
 				if (label && pageNum) {
 					consolidated.push({
 						text: `${label} ... ${pageNum}`,
@@ -421,7 +554,7 @@ export function consolidateHorizontalRows(
 }
 
 export function isTocEntryLine(text: string): boolean {
-	return TOC_ENTRY_LINE_REGEX.exec(text.trim()) !== null;
+	return parseTocEntryLine(text.trim()) !== undefined;
 }
 
 export function joinLinesWithDehyphenation(lines: readonly OcrLine[]): string {
@@ -464,11 +597,6 @@ function trailingHyphenWord(text: string): { prefix: string; hyphenIndex: number
 	return prefix.length >= 2 ? { prefix, hyphenIndex } : null;
 }
 
-function isAsciiLetter(char: string): boolean {
-	const code = char.codePointAt(0) ?? 0;
-	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
 function startsWithTwoLowercaseLetters(text: string): boolean {
 	const first = text.codePointAt(0) ?? 0;
 	const second = text.codePointAt(1) ?? 0;
@@ -486,7 +614,7 @@ function isHeadingLine(line: OcrLine, medianHeight: number, bodyWidth = 0.8): bo
 	if (/[,;.!?]$/.test(text) || LIST_ITEM_START_REGEX.test(text)) {
 		return false;
 	}
-	if (EXPLICIT_HEADING_REGEX.test(text)) {
+	if (isExplicitHeading(text)) {
 		return true;
 	}
 	if (line.bbox.height >= medianHeight * 1.18 && /^[A-Z0-9]/.test(text)) {

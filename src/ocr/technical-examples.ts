@@ -1,25 +1,93 @@
-const NUMERIC_FLOW_ROW =
-	/^([\p{L}][\p{L}\p{N} ]{0,24}:)([ \t]+)(-?\d+(?:[ \t]+->[ \t]+-?\d+)+(?:[ \t]+\[[^\]\r\n]+\])?)$/u;
 const ANNOTATED_VALUE_ROW =
 	/^([ \t]*[\p{L}_][\p{L}\p{N}_]*[ \t]*=[ \t]*[+-]?\d+)( {2,})(\/\*[^\r\n]*\*\/)$/u;
 
-export function numericFlow(text: string): string | undefined {
-	const rows = text
-		.trimEnd()
-		.split(/\r?\n/)
-		.map(line => NUMERIC_FLOW_ROW.exec(line));
-	if (rows.length < 2 || rows.some(row => !row)) return undefined;
-	return rows.map(row => `${row?.[1]} ${row?.[3]}`).join('\n');
+interface ColumnRow {
+	label: string;
+	gap: string;
+	content: string;
 }
 
-function alignOneColumn(rows: RegExpExecArray[]): string[] | undefined {
-	const columns = rows.map(row => (row[1]?.length ?? 0) + (row[2]?.length ?? 0));
+function digit(character: string): boolean {
+	return character >= '0' && character <= '9';
+}
+
+function horizontalSpace(character: string): boolean {
+	return character === ' ' || character === '\t';
+}
+
+function signedInteger(text: string, index: number): number | undefined {
+	let current = text[index] === '-' ? index + 1 : index;
+	const start = current;
+	while (digit(text[current] ?? '')) current += 1;
+	return current > start ? current : undefined;
+}
+
+function numericFlowRow(line: string): ColumnRow | undefined {
+	const first = String.fromCodePoint(line.codePointAt(0) ?? 0);
+	if (!/\p{L}/u.test(first)) return undefined;
+	let current = first.length;
+	let labelLength = 1;
+	while (labelLength < 25 && current < line.length && line[current] !== ':') {
+		const character = String.fromCodePoint(line.codePointAt(current) ?? 0);
+		if (character !== ' ' && !/[\p{L}\p{N}]/u.test(character)) return undefined;
+		current += character.length;
+		labelLength += 1;
+	}
+	if (line[current] !== ':') return undefined;
+	const label = line.slice(0, current + 1);
+	current += 1;
+	const gapStart = current;
+	while (horizontalSpace(line[current] ?? '')) current += 1;
+	if (current === gapStart) return undefined;
+	const contentStart = current;
+	const initial = signedInteger(line, current);
+	if (initial === undefined) return undefined;
+	current = initial;
+	let transitions = 0;
+	while (true) {
+		const spaceStart = current;
+		while (horizontalSpace(line[current] ?? '')) current += 1;
+		if (current === spaceStart || !line.startsWith('->', current)) {
+			current = spaceStart;
+			break;
+		}
+		current += 2;
+		const valueSpace = current;
+		while (horizontalSpace(line[current] ?? '')) current += 1;
+		if (current === valueSpace) return undefined;
+		const value = signedInteger(line, current);
+		if (value === undefined) return undefined;
+		current = value;
+		transitions += 1;
+	}
+	if (!transitions) return undefined;
+	if (current < line.length) {
+		const bracketSpace = current;
+		while (horizontalSpace(line[current] ?? '')) current += 1;
+		if (current === bracketSpace || line[current] !== '[') return undefined;
+		const close = line.indexOf(']', current + 1);
+		if (close <= current + 1 || close !== line.length - 1) return undefined;
+		current = line.length;
+	}
+	return {
+		label,
+		gap: line.slice(gapStart, contentStart),
+		content: line.slice(contentStart, current),
+	};
+}
+
+export function numericFlow(text: string): string | undefined {
+	const rows = text.trimEnd().split(/\r?\n/).map(numericFlowRow);
+	if (rows.length < 2 || rows.some(row => !row)) return undefined;
+	return rows.map(row => `${row?.label} ${row?.content}`).join('\n');
+}
+
+function alignOneColumn(rows: ColumnRow[]): string[] | undefined {
+	const columns = rows.map(row => row.label.length + row.gap.length);
 	const column = Math.min(...columns);
-	const widestLabel = Math.max(...rows.map(row => row[1]?.length ?? 0));
+	const widestLabel = Math.max(...rows.map(row => row.label.length));
 	if (Math.max(...columns) - column > 1 || column - widestLabel < 2) return undefined;
-	return rows.map(
-		([, label = '', , content = '']) => `${label}${' '.repeat(column - label.length)}${content}`,
-	);
+	return rows.map(row => `${row.label}${' '.repeat(column - row.label.length)}${row.content}`);
 }
 
 export function alignTechnicalExample(text: string): string {
@@ -39,7 +107,7 @@ export function alignTechnicalExample(text: string): string {
 			)
 	)
 		return `  ${text}`;
-	const flowRows = lines.map(line => NUMERIC_FLOW_ROW.exec(line)).filter(row => row !== null);
+	const flowRows = lines.map(numericFlowRow).filter(row => row !== undefined);
 	// Keep aligned numeric flow diagrams as monospace examples.
 	if (flowRows.length >= 2 && flowRows.length === lines.length)
 		return alignOneColumn(flowRows)?.join('\n') ?? text;
@@ -54,7 +122,9 @@ export function alignTechnicalExample(text: string): string {
 		)
 	)
 		return text;
-	const aligned = alignOneColumn(matched);
+	const aligned = alignOneColumn(
+		matched.map(row => ({ label: row[1] ?? '', gap: row[2] ?? '', content: row[3] ?? '' })),
+	);
 	if (!aligned) return text;
 	let index = 0;
 	return lines.map((line, row) => (rows[row] ? (aligned[index++] ?? line) : line)).join('\n');

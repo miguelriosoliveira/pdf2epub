@@ -21,6 +21,7 @@ import {
 	evaluatePublicationPolicy,
 	formatCoverageCliSummary,
 	renderDraftNoticeXhtml,
+	sanitizeReaderNoticeReason,
 	writeCoverageReport,
 } from '../../src/coverage/report.ts';
 import {
@@ -240,6 +241,16 @@ function setupCoverageWorkspace(options: {
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+
+describe('reader notice sanitization', () => {
+	it('removes internal path prefixes while preserving trailing punctuation', () => {
+		expect(
+			sanitizeReaderNoticeReason(
+				'Missing /private/book/coverage/manifest.json. Recreate /private/book/.coverage-enabled.',
+			),
+		).toBe('Missing coverage evidence. Recreate coverage marker.');
+	});
+});
 
 describe('evaluatePublicationPolicy — every disposition, unmatched output, and missing evidence', () => {
 	const publishableDispositions: CoverageDisposition[] = [

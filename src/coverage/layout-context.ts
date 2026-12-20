@@ -190,7 +190,13 @@ function parseRomanNumeral(raw: string): number | undefined {
 function parseFolioToken(
 	token: string,
 ): { label: string; numericValue: number; format: 'arabic' | 'roman' } | undefined {
-	const cleaned = token.trim().replace(/^[-–—\s]+|[-–—\s]+$/g, '');
+	let start = 0;
+	let end = token.length;
+	while (start < end && (/\s/.test(token[start] ?? '') || '–—-'.includes(token[start] ?? '')))
+		start++;
+	while (end > start && (/\s/.test(token[end - 1] ?? '') || '–—-'.includes(token[end - 1] ?? '')))
+		end--;
+	const cleaned = token.slice(start, end);
 	if (!cleaned) return undefined;
 	if (/^\d{1,5}$/.test(cleaned)) {
 		const n = Number.parseInt(cleaned, 10);
@@ -215,15 +221,31 @@ function parseEmbeddedEdgeFolio(raw: string):
 	  }
 	| undefined {
 	const trimmed = raw.trim();
-	const leadMatch = /^([A-Za-z0-9]+)(?:\s{2,}|\s+[—–|·]\s+)(.+)$/.exec(trimmed);
-	if (leadMatch?.[1] && leadMatch[2]) {
-		const parsed = parseFolioToken(leadMatch[1]);
-		if (parsed) return { folio: parsed, titleText: leadMatch[2].replace(/\s+/g, ' ').trim() };
-	}
-	const trailMatch = /^(.+?)(?:\s{2,}|\s+[—–|·]\s+)([A-Za-z0-9]+)$/.exec(trimmed);
-	if (trailMatch?.[1] && trailMatch[2]) {
-		const parsed = parseFolioToken(trailMatch[2]);
-		if (parsed) return { folio: parsed, titleText: trailMatch[1].replace(/\s+/g, ' ').trim() };
+	for (let index = 0; index < trimmed.length; index++) {
+		if (!/\s/.test(trimmed[index] ?? '')) continue;
+		let separatorEnd = index;
+		while (separatorEnd < trimmed.length && /\s/.test(trimmed[separatorEnd] ?? '')) separatorEnd++;
+		const delimiter = trimmed[separatorEnd] ?? '';
+		if (separatorEnd - index === 1 && '—–|·'.includes(delimiter)) {
+			separatorEnd++;
+			const afterDelimiter = separatorEnd;
+			while (separatorEnd < trimmed.length && /\s/.test(trimmed[separatorEnd] ?? ''))
+				separatorEnd++;
+			if (separatorEnd === afterDelimiter) continue;
+		} else if (separatorEnd - index < 2) {
+			index = separatorEnd - 1;
+			continue;
+		}
+		const left = trimmed.slice(0, index).trim();
+		const right = trimmed.slice(separatorEnd).trim();
+		const leading = parseFolioToken(left);
+		if (leading && /^[A-Za-z0-9]+$/.test(left) && right) {
+			return { folio: leading, titleText: right.replace(/\s+/g, ' ').trim() };
+		}
+		const trailing = parseFolioToken(right);
+		if (trailing && /^[A-Za-z0-9]+$/.test(right) && left) {
+			return { folio: trailing, titleText: left.replace(/\s+/g, ' ').trim() };
+		}
 	}
 	return undefined;
 }

@@ -84,6 +84,55 @@ function inlineEquation(tex: string): string {
 	return /\\/.test(simple) ? `$${tex}$` : simple;
 }
 
+function alphanumeric(character: string): boolean {
+	return /[\p{L}\p{N}]/u.test(character);
+}
+
+function readAlphanumeric(text: string, index: number): number {
+	let current = index;
+	while (current < text.length) {
+		const character = String.fromCodePoint(text.codePointAt(current) ?? 0);
+		if (!alphanumeric(character)) break;
+		current += character.length;
+	}
+	return current;
+}
+
+function detachedSubscript(value: string): boolean {
+	const end = readAlphanumeric(value, 2);
+	return value.startsWith('_{') && end > 2 && end + 1 === value.length && value.endsWith('}');
+}
+
+function indexedIdentifier(value: string): boolean {
+	const baseEnd = readAlphanumeric(value, 0);
+	const subscriptEnd = readAlphanumeric(value, baseEnd + 2);
+	return (
+		baseEnd > 0 &&
+		value[baseEnd] === '_' &&
+		value[baseEnd + 1] === '{' &&
+		subscriptEnd > baseEnd + 2 &&
+		subscriptEnd + 1 === value.length &&
+		value.endsWith('}')
+	);
+}
+
+function trailingAlphanumeric(text: string): string | undefined {
+	let start = text.length;
+	while (start > 0) {
+		const code = text.charCodeAt(start - 1);
+		const previous = code >= 0xdc00 && code <= 0xdfff ? start - 2 : start - 1;
+		if (!alphanumeric(text.slice(previous, start))) break;
+		start = previous;
+	}
+	return start < text.length ? text.slice(start) : undefined;
+}
+
+function collapseTrailingSpaces(text: string): string {
+	let end = text.length;
+	while (text[end - 1] === ' ') end -= 1;
+	return end === text.length ? text : `${text.slice(0, end)} `;
+}
+
 function proseWithEquations(parts: MineruBlock[]): string {
 	let text = '';
 	let afterMath = false;
@@ -93,13 +142,13 @@ function proseWithEquations(parts: MineruBlock[]): string {
 		afterMath = part.type === 'equation_inline';
 		if (afterMath) {
 			// MinerU may put only the index in the equation, leaving its base in prose.
-			const base = /^_\{[\p{L}\p{N}]+\}$/u.test(value) && /[\p{L}\p{N}]+$/u.exec(text)?.[0];
+			const base = detachedSubscript(value) && trailingAlphanumeric(text);
 			if (base) {
 				text = text.slice(0, -base.length);
 				value = base + value;
 			}
-			if (/^[\p{L}\p{N}]+_\{[\p{L}\p{N}]+\}$/u.test(value)) value = `$${value}$`;
-			text = text.replace(/ +$/, ' ');
+			if (indexedIdentifier(value)) value = `$${value}$`;
+			text = collapseTrailingSpaces(text);
 		}
 		text += value;
 	}

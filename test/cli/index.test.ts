@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { parseBatchSizeOption, parsePagesOption } from '../../src/cli/index.ts';
+import {
+	inferBookMetadataFromFilename,
+	parseBatchSizeOption,
+	parsePagesOption,
+} from '../../src/cli/index.ts';
 
 describe('CLI page option parser', () => {
 	it('parses page range strings accurately', () => {
@@ -12,5 +16,16 @@ describe('CLI page option parser', () => {
 		expect(parseBatchSizeOption('20')).toBe(20);
 		expect(parseBatchSizeOption('all')).toBe('all');
 		expect(() => parseBatchSizeOption('0')).toThrow(/positive integer/);
+	});
+
+	it('splits filename metadata only on a hyphen surrounded by whitespace', () => {
+		expect(inferBookMetadataFromFilename('/books/Structured Systems - Jane Doe.pdf')).toEqual({
+			title: 'Structured Systems',
+			author: 'Jane Doe',
+		});
+		expect(inferBookMetadataFromFilename('/books/state-of-the-art.pdf')).toEqual({
+			title: 'state-of-the-art',
+			author: 'Unknown Author',
+		});
 	});
 });

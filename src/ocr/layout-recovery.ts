@@ -6,6 +6,7 @@ import {
 	type PageDocument,
 	type TextBlock,
 } from '../types/domain.ts';
+import { fencedBody } from './markdown-fence.ts';
 
 type LayoutProbe = { id: string; page: number; bbox: NormalizedBBox } & (
 	| { kind: 'columns' }
@@ -73,17 +74,16 @@ export function recoveredRegionCrops(findings: readonly LayoutFinding[]) {
 	);
 }
 
-const CODE_TITLE = /^[\p{L}][^{};\r\n]{1,95}:[^{};\r\n]*$/u;
+const CODE_TITLE = /^\p{L}[^{};\r\n]{1,95}:[^{};\r\n]*$/u;
 
 function readColumn(reading?: string | null) {
 	const [title, ...lines] = reading?.trim().split(/\r?\n/) ?? [];
 	if (!title || !CODE_TITLE.test(title.trim())) return undefined;
 
 	const content = lines.join('\n').trimEnd();
-	const fence = /^\s*(`{3,})[^\r\n]*\r?\n([\s\S]*?)\r?\n\1$/.exec(content);
-	const body = (fence?.[2] ?? content).replace(/^(?:[ \t]*\n)+/, '');
+	const body = (fencedBody(content, true) ?? content).replace(/^(?:[ \t]*\n)+/, '');
 	const codeLines = body.split('\n').filter(line => line.trim());
-	if (codeLines.length < 2 || !/[{};]/.test(body) || /(?:^|\n)\s*`{3,}/.test(body))
+	if (codeLines.length < 2 || !/[{};]/.test(body) || body.split('\n').some(hasFencePrefix))
 		return undefined;
 	const indent = Math.min(...codeLines.map(line => line.length - line.trimStart().length));
 	return {
@@ -107,7 +107,9 @@ function normalizedText(text: string): string {
 	return text.replace(/\s+/g, ' ').trim();
 }
 
-const GLM_FENCE = /^(`{3,})[^\r\n]*\r?\n([\s\S]*)\r?\n\1$/;
+function hasFencePrefix(line: string): boolean {
+	return line.trimStart().startsWith('```');
+}
 
 function flagged(block: TextBlock, reason: string): TextBlock['confidence'] {
 	return { ...block.confidence, composite: 0.5, flagged: true, reasons: [reason] };
@@ -154,7 +156,8 @@ export function applyLayoutReadings(
 			}
 
 			const sentence = normalizedText(readings.get(`${block.id}-tail`) ?? '');
-			const whole = readings.get(block.id)?.trim().replace(GLM_FENCE, '$2');
+			const reading = readings.get(block.id)?.trim();
+			const whole = reading === undefined ? undefined : (fencedBody(reading) ?? reading);
 			if (
 				!sentence ||
 				!whole ||
@@ -170,7 +173,8 @@ export function applyLayoutReadings(
 			while (lines.length > 1 && tail.length < sentence.length)
 				tail = normalizedText(`${lines.pop()} ${tail}`);
 			if (tail !== sentence) return [block];
-			const code = lines.join('\n').trimEnd().replace(GLM_FENCE, '$2');
+			const codeText = lines.join('\n').trimEnd();
+			const code = fencedBody(codeText) ?? codeText;
 			codeReadings.set(block.id, code);
 			return [
 				block,

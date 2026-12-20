@@ -1,12 +1,35 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { detectInkFigureRegions } from '../../src/nlp/figure-detector.ts';
+import { detectGraphFigureRegions, detectInkFigureRegions } from '../../src/nlp/figure-detector.ts';
 import { processOcrPagesToDocuments } from '../../src/nlp/index.ts';
 import { VisionOcrProvider } from '../../src/ocr/vision-provider.ts';
 import type { NormalizedBBox, OcrLine, OcrPageResult } from '../../src/types/domain.ts';
 
 describe('graph figure regions', () => {
+	it('bounds graph-label contents without rejecting ordinary whitespace', () => {
+		const line = (text: string, y: number): OcrLine => ({
+			text,
+			confidence: 1,
+			bbox: { x: 0.4, y, width: 0.1, height: 0.03 },
+		});
+		expect(
+			detectGraphFigureRegions([
+				{ text: 'prose', confidence: 1, bbox: { x: 0.1, y: 0.1, width: 0.7, height: 0.015 } },
+				{
+					text: 'more prose',
+					confidence: 1,
+					bbox: { x: 0.1, y: 0.14, width: 0.7, height: 0.015 },
+				},
+				line('O( x log x )', 0.2),
+				line('0(          )', 0.28),
+			]),
+		).toHaveLength(1);
+		expect(
+			detectGraphFigureRegions([line(`O(${'x'.repeat(15)})`, 0.2), line('O(valid)', 0.28)]),
+		).toHaveLength(0);
+	});
+
 	it('uses isolated graph labels to define a roomy raster-crop region', () => {
 		const page: OcrPageResult = {
 			page: 51,

@@ -16,10 +16,76 @@ export const CodeLineFindingSchema = z.object({
 });
 type CodeLineFinding = z.infer<typeof CodeLineFindingSchema>;
 
-const RIGHT_SHIFT_ASSIGNMENT = /(?<=[\w)\]][ \t]*)>{2,3}=(?=[ \t]*[\w(])/;
-const EXTRA_QUOTE = /(?<=\+[ \t]*)""([ \t]*,[ \t]*")(?=[ \t]*\+)/;
 const COMMA_LITERAL = /^(?:"([ \t]*,[ \t]*)"|“([ \t]*,[ \t]*)”)$/;
 const PUNCTUATION_REVIEW = 'glm-ocr:code-punctuation';
+
+interface SeparatorQuoteMatch extends RegExpExecArray {
+	1: string;
+}
+
+function horizontalSpace(character: string): boolean {
+	return character === ' ' || character === '\t';
+}
+
+function asciiWord(character: string): boolean {
+	const code = character.charCodeAt(0);
+	return (
+		(code >= 48 && code <= 57) ||
+		(code >= 65 && code <= 90) ||
+		(code >= 97 && code <= 122) ||
+		character === '_'
+	);
+}
+
+function shiftAssignment(text: string): { index: number; value: string } | undefined {
+	for (let index = 0; index < text.length; ) {
+		if (text[index] !== '>') {
+			index += 1;
+			continue;
+		}
+		let end = index;
+		while (text[end] === '>') end += 1;
+		if (end - index >= 2 && end - index <= 3 && text[end] === '=') {
+			let previous = index - 1;
+			while (previous >= 0 && horizontalSpace(text[previous] ?? '')) previous -= 1;
+			let following = end + 1;
+			while (horizontalSpace(text[following] ?? '')) following += 1;
+			if (
+				previous >= 0 &&
+				(asciiWord(text[previous] ?? '') || text[previous] === ')' || text[previous] === ']') &&
+				(asciiWord(text[following] ?? '') || text[following] === '(')
+			)
+				return { index, value: text.slice(index, end + 1) };
+		}
+		index = end;
+	}
+	return undefined;
+}
+
+function separatorQuote(text: string): SeparatorQuoteMatch | null {
+	for (let index = text.indexOf('""'); index !== -1; index = text.indexOf('""', index + 1)) {
+		let previous = index - 1;
+		while (previous >= 0 && horizontalSpace(text[previous] ?? '')) previous -= 1;
+		if (text[previous] !== '+') continue;
+		let comma = index + 2;
+		while (horizontalSpace(text[comma] ?? '')) comma += 1;
+		if (text[comma] !== ',') continue;
+		let quote = comma + 1;
+		while (horizontalSpace(text[quote] ?? '')) quote += 1;
+		if (text[quote] !== '"') continue;
+		let following = quote + 1;
+		while (horizontalSpace(text[following] ?? '')) following += 1;
+		if (text[following] !== '+') continue;
+		const match = [
+			text.slice(index, quote + 1),
+			text.slice(index + 2, quote + 1),
+		] as SeparatorQuoteMatch;
+		match.index = index;
+		match.input = text;
+		return match;
+	}
+	return null;
+}
 
 function repeatedBinary(line: string) {
 	if (!/^[^/"'`]*[:=]\s*[01]{8,}\b/.test(line)) return undefined;
@@ -29,13 +95,18 @@ function repeatedBinary(line: string) {
 
 export function unmatchedSeparatorQuote(line: string): RegExpMatchArray | null {
 	// A balanced string elsewhere can legitimately contain the same punctuation.
-	const quotes = line.match(/\\.|"/g)?.filter(token => token === '"').length ?? 0;
-	return quotes % 2 ? EXTRA_QUOTE.exec(line) : null;
+	let quotes = 0;
+	for (let index = 0; index < line.length; index += 1) {
+		if (line[index] === '\\') {
+			if (line[index + 1] !== '\n' && index + 1 < line.length) index += 1;
+		} else if (line[index] === '"') quotes += 1;
+	}
+	return quotes % 2 ? separatorQuote(line) : null;
 }
 
 export function needsCodeLineRead(line: string): boolean {
 	return (
-		RIGHT_SHIFT_ASSIGNMENT.test(line) ||
+		shiftAssignment(line) !== undefined ||
 		unmatchedSeparatorQuote(line) !== null ||
 		!!repeatedBinary(line)
 	);
@@ -125,23 +196,37 @@ function verifiedLine(
 				/^, ?$/.test(interior)
 			) {
 				const literal = commaSpaceAfter ? '", "' : '","';
-				return { text: line.replace(EXTRA_QUOTE, literal) };
+				return { text: replaceSeparatorQuote(line, literal) };
 			}
-			const corrected = line.replace(EXTRA_QUOTE, '"$1');
+			const corrected = replaceSeparatorQuote(line, `"${quote[1]}`);
 			return interior === preserved
 				? { text: corrected }
-				: { text: corrected, alternative: line.replace(EXTRA_QUOTE, () => `"${interior}"`) };
+				: { text: corrected, alternative: replaceSeparatorQuote(line, `"${interior}"`) };
 		}
 		return undefined;
 	}
 
 	if (text === original || withoutNumber === original) return { text: line };
-	const shift = RIGHT_SHIFT_ASSIGNMENT.exec(original)?.[0];
+	const shiftMatch = shiftAssignment(original);
+	const shift = shiftMatch?.value;
 	if (!shift) return undefined;
 	const replacement = shift === '>>=' ? '>>>=' : '>>=';
-	const corrected = original.replace(RIGHT_SHIFT_ASSIGNMENT, replacement);
+	const corrected = replaceAt(original, shiftMatch.index, shift.length, replacement);
 	if (text !== corrected && withoutNumber !== corrected) return undefined;
-	return { text: line.replace(RIGHT_SHIFT_ASSIGNMENT, replacement) };
+	const lineShift = shiftAssignment(line);
+	return lineShift
+		? { text: replaceAt(line, lineShift.index, lineShift.value.length, replacement) }
+		: undefined;
+}
+
+function replaceSeparatorQuote(line: string, replacement: string): string {
+	const match = separatorQuote(line);
+	if (!match) return line;
+	return replaceAt(line, match.index ?? 0, match[0].length, replacement);
+}
+
+function replaceAt(text: string, index: number, length: number, replacement: string): string {
+	return `${text.slice(0, index)}${replacement}${text.slice(index + length)}`;
 }
 
 export function flagCodePunctuation(block: TextBlock): void {

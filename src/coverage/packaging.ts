@@ -3,7 +3,7 @@ import { posix as posixPath } from 'node:path';
 import JSZip from 'jszip';
 import { stitchPagesAndGroupChapters } from '../epub/builder.ts';
 import type { PageDocument } from '../types/domain.ts';
-import { decodeHtmlEntities, stripMarkupTags } from './html-entities.ts';
+import { decodeHtmlEntities, stripMarkupTags, stripMarkupTagsExcept } from './html-entities.ts';
 import {
 	type CheckpointInput,
 	type CheckpointOutputItem,
@@ -386,7 +386,7 @@ function extractInlineTextPreservingSupSub(html: string): string {
 		.replace(/<\/(?:p|li|ul|ol|dl|div|dt|dd|blockquote|tr)\s*>/gi, '\n');
 
 	// Keep <sup>/<sub> tags so prose footnote anchors & equation indices remain verifiable
-	normalized = normalized.replace(/<(?!\/?(?:sup|sub)\b)[^>]+>/gi, '');
+	normalized = stripMarkupTagsExcept(normalized, ['sup', 'sub']);
 	return decodeHtmlEntities(normalized)
 		.split('\n')
 		.map(l => l.replace(/\s+/g, ' ').trim())
@@ -465,6 +465,75 @@ type RawXhtmlBlock = {
 	precededByGeneratedRole?: GeneratedRole;
 };
 
+type XhtmlToken =
+	| { kind: 'comment'; body: string; start: number; end: number }
+	| {
+			kind: 'tag';
+			name: string;
+			attrs: string;
+			closing: boolean;
+			selfClosing: boolean;
+			start: number;
+			end: number;
+	  };
+
+function isAsciiLetter(ch: string): boolean {
+	const code = ch.charCodeAt(0);
+	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function nextXhtmlToken(input: string, from: number): XhtmlToken | undefined {
+	let start = input.indexOf('<', from);
+	while (start !== -1) {
+		if (input.startsWith('<!--', start)) {
+			const close = input.indexOf('-->', start + 4);
+			const end = close === -1 ? input.length : close + 3;
+			return {
+				kind: 'comment',
+				body: input.slice(start + 4, close === -1 ? end : close),
+				start,
+				end,
+			};
+		}
+		let cursor = start + 1;
+		let closing = false;
+		if (input[cursor] === '/') {
+			closing = true;
+			cursor++;
+		}
+		if (!isAsciiLetter(input[cursor] ?? '')) {
+			start = input.indexOf('<', start + 1);
+			continue;
+		}
+		const nameStart = cursor;
+		while (cursor < input.length) {
+			const ch = input[cursor] ?? '';
+			if (!isAsciiLetter(ch) && !/\d|[:-]/.test(ch)) break;
+			cursor++;
+		}
+		const nameEnd = cursor;
+		const endMarker = input.indexOf('>', cursor);
+		if (endMarker === -1) return undefined;
+		let attrsEnd = endMarker;
+		while (attrsEnd > nameEnd && /\s/.test(input[attrsEnd - 1] ?? '')) attrsEnd--;
+		let selfClosing = false;
+		if (input[attrsEnd - 1] === '/') {
+			selfClosing = true;
+			attrsEnd--;
+		}
+		return {
+			kind: 'tag',
+			name: input.slice(nameStart, nameEnd),
+			attrs: input.slice(nameEnd, attrsEnd),
+			closing,
+			selfClosing,
+			start,
+			end: endMarker + 1,
+		};
+	}
+	return undefined;
+}
+
 /**
  * Scan top-level content elements inside `<body>` while preserving explicit
  * `<!-- pdf2epub:generated:<role> -->` markers and reporting unclosed tags.
@@ -475,26 +544,19 @@ function scanBodyBlocks(bodyHtml: string): { blocks: RawXhtmlBlock[]; unclosedTa
 	let pos = 0;
 	let pendingGeneratedRole: GeneratedRole | undefined;
 
-	const tokenRe = /<!--([\s\S]*?)-->|<([a-zA-Z][a-zA-Z0-9:-]*)([^>]*?)(\/?)>/g;
-
 	const findMatchingClose = (tagName: string, startAfterOpen: number): number => {
 		const lower = tagName.toLowerCase();
-		const re = new RegExp(
-			String.raw`<!--([\s\S]*?)-->|<(\/?)${escapeRegExp(lower)}\b[^>]*?(\/?)>`,
-			'gi',
-		);
-		re.lastIndex = startAfterOpen;
 		let depth = 1;
+		let cursor = startAfterOpen;
 		while (true) {
-			const m = re.exec(bodyHtml);
-			if (!m) return -1;
-			if (m[1] !== undefined) continue; // comment
-			const isClose = m[2] === '/';
-			const isSelfClose = m[3] === '/';
-			if (isClose) {
+			const token = nextXhtmlToken(bodyHtml, cursor);
+			if (!token) return -1;
+			cursor = token.end;
+			if (token.kind !== 'tag' || token.name.toLowerCase() !== lower) continue;
+			if (token.closing) {
 				depth--;
-				if (depth === 0) return m.index;
-			} else if (!isSelfClose) {
+				if (depth === 0) return token.start;
+			} else if (!token.selfClosing) {
 				depth++;
 			}
 		}
@@ -506,24 +568,27 @@ function scanBodyBlocks(bodyHtml: string): { blocks: RawXhtmlBlock[]; unclosedTa
 	};
 
 	while (pos < bodyHtml.length) {
-		tokenRe.lastIndex = pos;
-		const m = tokenRe.exec(bodyHtml);
-		if (!m) break;
+		const token = nextXhtmlToken(bodyHtml, pos);
+		if (!token) break;
 
 		// HTML comment: capture `pdf2epub:generated:<role>` markers, ignore other comments
-		if (m[1] !== undefined) {
-			const genMatch = /^\s*pdf2epub:generated:([a-z-]+)\s*$/i.exec(m[1]);
+		if (token.kind === 'comment') {
+			const genMatch = /^\s*pdf2epub:generated:([a-z-]+)\s*$/i.exec(token.body);
 			if (genMatch?.[1]) {
 				pendingGeneratedRole = parseGeneratedRoleValue(genMatch[1]);
 			}
-			pos = tokenRe.lastIndex;
+			pos = token.end;
+			continue;
+		}
+		if (token.closing) {
+			pos = token.end;
 			continue;
 		}
 
-		const tag = (m[2] ?? '').toLowerCase();
-		const attrs = m[3] ?? '';
-		const selfClosing = m[4] === '/' || tag === 'hr' || tag === 'img' || tag === 'br';
-		const afterOpen = tokenRe.lastIndex;
+		const tag = token.name.toLowerCase();
+		const attrs = token.attrs;
+		const selfClosing = token.selfClosing || tag === 'hr' || tag === 'img' || tag === 'br';
+		const afterOpen = token.end;
 
 		if (selfClosing) {
 			if (tag === 'hr' || tag === 'img') {
@@ -531,7 +596,7 @@ function scanBodyBlocks(bodyHtml: string): { blocks: RawXhtmlBlock[]; unclosedTa
 					tag,
 					attrs,
 					inner: '',
-					raw: m[0],
+					raw: bodyHtml.slice(token.start, token.end),
 					...(pendingGeneratedRole ? { precededByGeneratedRole: pendingGeneratedRole } : {}),
 				});
 				pendingGeneratedRole = undefined;
@@ -575,7 +640,7 @@ function scanBodyBlocks(bodyHtml: string): { blocks: RawXhtmlBlock[]; unclosedTa
 		}
 		const endIdx = closeTagEnd(closeIdx);
 		const inner = bodyHtml.slice(afterOpen, closeIdx);
-		const raw = bodyHtml.slice(m.index, endIdx);
+		const raw = bodyHtml.slice(token.start, endIdx);
 
 		if (
 			/^h[1-6]$/.test(tag) ||
@@ -1463,7 +1528,9 @@ function tracePairScore(
 	if (!expectedPackagedKindsForTrace(item.kind).has(cand.kind)) return 0;
 
 	if (item.kind === 'figure') {
-		const srcMatch = /\(([^)]+)\)/.exec(item.text)?.[1];
+		const start = item.text.indexOf('(');
+		const end = start === -1 ? -1 : item.text.indexOf(')', start + 1);
+		const srcMatch = end === -1 ? undefined : item.text.slice(start + 1, end);
 		const candSrc = cand.asset?.src ?? '';
 		if (!srcMatch) return 0.8;
 		return candSrc.endsWith(posixPath.basename(srcMatch)) ? 1.0 : 0;

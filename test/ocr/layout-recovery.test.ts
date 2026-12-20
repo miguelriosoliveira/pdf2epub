@@ -31,7 +31,7 @@ function page(blocks: TextBlock[]): PageDocument {
 it('preserves the corroborated code and flags only the proposed missing column', () => {
 	const left =
 		'First method:\n    for (const item of items) {\n        visit(item);\n    }\n    done();';
-	const right = 'Second method:\n```js\nif (count < 2) {\n    visit(items[0]);\n}\n```';
+	const right = 'Second method:\n````js\nif (count < 2) {\n    visit(items[0]);\n}\n```';
 	const original = block('p1-b1', 'code', left);
 	const prose = block('p1-b2', 'paragraph', 'Prose with multiple paragraphs.');
 	const narrow = block('p1-b3', 'code', left, { ...bbox, width: 0.4 });

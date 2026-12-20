@@ -5,7 +5,6 @@ export interface DetectedFigureRegion {
 	labelLines: OcrLine[];
 }
 
-const GRAPH_LABEL_REGEX = /^[o0]\s*\(\s*[^()]{1,14}\s*\)$/i;
 // This is a roomy search area; the renderer trims to ink and applies equal pixel padding.
 const FIGURE_HORIZONTAL_PADDING = 0.18;
 const FIGURE_VERTICAL_PADDING = 0.035;
@@ -13,6 +12,20 @@ const GRAPH_CAPTION_REGEX =
 	/\b(?:graph|chart|diagram|figure)\b.*\b(?:depicts|shows|illustrates|plots)\b/i;
 export const BOOK_COVER_ASSET_PATH = 'figures/book-cover.png';
 export const BOOK_COVER_MARKDOWN = `![Book cover](${BOOK_COVER_ASSET_PATH})`;
+
+function isGraphLabel(text: string): boolean {
+	if (!['o', 'O', '0'].includes(text[0] ?? '')) return false;
+	let cursor = 1;
+	while (cursor < text.length && (text[cursor] ?? '').trim() === '') cursor += 1;
+	if (text[cursor] !== '(' || text.at(-1) !== ')') return false;
+	let contentStart = cursor + 1;
+	let contentEnd = text.length - 1;
+	while (contentStart < contentEnd && (text[contentStart] ?? '').trim() === '') contentStart += 1;
+	while (contentEnd > contentStart && (text[contentEnd - 1] ?? '').trim() === '') contentEnd -= 1;
+	if (contentStart === contentEnd) return cursor + 1 < text.length - 1;
+	const content = text.slice(contentStart, contentEnd);
+	return Array.from(content).length <= 14 && !content.includes('(') && !content.includes(')');
+}
 
 function median(values: readonly number[]): number {
 	if (values.length === 0) {
@@ -78,7 +91,7 @@ export function detectGraphFigureRegions(lines: readonly OcrLine[]): DetectedFig
 	const medianLineHeight = median(lines.map(line => line.bbox.height).filter(height => height > 0));
 	const candidates = lines.filter(
 		line =>
-			GRAPH_LABEL_REGEX.test(line.text.trim()) &&
+			isGraphLabel(line.text.trim()) &&
 			line.bbox.width <= 0.16 &&
 			line.bbox.height >= medianLineHeight * 1.08,
 	);

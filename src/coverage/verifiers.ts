@@ -1,5 +1,5 @@
 import type { NormalizedBBox } from '../types/domain.ts';
-import { decodeHtmlEntities, stripMarkupTags } from './html-entities.ts';
+import { decodeHtmlEntities, stripHtmlMarkupTags, stripMarkupTags } from './html-entities.ts';
 import {
 	type AttributedFinding,
 	type CheckpointInput,
@@ -122,7 +122,7 @@ function navHrefMatchesExpected(actualHref: string, expectedHref: string): boole
 }
 
 function dehyphenate(text: string): string {
-	return text.replace(/([\p{L}])-\s*\n\s*([\p{L}])/gu, '$1$2');
+	return text.replace(/(\p{L})-[ \t]*\r?\n[ \t]*(\p{L})/gu, '$1$2');
 }
 
 function tokenizeWords(text: string): string[] {
@@ -407,11 +407,11 @@ function buildDehyphenatedLineSegments(nativeLines: readonly string[]): string[]
 		let seg = raw;
 		if (prevEndedHyphen) {
 			// Leading word fragment was already rejoined onto the previous line.
-			seg = seg.replace(/^\s*[\p{L}]+/u, '');
+			seg = seg.replace(/^\s*\p{L}+/u, '');
 		}
 		const nextLine = nativeLines[i + 1];
-		const trailingHyphen = /([\p{L}])-\s*$/u.exec(raw);
-		const nextFragment = nextLine ? /^\s*([\p{L}]+)/u.exec(nextLine) : null;
+		const trailingHyphen = /(\p{L})-\s*$/u.exec(raw);
+		const nextFragment = nextLine ? /^\s*(\p{L}+)/u.exec(nextLine) : null;
 		if (trailingHyphen && nextFragment?.[1]) {
 			seg = `${seg.replace(/-\s*$/, '')}${nextFragment[1]}`;
 			prevEndedHyphen = true;
@@ -902,9 +902,9 @@ function parsePositiveIntAttr(tag: string, attr: string): number {
 }
 
 function extractAlignmentDetail(text: string): string | undefined {
-	const css = /text-align\s*:\s*(left|right|center|justify)/i.exec(text);
+	const css = /text-align[ \t]*:[ \t]*(left|right|center|justify)/i.exec(text);
 	if (css?.[1]) return css[1].toLowerCase();
-	const attr = /\balign\s*=\s*["']?(left|right|center|justify)/i.exec(text);
+	const attr = /\balign[ \t]*=[ \t]*["']?(left|right|center|justify)/i.exec(text);
 	if (attr?.[1]) return attr[1].toLowerCase();
 	return undefined;
 }
@@ -1600,7 +1600,7 @@ function countBalancedLatexFracs(text: string): number {
 
 function stripHtmlMathTags(text: string): string {
 	// Strip only real HTML/MathML tags so mathematical comparisons like `a < b + c > d` or `<x, y>` survive intact.
-	return text.replace(/<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[^>]*)?\s*\/?>/g, ' ');
+	return stripHtmlMarkupTags(text, ' ');
 }
 
 function extractEquationSkeleton(text: string): EquationSkeleton {

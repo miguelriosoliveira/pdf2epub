@@ -226,12 +226,22 @@ it('keeps detached subscript tokens with their base and aligns vertical arithmet
 				],
 				titleBox,
 			),
+			block(
+				'text',
+				[
+					block('text', 'Keep itemCount', titleBox),
+					block('equation_inline', '_{}', titleBox),
+					block('text', ' unchanged.', titleBox),
+				],
+				titleBox,
+			),
 			block('code', [block('code_body', '001\n+ 010\n= 011', titleBox)], titleBox),
 			block('code', [block('code_body', '001\n+ 010\nend', titleBox)], titleBox),
 		],
 	});
 	expect(documents[0]?.blocks.map(b => b.text)).toEqual([
 		'Compare $itemCount_{x}$ with $k_{2}$.',
+		'Keep itemCount_{} unchanged.',
 		'  001\n+ 010\n= 011',
 		'001\n+ 010\nend',
 	]);

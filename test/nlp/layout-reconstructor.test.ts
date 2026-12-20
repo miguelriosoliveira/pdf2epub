@@ -3,6 +3,7 @@ import {
 	detectRepeatingMarginKeys,
 	joinLinesWithDehyphenation,
 	linkParagraphContinuations,
+	parseTocEntryLine,
 	processOcrPagesToDocuments,
 	reconstructPageLayout,
 } from '../../src/nlp/index.ts';
@@ -136,6 +137,15 @@ describe('layout reconstruction and page margins', () => {
 
 	it('handles empty line join gracefully', () => {
 		expect(joinLinesWithDehyphenation([])).toBe('');
+	});
+
+	it('parses TOC leaders without ambiguous label captures', () => {
+		expect(parseTocEntryLine('Introduction ........ 12')).toEqual({
+			label: 'Introduction',
+			page: '12',
+		});
+		expect(parseTocEntryLine('Appendix IV ... xyz')).toBeUndefined();
+		expect(parseTocEntryLine(`${'x'.repeat(2_000)} ... 3`)).toBeDefined();
 	});
 
 	it('links matching prose across consecutive page edges', () => {

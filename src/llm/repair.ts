@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { syncWorkspaceCoverageAfterEdit } from '../coverage/provenance.ts';
+import { parseCodeComparisonTable } from '../markdown/html-table.ts';
 import {
 	loadAllPageDocuments,
 	readBookManifest,
@@ -255,15 +256,11 @@ async function callMultimodalRepairModel(params: {
 
 function preservesStructuredFormat(block: TextBlock, repairedText: string): boolean {
 	if (block.kind === 'code') {
-		return !/^\s*```/m.test(repairedText);
+		return !repairedText.split(/\r?\n/).some(line => line.trimStart().startsWith('```'));
 	}
 	if (block.kind !== 'table') return true;
 	if (block.text.trimStart().startsWith('<table>')) {
-		const match =
-			/^<table>\s*<thead><tr><th>([^<]*)<\/th><th>([^<]*)<\/th><\/tr><\/thead>\s*<tbody><tr>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<td><pre><code>([\s\S]*?)<\/code><\/pre><\/td>\s*<\/tr><\/tbody>\s*<\/table>$/.exec(
-				repairedText,
-			);
-		return Boolean(match?.slice(1).every(value => value !== undefined && !/[<>]/.test(value)));
+		return parseCodeComparisonTable(repairedText) !== undefined;
 	}
 	const lines = repairedText.trim().split(/\r?\n/);
 	return /^\|.*\|$/.test(lines[0] ?? '') && /^\|(?:\s*:?-{3,}:?\s*\|)+$/.test(lines[1] ?? '');

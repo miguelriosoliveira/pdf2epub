@@ -16,10 +16,19 @@ interface OcrRow {
 }
 
 const CODE_MARKER_REGEX = /[{};]|(?:^|\s)(?:int|return|for\s*\(|if\s*\(|while\s*\(|void)\b/i;
-const CODE_STRUCTURE_REGEX =
-	/[{}]|\b(?:for|if|while|switch)\s*\(|\b(?:def|class|function|const|let|var|int|void)\s+\w+/i;
 const LINE_NUMBER_REGEX = /^\s*\d{1,2}\s*$/;
 const TREE_LABEL_REGEX = /^f\s*\(\s*\d+\s*\)?$/i;
+const CONTROL_KEYWORDS = new Set(['for', 'if', 'while', 'switch']);
+const DECLARATION_KEYWORDS = new Set([
+	'def',
+	'class',
+	'function',
+	'const',
+	'let',
+	'var',
+	'int',
+	'void',
+]);
 
 function median(values: readonly number[]): number {
 	if (values.length === 0) {
@@ -74,6 +83,50 @@ function isCodeLine(text: string): boolean {
 	return (
 		CODE_MARKER_REGEX.test(trimmed) || /^\/\*.*\*\/$/.test(trimmed) || trimmed.startsWith('//')
 	);
+}
+
+function isAsciiLetter(char: string): boolean {
+	const code = char.codePointAt(0) ?? 0;
+	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isCodeStructure(text: string): boolean {
+	if (text.includes('{') || text.includes('}')) return true;
+	let cursor = 0;
+	while (cursor < text.length) {
+		const first = text[cursor] ?? '';
+		const previous = text[cursor - 1] ?? '';
+		if (!isAsciiLetter(first) || /[\p{L}\p{N}_]/u.test(previous)) {
+			cursor += 1;
+			continue;
+		}
+		const wordStart = cursor;
+		while (isAsciiLetter(text[cursor] ?? '')) cursor += 1;
+		const word = text.slice(wordStart, cursor).toLowerCase();
+		let next = cursor;
+		while (next < text.length && (text[next] ?? '').trim() === '') next += 1;
+		if (CONTROL_KEYWORDS.has(word) && text[next] === '(') return true;
+		if (
+			DECLARATION_KEYWORDS.has(word) &&
+			next > cursor &&
+			(text[next] ?? '').length > 0 &&
+			/[A-Za-z0-9_]/.test(text[next] ?? '')
+		)
+			return true;
+	}
+	return false;
+}
+
+function parseNumberedLine(text: string): { number: string; body: string } | undefined {
+	let cursor = 0;
+	while (cursor < text.length && cursor < 2 && /\d/.test(text[cursor] ?? '')) cursor += 1;
+	if (cursor === 0) return undefined;
+	const number = text.slice(0, cursor);
+	const whitespaceStart = cursor;
+	while (cursor < text.length && (text[cursor] ?? '').trim() === '') cursor += 1;
+	if (cursor === whitespaceStart || cursor === text.length) return undefined;
+	const body = text.slice(cursor);
+	return body.includes('\r') || body.includes('\n') ? undefined : { number, body };
 }
 
 function stripCodeLineNumber(text: string): string {
@@ -158,8 +211,8 @@ function createComparisonTable(
 		if (
 			leftCode.filter(isCodeLine).length < 3 ||
 			rightCode.filter(isCodeLine).length < 3 ||
-			!leftCode.some(line => CODE_STRUCTURE_REGEX.test(line)) ||
-			!rightCode.some(line => CODE_STRUCTURE_REGEX.test(line))
+			!leftCode.some(isCodeStructure) ||
+			!rightCode.some(isCodeStructure)
 		)
 			continue;
 		for (const line of comparisonLines) consumed.add(line);
@@ -308,15 +361,14 @@ function createCodeBlocks(
 		const lineNumber = Number.parseInt(match[1], 10);
 		const corroboratesNeighbor = (number: number): boolean =>
 			textLayerLines.some(candidate => {
-				const neighbor = /^(\d{1,2})\s+(.+)$/.exec(candidate.text.trim());
+				const neighbor = parseNumberedLine(candidate.text.trim());
 				if (
-					!neighbor?.[1] ||
-					!neighbor[2] ||
-					Number.parseInt(neighbor[1], 10) !== number ||
+					!neighbor ||
+					Number.parseInt(neighbor.number, 10) !== number ||
 					Math.abs(lineCenterY(candidate) - lineCenterY(layerLine)) > 0.04
 				)
 					return false;
-				const expected = neighbor[2].replace(/\s+/g, '');
+				const expected = neighbor.body.replace(/\s+/g, '');
 				return visibleLines.some(
 					line =>
 						Math.abs(lineCenterY(line) - lineCenterY(candidate)) <= 0.007 &&
@@ -417,7 +469,7 @@ function createCodeBlocks(
 			group.some(line => line.bbox.y >= 0.85 && /\b\w+\s+\w+\s*\([^)]*\)\s*\{/.test(line.text));
 		if (
 			(group.length < minimumLines && !possiblePageEnd) ||
-			!group.some(line => CODE_STRUCTURE_REGEX.test(line.text))
+			!group.some(line => isCodeStructure(line.text))
 		) {
 			continue;
 		}

@@ -15,10 +15,7 @@ import { resolveWorkspacePath } from '../workspace-path.ts';
 import { createBookMarkdown } from './book-markdown.ts';
 
 const FRONTMATTER_REGEX = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
-const HEADING_REGEX = /^(#{1,6})[ \t]+([^\r\n]+)$/;
-const FLAGGED_ANNOTATION_REGEX = /^<!--\s*@flagged\s+([^>]*?)\s*-->$/;
 const FLAGGED_CLOSE_REGEX = /^<!--\s*\/@flagged\s*-->$/;
-const ATTR_PAIR_REGEX = /([a-zA-Z]+)="([^"]*)"/g;
 const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/m;
 const pageMarkdown = createBookMarkdown();
 
@@ -32,6 +29,72 @@ export function formatPageFilename(page: number): string {
 
 function escapeAttrValue(value: string): string {
 	return value.replaceAll('"', "'").replaceAll('-->', '--');
+}
+
+function parseHeading(line: string): { marker: string; text: string } | undefined {
+	let cursor = 0;
+	while (cursor < line.length && line[cursor] === '#') cursor += 1;
+	if (cursor < 1 || cursor > 6) return undefined;
+	const markerEnd = cursor;
+	while (cursor < line.length && (line[cursor] === ' ' || line[cursor] === '\t')) cursor += 1;
+	if (cursor === markerEnd || cursor === line.length) return undefined;
+	const text = line.slice(cursor);
+	return text.includes('\r') || text.includes('\n')
+		? undefined
+		: { marker: line.slice(0, markerEnd), text };
+}
+
+function parseFlaggedAnnotation(line: string): string | undefined {
+	if (!line.startsWith('<!--')) return undefined;
+	let cursor = 4;
+	while (cursor < line.length && (line[cursor] ?? '').trim() === '') cursor += 1;
+	if (!line.startsWith('@flagged', cursor)) return undefined;
+	cursor += '@flagged'.length;
+	const requiredWhitespace = cursor;
+	while (cursor < line.length && (line[cursor] ?? '').trim() === '') cursor += 1;
+	if (cursor === requiredWhitespace || !line.endsWith('-->')) return undefined;
+	const attributes = line.slice(cursor, -3).trim();
+	return attributes.includes('>') ? undefined : attributes;
+}
+
+function parseAttributes(attrString: string): Record<string, string> {
+	const attrs: Record<string, string> = {};
+	let cursor = 0;
+	while (cursor < attrString.length) {
+		const keyStart = cursor;
+		while (cursor < attrString.length) {
+			const code = attrString.charCodeAt(cursor);
+			if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122))) break;
+			cursor += 1;
+		}
+		if (cursor === keyStart || attrString[cursor] !== '=' || attrString[cursor + 1] !== '"') {
+			cursor = keyStart + 1;
+			continue;
+		}
+		const valueEnd = attrString.indexOf('"', cursor + 2);
+		if (valueEnd < 0) break;
+		attrs[attrString.slice(keyStart, cursor)] = attrString.slice(cursor + 2, valueEnd);
+		cursor = valueEnd + 1;
+	}
+	return attrs;
+}
+
+function parseFencedCode(text: string): { marker: string; body: string } | undefined {
+	let markerEnd = 0;
+	while (text[markerEnd] === '`') markerEnd += 1;
+	if (markerEnd < 3) return undefined;
+	const marker = text.slice(0, markerEnd);
+	const openingNewline = text.indexOf('\n', markerEnd);
+	if (openingNewline < 0) return undefined;
+	const openingInfo = text.slice(markerEnd, openingNewline);
+	if (openingInfo.includes('\r') && !openingInfo.endsWith('\r')) return undefined;
+	if (openingInfo.endsWith('\r') && openingInfo.slice(0, -1).includes('\r')) return undefined;
+	if (!text.endsWith(marker)) return undefined;
+	const closingStart = text.length - marker.length;
+	const lineBreak = closingStart - 1;
+	if (lineBreak < openingNewline || text[lineBreak] !== '\n') return undefined;
+	const bodyEnd = lineBreak > 0 && text[lineBreak - 1] === '\r' ? lineBreak - 1 : lineBreak;
+	return { marker, body: text.slice(openingNewline + 1, bodyEnd) };
 }
 
 function renderBlockMarkdown(block: TextBlock): string {
@@ -78,36 +141,24 @@ export function serializePageDocument(doc: PageDocument): string {
 		: `---\n${yamlFrontmatter}\n---\n`;
 }
 
-function parseAttributes(attrString: string): Record<string, string> {
-	const attrs: Record<string, string> = {};
-	for (const match of attrString.matchAll(ATTR_PAIR_REGEX)) {
-		const key = match[1];
-		const val = match[2];
-		if (key !== undefined && val !== undefined) {
-			attrs[key] = val;
-		}
-	}
-	return attrs;
-}
-
 function parseTextContentToBlock(
 	rawContent: string,
 	fallbackId: string,
 	attrs?: Record<string, string>,
 ): TextBlock {
 	const trimmed = rawContent.trim();
-	const codeMatch = /^(`{3,})[^\r\n]*\r?\n([\s\S]*?)\r?\n\1$/.exec(trimmed);
-	const isCode = codeMatch?.[2] !== undefined;
+	const codeMatch = parseFencedCode(trimmed);
+	const isCode = codeMatch !== undefined;
 	const isTable = !isCode && isMarkdownTable(trimmed);
-	const heading = !isCode && !isTable ? HEADING_REGEX.exec(trimmed) : null;
+	const heading = !isCode && !isTable ? parseHeading(trimmed) : undefined;
 	let kind: TextBlock['kind'] = 'paragraph';
 	if (isCode) kind = 'code';
 	else if (isTable) kind = 'table';
 	else if (heading) kind = 'heading';
 	let text = trimmed;
-	if (isCode) text = codeMatch?.[2] ?? '';
-	else if (heading) text = heading[2]?.trim() ?? trimmed;
-	const headingInfo = heading?.[1] ? { headingLevel: heading[1].length } : {};
+	if (codeMatch) text = codeMatch.body;
+	else if (heading) text = heading.text.trim();
+	const headingInfo = heading ? { headingLevel: heading.marker.length } : {};
 
 	if (!attrs) {
 		return {
@@ -206,9 +257,9 @@ export function parsePageDocument(markdown: string): PageDocument {
 			continue;
 		}
 
-		const flaggedOpen = FLAGGED_ANNOTATION_REGEX.exec(currentLine);
-		if (flaggedOpen?.[1] !== undefined) {
-			const attrs = parseAttributes(flaggedOpen[1]);
+		const flaggedOpen = parseFlaggedAnnotation(currentLine);
+		if (flaggedOpen !== undefined) {
+			const attrs = parseAttributes(flaggedOpen);
 			index += 1;
 			const innerLines: string[] = [];
 			while (index < lines.length) {
@@ -262,7 +313,7 @@ export function parsePageDocument(markdown: string): PageDocument {
 			}
 		}
 
-		if (HEADING_REGEX.test(currentLine)) {
+		if (parseHeading(currentLine)) {
 			blocks.push(parseTextContentToBlock(currentLine, `p${frontmatter.page}-b${blockCounter}`));
 			blockCounter += 1;
 			index += 1;
@@ -285,8 +336,8 @@ export function parsePageDocument(markdown: string): PageDocument {
 			if (
 				!trimmed ||
 				listEnds.has(index) ||
-				FLAGGED_ANNOTATION_REGEX.test(trimmed) ||
-				HEADING_REGEX.test(trimmed)
+				parseFlaggedAnnotation(trimmed) !== undefined ||
+				parseHeading(trimmed)
 			) {
 				break;
 			}

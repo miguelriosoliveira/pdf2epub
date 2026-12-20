@@ -5,7 +5,7 @@ import type { HeadingStyleSchema } from './heading-hierarchy.ts';
 const LIST_MARKER = /^(?:[-*+•]|\d{1,9}[.)])[ \t]+/u;
 const EXERCISE_MARKER = /^\d{1,3}(?:\.\d{1,3})+[ \t]+/u;
 const LABEL = /^([^:*_`\\\r\n]{3,84}:)[ \t]+(\S[\s\S]*)$/u;
-const QUOTED_EXAMPLE = /^[\p{L}][\p{L} -]{1,32}:[ \t]+(?:"[^\r\n]+"|“[^\r\n]+”)$/u;
+const QUOTED_EXAMPLE = /^\p{L}[\p{L} -]{1,32}:[ \t]+(?:"[^\r\n]+"|“[^\r\n]+”)$/u;
 
 export const ProseStyleSchema = z.object({
 	id: z.string().regex(/^p\d+-b\d+$/),

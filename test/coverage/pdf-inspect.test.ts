@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { decodePdfHexString, decodePdfLiteralString } from '../../src/coverage/pdf-inspect.ts';
+import {
+	decodePdfHexString,
+	decodePdfLiteralString,
+	nextPdfObjectHeader,
+} from '../../src/coverage/pdf-inspect.ts';
 
 describe('PDF string decoding', () => {
 	it('decodes PDF literal escape sequences and octal bytes', () => {
@@ -14,5 +18,12 @@ describe('PDF string decoding', () => {
 	it('decodes complete and half-byte PDF hex strings', () => {
 		expect(decodePdfHexString('48656c6c6f')).toBe('Hello');
 		expect(decodePdfHexString('4')).toBe('@');
+	});
+
+	it('finds PDF objects after leading, LF, and CR-only whitespace', () => {
+		const raw = '\r \t7\r9\r\nobj<<>>\n  8 0 obj';
+		const first = nextPdfObjectHeader(raw, 0);
+		expect(first?.id).toBe(7);
+		expect(first && nextPdfObjectHeader(raw, first.end)?.id).toBe(8);
 	});
 });

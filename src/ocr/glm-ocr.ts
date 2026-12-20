@@ -4,17 +4,53 @@ import {
 	needsCodeLineRead,
 	unmatchedSeparatorQuote,
 } from './code-punctuation.ts';
+import { fencedBody } from './markdown-fence.ts';
 import { numericFlow } from './technical-examples.ts';
 
-const AMBIGUOUS_BIG_O =
-	/\b0(?=\s*\(\s*(?:1|\p{L}!?|2\s*\^?\s*\p{L})[\p{L}\p{N}_\s+*^/().{}−-]*\))/gu;
 const SHIFT_OPERATOR = /(?:[\w)\]][ \t]+)(?:>{2,3}|<{2})=?[ \t]+(?=[\w(])/;
+const BIG_O_ALLOWED = /[\p{L}\p{N}_\s+*^/().{}−-]/u;
+const LETTER_OR_NUMBER = /[\p{L}\p{N}]/u;
+
+function skipWhitespace(text: string, index: number): number {
+	let current = index;
+	while (current < text.length && /\s/u.test(text[current] ?? '')) current += 1;
+	return current;
+}
+
+function isAmbiguousBigO(text: string, index: number): boolean {
+	let current = skipWhitespace(text, index);
+	if (text[current] !== '(') return false;
+	current = skipWhitespace(text, current + 1);
+	const first = String.fromCodePoint(text.codePointAt(current) ?? 0);
+	if (first === '1') current += 1;
+	else if (/\p{L}/u.test(first)) {
+		current += first.length;
+		if (text[current] === '!') current += 1;
+	} else if (first === '2') {
+		current = skipWhitespace(text, current + 1);
+		if (text[current] === '^') current = skipWhitespace(text, current + 1);
+		const exponent = String.fromCodePoint(text.codePointAt(current) ?? 0);
+		if (!/\p{L}/u.test(exponent)) return false;
+		current += exponent.length;
+	} else return false;
+
+	let close = false;
+	while (current < text.length) {
+		const character = String.fromCodePoint(text.codePointAt(current) ?? 0);
+		if (!BIG_O_ALLOWED.test(character)) break;
+		if (character === ')') close = true;
+		current += character.length;
+	}
+	return close;
+}
 
 function notationCandidate(text: string): string {
 	// A slashed zero in a matrix index can be read as a mathematical symbol.
 	// Preserve real symbols unless GLM confirms the entire corrected passage.
 	return text
-		.replace(AMBIGUOUS_BIG_O, 'O')
+		.replace(/\b0/gu, (zero, offset: number, source: string) =>
+			isAmbiguousBigO(source, offset + 1) ? 'O' : zero,
+		)
 		.replace(/\b([a-zA-Z]\w*)[ \t]*(\$?)\[(?:θ|\\emptyset)\](\[\w+(?:[-+]\d+)?\])\2/g, '$1[0]$3');
 }
 
@@ -51,8 +87,7 @@ export function selectGlmCrops(
 function cropText(text: string, kind: TextBlock['kind']): string {
 	const content = text.trimEnd();
 	if (kind !== 'code') return content.trim();
-	const fenced = /^\s*(`{3,})[^\r\n]*\r?\n([\s\S]*)\r?\n\1$/.exec(content);
-	return (fenced?.[2] ?? content).replace(/^(?:[ \t]*\r?\n)+/, '');
+	return (fencedBody(content, true) ?? content).replace(/^(?:[ \t]*\r?\n)+/, '');
 }
 
 function plainComparison(text: string): string {
@@ -60,16 +95,69 @@ function plainComparison(text: string): string {
 }
 
 function codeComparison(text: string): string {
-	const quotedOrComment =
-		/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g;
-	return text
-		.replace(quotedOrComment, token =>
-			token.startsWith('/') ? token.replace(/(?<=[\p{L}\p{N}])[‘’](?=\p{L})/gu, "'") : token,
-		)
+	let normalized = '';
+	for (let index = 0; index < text.length; ) {
+		const character = text[index];
+		const delimiter =
+			character === '"' || character === "'" || character === '`' ? character : undefined;
+		if (delimiter) {
+			let end = index + 1;
+			while (end < text.length) {
+				if (text[end] === '\\') {
+					end += Math.min(2, text.length - end);
+					continue;
+				}
+				if (text[end] === delimiter) {
+					end += 1;
+					normalized += text.slice(index, end);
+					index = end;
+					break;
+				}
+				end += 1;
+			}
+			if (index === end) continue;
+		}
+		if (text.startsWith('//', index)) {
+			let end = index + 2;
+			while (end < text.length && text[end] !== '\r' && text[end] !== '\n') end += 1;
+			normalized += normalizeCommentApostrophes(text.slice(index, end));
+			index = end;
+			continue;
+		}
+		if (text.startsWith('/*', index)) {
+			const close = text.indexOf('*/', index + 2);
+			if (close !== -1) {
+				const end = close + 2;
+				normalized += normalizeCommentApostrophes(text.slice(index, end));
+				index = end;
+				continue;
+			}
+		}
+		normalized += character;
+		index += 1;
+	}
+	return normalized
 		.split(/\r?\n/)
 		.map(line => line.trimEnd())
 		.join('\n')
 		.trimEnd();
+}
+
+function normalizeCommentApostrophes(comment: string): string {
+	let normalized = '';
+	const characters = [...comment];
+	for (let index = 0; index < characters.length; index += 1) {
+		const character = characters[index] ?? '';
+		const previous = characters[index - 1] ?? '';
+		const next = characters[index + 1] ?? '';
+		normalized +=
+			(character === '‘' || character === '’') &&
+			LETTER_OR_NUMBER.test(previous) &&
+			/\p{L}/u.test(next)
+				? "'"
+				: character;
+	}
+	return normalized;
 }
 
 function comparison(text: string, kind: TextBlock['kind']): string {

@@ -216,14 +216,16 @@ function parsePdfObjects(pdf: Buffer): { objects: PdfObjectMap; rootId: number }
 		throw new Error('Invalid PDF header');
 	}
 	const objects: PdfObjectMap = new Map();
-	const objPattern = /(\d+)\s+\d+\s+obj\b/g;
-	for (let match = objPattern.exec(raw); match !== null; match = objPattern.exec(raw)) {
-		const id = Number.parseInt(match[1] ?? '', 10);
-		const bodyStart = match.index + match[0].length;
+	let searchFrom = 0;
+	while (searchFrom < raw.length) {
+		const header = nextPdfObjectHeader(raw, searchFrom);
+		if (!header) break;
+		searchFrom = header.end;
+		const { id, bodyStart } = header;
 		const endIdx = raw.indexOf('endobj', bodyStart);
 		if (endIdx === -1) break;
 		objects.set(id, raw.slice(bodyStart, endIdx).trim());
-		objPattern.lastIndex = endIdx + 6;
+		searchFrom = endIdx + 'endobj'.length;
 	}
 	const rootMatch = /\/Root\s+(\d+)\s+\d+\s+R/.exec(raw);
 	if (!rootMatch?.[1]) {
@@ -232,16 +234,73 @@ function parsePdfObjects(pdf: Buffer): { objects: PdfObjectMap; rootId: number }
 	return { objects, rootId: Number.parseInt(rootMatch[1], 10) };
 }
 
+function isPdfWhitespace(ch: string): boolean {
+	return ch === '\0' || ch === '\t' || ch === '\n' || ch === '\f' || ch === '\r' || ch === ' ';
+}
+
+export function nextPdfObjectHeader(
+	raw: string,
+	from: number,
+): { id: number; bodyStart: number; end: number } | undefined {
+	let cursor = from;
+	while (cursor < raw.length) {
+		while (cursor < raw.length && !/\d/.test(raw[cursor] ?? '')) cursor++;
+		const objectStart = cursor;
+		if (objectStart > 0 && !isPdfWhitespace(raw[objectStart - 1] ?? '')) {
+			cursor++;
+			continue;
+		}
+		while (cursor < raw.length && /\d/.test(raw[cursor] ?? '')) cursor++;
+		const idText = raw.slice(objectStart, cursor);
+		if (!idText || !isPdfWhitespace(raw[cursor] ?? '')) {
+			cursor++;
+			continue;
+		}
+		while (cursor < raw.length && isPdfWhitespace(raw[cursor] ?? '')) cursor++;
+		const generationStart = cursor;
+		while (cursor < raw.length && /\d/.test(raw[cursor] ?? '')) cursor++;
+		if (cursor === generationStart || !isPdfWhitespace(raw[cursor] ?? '')) {
+			cursor++;
+			continue;
+		}
+		while (cursor < raw.length && isPdfWhitespace(raw[cursor] ?? '')) cursor++;
+		if (!raw.startsWith('obj', cursor) || /[A-Za-z0-9_]/.test(raw[cursor + 3] ?? '')) {
+			cursor++;
+			continue;
+		}
+		const end = cursor + 3;
+		return { id: Number.parseInt(idText, 10), bodyStart: end, end };
+	}
+	return undefined;
+}
+
 function parseNumberBox(
 	dict: string,
 	key: string,
 ): readonly [number, number, number, number] | undefined {
-	const regex = new RegExp(String.raw`/${key}\s*\[\s*([^\]]+)\]`);
-	const match = regex.exec(dict);
-	if (!match?.[1]) return undefined;
-	const nums = match[1].trim().split(/\s+/).map(Number);
+	const value = extractArrayBlock(dict, key);
+	if (!value) return undefined;
+	const nums = value.trim().split(/\s+/).map(Number);
 	if (nums.length !== 4 || nums.some(n => !Number.isFinite(n))) return undefined;
 	return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0, nums[3] ?? 0];
+}
+
+function extractArrayBlock(text: string, key: string): string | undefined {
+	const marker = `/${key}`;
+	const index = text.indexOf(marker);
+	if (index === -1) return undefined;
+	const afterKey = text.slice(index + marker.length).trimStart();
+	if (!afterKey.startsWith('[')) return undefined;
+	let depth = 0;
+	for (let cursor = 0; cursor < afterKey.length; cursor++) {
+		const ch = afterKey[cursor];
+		if (ch === '[') depth++;
+		else if (ch === ']') {
+			depth--;
+			if (depth === 0) return afterKey.slice(1, cursor);
+		}
+	}
+	return undefined;
 }
 
 function extractDictionaryBlock(text: string, key: string): string | undefined {
@@ -306,9 +365,9 @@ function collectPages(objects: PdfObjectMap, rootId: number): PageRef[] {
 
 		const isPagesNode = /\/Type\s*\/Pages\b/.test(body);
 		if (isPagesNode) {
-			const kidsMatch = /\/Kids\s*\[([\s\S]*?)\]/.exec(body);
-			if (!kidsMatch?.[1]) return;
-			for (const kid of kidsMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+			const kids = extractArrayBlock(body, 'Kids');
+			if (!kids) return;
+			for (const kid of kids.matchAll(/(\d+)\s+\d+\s+R/g)) {
 				const kidId = Number.parseInt(kid[1] ?? '', 10);
 				walk(kidId, mediaBox, cropBox, rotate, resources);
 			}
@@ -421,6 +480,21 @@ type Token =
 	| { type: 'array'; items: Token[] }
 	| { type: 'operator'; value: string };
 
+function isPdfNumber(raw: string): boolean {
+	let value = raw;
+	if (value.startsWith('+') || value.startsWith('-')) value = value.slice(1);
+	if (!value) return false;
+	const parts = value.split('.');
+	if (parts.length > 2) return false;
+	if (parts.length === 2) {
+		const [integer, fraction] = parts;
+		const left = integer ?? '';
+		const right = fraction ?? '';
+		return (left.length > 0 || right.length > 0) && /^\d*$/.test(left) && /^\d*$/.test(right);
+	}
+	return /^\d+$/.test(value);
+}
+
 function tokenizeContentStream(stream: string): Token[] {
 	const tokens: Token[] = [];
 	const len = stream.length;
@@ -516,7 +590,7 @@ function tokenizeContentStream(stream: string): Token[] {
 			i++;
 			return undefined;
 		}
-		if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(word)) {
+		if (isPdfNumber(word)) {
 			return { type: 'number', value: Number.parseFloat(word) };
 		}
 		return { type: 'operator', value: word };
@@ -747,9 +821,9 @@ export function inspectParsedPdfPage(
 	const xobjectRefs = indexXObjectImages(pageRef.resources, objects);
 
 	const streamIds: number[] = [];
-	const arrayContents = /\/Contents\s*\[([\s\S]*?)\]/.exec(pageBody);
-	if (arrayContents?.[1]) {
-		for (const ref of arrayContents[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+	const arrayContents = extractArrayBlock(pageBody, 'Contents');
+	if (arrayContents) {
+		for (const ref of arrayContents.matchAll(/(\d+)\s+\d+\s+R/g)) {
 			streamIds.push(Number.parseInt(ref[1] ?? '', 10));
 		}
 	} else {
