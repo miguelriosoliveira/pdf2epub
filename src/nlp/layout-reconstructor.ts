@@ -71,9 +71,18 @@ export const TOC_ENTRY_LINE_REGEX = /^(.+?)\s+\.{3,}\s+(\d{1,4}|[ivxlcdm]{1,8})$
 const PURE_DOT_LEADER_REGEX = /^[.•·…\s_-]+$/;
 const NOISY_DOT_LEADER_REGEX = /^[.•·…\s]{3,}[a-z0-9.•·…\s]{0,4}$/i;
 const RIGHT_PAGE_TOKEN_REGEX = /^[:\-•·….\s]*(\d{1,4}|[ivxlcdm]{1,8})[.•·…\s]*$/i;
-const TRAILING_DOT_LEADER_IN_TEXT_REGEX = /(?:\s*[.•·…]{2,}[\s.•·…]*)+$/;
 const INLINE_TOC_WITH_DOTS_REGEX =
 	/^(.+?)\s*[.•·…]{2,}[\s:.\-•·…]*(\d{1,4}|[ivxlcdm]{1,8})[.•·…\s]*$/i;
+
+function trailingDotLeaderStart(text: string): number | undefined {
+	let dots = 0;
+	let index = text.length - 1;
+	while (index >= 0 && ' .•·…'.includes(text[index] ?? '')) {
+		if ((text[index] ?? '') !== ' ') dots += 1;
+		index -= 1;
+	}
+	return dots >= 2 ? index + 1 : undefined;
+}
 
 function normalizeHeaderFooterKey(text: string): string {
 	return text
@@ -228,7 +237,7 @@ function normalizeRomanNumeralPrefix(text: string): string {
 
 function cleanTocLabel(rawLabel: string): string {
 	const strippedDots = rawLabel
-		.replace(TRAILING_DOT_LEADER_IN_TEXT_REGEX, '')
+		.slice(0, trailingDotLeaderStart(rawLabel) ?? rawLabel.length)
 		.replace(/[\s.•·…]+$/, '')
 		.replace(/\s+/g, ' ')
 		.trim();
@@ -309,7 +318,7 @@ export function consolidateHorizontalRows(
 				hasDotLeader = true;
 				continue;
 			}
-			if (TRAILING_DOT_LEADER_IN_TEXT_REGEX.test(seg.text)) {
+			if (trailingDotLeaderStart(seg.text) !== undefined) {
 				hasDotLeader = true;
 			}
 			meaningfulSegments.push(seg);

@@ -14,6 +14,7 @@ import {
 import { linkCodeContinuations } from '../nlp/code-structure.ts';
 import { linkParagraphContinuations } from '../nlp/layout-reconstructor.ts';
 import type { NormalizedBBox, PageDocument } from '../types/domain.ts';
+import { resolveFilePath } from '../workspace-path.ts';
 import {
 	applyCodeIndentation,
 	CodeIndentationFindingSchema,
@@ -301,7 +302,7 @@ export class MineruOcrProvider {
 	}
 
 	async renderPageImage({ pdfPath, ...job }: RenderPageImageOptions): Promise<string> {
-		const outputPath = resolve(job.outputPath);
+		const outputPath = resolveFilePath(job.outputPath);
 		await mkdir(dirname(outputPath), { recursive: true });
 		const dir = await mkdtemp(join(dirname(outputPath), '.pdf2epub-render-'));
 		try {

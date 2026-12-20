@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import {
 	type BookManifest,
@@ -11,6 +11,7 @@ import {
 	parseBBox,
 	type TextBlock,
 } from '../types/domain.ts';
+import { resolveWorkspacePath } from '../workspace-path.ts';
 import { createBookMarkdown } from './book-markdown.ts';
 
 const FRONTMATTER_REGEX = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
@@ -310,21 +311,21 @@ export function parsePageDocument(markdown: string): PageDocument {
 }
 
 export function writePageFile(bookDir: string, doc: PageDocument): string {
-	const pagesDir = join(bookDir, 'pages');
+	const pagesDir = resolveWorkspacePath(bookDir, 'pages');
 	mkdirSync(pagesDir, { recursive: true });
-	const filePath = join(pagesDir, formatPageFilename(doc.frontmatter.page));
+	const filePath = resolveWorkspacePath(pagesDir, formatPageFilename(doc.frontmatter.page));
 	writeFileSync(filePath, serializePageDocument(doc), 'utf8');
 	return filePath;
 }
 
 export function readPageFile(bookDir: string, page: number): PageDocument {
-	const filePath = join(bookDir, 'pages', formatPageFilename(page));
+	const filePath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(page));
 	const raw = readFileSync(filePath, 'utf8');
 	return parsePageDocument(raw);
 }
 
 export function loadAllPageDocuments(bookDir: string): PageDocument[] {
-	const pagesDir = join(bookDir, 'pages');
+	const pagesDir = resolveWorkspacePath(bookDir, 'pages');
 	if (!existsSync(pagesDir)) {
 		return [];
 	}
@@ -333,7 +334,7 @@ export function loadAllPageDocuments(bookDir: string): PageDocument[] {
 		.sort();
 
 	return files.map(file => {
-		const raw = readFileSync(join(pagesDir, file), 'utf8');
+		const raw = readFileSync(resolveWorkspacePath(pagesDir, file), 'utf8');
 		return parsePageDocument(raw);
 	});
 }
@@ -365,14 +366,14 @@ export function computeBookStats(docs: readonly PageDocument[]): BookStats {
 }
 
 export function writeBookManifest(bookDir: string, manifest: BookManifest): string {
-	const manifestPath = join(bookDir, 'book.json');
+	const manifestPath = resolveWorkspacePath(bookDir, 'book.json');
 	mkdirSync(dirname(manifestPath), { recursive: true });
 	writeFileSync(manifestPath, `${JSON.stringify(manifest, null, '\t')}\n`, 'utf8');
 	return manifestPath;
 }
 
 export function readBookManifest(bookDir: string): BookManifest {
-	const manifestPath = join(bookDir, 'book.json');
+	const manifestPath = resolveWorkspacePath(bookDir, 'book.json');
 	const raw: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'));
 	return BookManifestSchema.parse(raw);
 }

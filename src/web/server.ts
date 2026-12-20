@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
 import { z } from 'zod';
 import { syncWorkspaceCoverageAfterEdit } from '../coverage/provenance.ts';
 import { repairFlaggedBlocks } from '../llm/repair.ts';
@@ -18,6 +17,7 @@ import { type AlternativeOcr, LocalTesseractAlternative } from '../ocr/alternati
 import { createOcrProvider } from '../ocr/index.ts';
 import { resolveTesseractLang } from '../ocr/tesseract-provider.ts';
 import { PAGE_STATUSES } from '../types/domain.ts';
+import { resolveWorkspacePath } from '../workspace-path.ts';
 import { renderMarkdownPreview } from './markdown-preview.ts';
 
 const PreviewBodySchema = z.object({ markdown: z.string() });
@@ -551,12 +551,13 @@ export async function startReviewServer(options: {
 	const port = options.port ?? 4321;
 	const { bookDir } = options;
 	const alternativeOcr =
-		options.alternativeOcr ?? new LocalTesseractAlternative(join(bookDir, '.cache/tesseract'));
+		options.alternativeOcr ??
+		new LocalTesseractAlternative(resolveWorkspacePath(bookDir, '.cache', 'tesseract'));
 	const imageRequests = new Map<number, Promise<string>>();
 
 	async function ensurePageImage(pageNum: number): Promise<string> {
-		const cacheDir = join(bookDir, '.cache/pages');
-		const imgPath = join(cacheDir, `page-${String(pageNum).padStart(4, '0')}.png`);
+		const cacheDir = resolveWorkspacePath(bookDir, '.cache', 'pages');
+		const imgPath = resolveWorkspacePath(cacheDir, `page-${String(pageNum).padStart(4, '0')}.png`);
 		const existing = imageRequests.get(pageNum);
 		if (existing) return existing;
 		if (existsSync(imgPath)) return imgPath;
@@ -615,7 +616,7 @@ export async function startReviewServer(options: {
 				? pathname.slice('/api/figures/'.length)
 				: '';
 			if (req.method === 'GET' && FIGURE_ASSET_NAME.test(figureName)) {
-				const path = join(bookDir, 'pages', 'figures', figureName);
+				const path = resolveWorkspacePath(bookDir, 'pages', 'figures', figureName);
 				if (!existsSync(path)) {
 					sendJson(res, 404, { error: 'Figure file not found' });
 					return;
@@ -651,7 +652,7 @@ export async function startReviewServer(options: {
 					sendJson(res, 400, { error: 'A block ID is required' });
 					return;
 				}
-				const pagePath = join(bookDir, 'pages', formatPageFilename(pageNum));
+				const pagePath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(pageNum));
 				if (!existsSync(pagePath)) {
 					sendJson(res, 404, { error: 'Page not found' });
 					return;
@@ -724,7 +725,7 @@ export async function startReviewServer(options: {
 			if (req.method === 'POST' && pageAcceptMatch?.[1]) {
 				const pageNum = Number.parseInt(pageAcceptMatch[1], 10);
 				const body = AcceptBlockBodySchema.parse(await readJsonBody(req));
-				const pagePath = join(bookDir, 'pages', formatPageFilename(pageNum));
+				const pagePath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(pageNum));
 				const pageDoc = parsePageDocument(readFileSync(pagePath, 'utf8'));
 				const block = pageDoc.blocks.find(candidate => candidate.id === body.blockId);
 
@@ -759,7 +760,7 @@ export async function startReviewServer(options: {
 			const pageMatch = pathname.match(/^\/api\/pages\/(\d+)$/);
 			if (pageMatch?.[1]) {
 				const pageNum = Number.parseInt(pageMatch[1], 10);
-				const mdPath = join(bookDir, 'pages', formatPageFilename(pageNum));
+				const mdPath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(pageNum));
 
 				if (req.method === 'GET') {
 					const rawMd = readFileSync(mdPath, 'utf8');

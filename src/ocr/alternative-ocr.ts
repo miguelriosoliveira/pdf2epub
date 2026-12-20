@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createWorker } from 'tesseract.js';
 import type { NormalizedBBox } from '../types/domain.ts';
+import { resolveFilePath } from '../workspace-path.ts';
 import { resolveTesseractLang } from './tesseract-provider.ts';
 
 export interface AlternativeOcr {
@@ -25,7 +26,7 @@ interface AlternativeWorker {
 type AlternativeWorkerFactory = (language: string, cacheDir: string) => Promise<AlternativeWorker>;
 
 function pngDimensions(path: string): { width: number; height: number } {
-	const image = readFileSync(path);
+	const image = readFileSync(resolveFilePath(path));
 	const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 	if (
 		image.length < 24 ||
@@ -52,7 +53,7 @@ export class LocalTesseractAlternative implements AlternativeOcr {
 		workerFactory: AlternativeWorkerFactory = (language, path) =>
 			createWorker(language, 1, { cachePath: path }),
 	) {
-		this.cacheDir = cacheDir;
+		this.cacheDir = resolveFilePath(cacheDir);
 		this.workerFactory = workerFactory;
 	}
 
@@ -90,7 +91,7 @@ export class LocalTesseractAlternative implements AlternativeOcr {
 			);
 			if (right <= left || bottom <= top) throw new Error('Invalid alternative OCR region');
 			const worker = await this.getWorker(options.language);
-			const result = await worker.recognize(options.imagePath, {
+			const result = await worker.recognize(resolveFilePath(options.imagePath), {
 				rectangle: { left, top, width: right - left, height: bottom - top },
 			});
 			return result.data.text.trim();

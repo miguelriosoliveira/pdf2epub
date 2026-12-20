@@ -16,6 +16,13 @@ const OFFLINE_ENV = {
 	TRANSFORMERS_OFFLINE: '1',
 };
 
+function processArgument(value: string, label: string): string {
+	if (value.length === 0 || value.includes('\0') || /[\r\n]/.test(value)) {
+		throw new Error(`${label} must be a non-empty single-line process argument`);
+	}
+	return value;
+}
+
 export class LocalOcrProcessError extends Error {
 	readonly exitCode: number | null;
 	readonly stdout: string;
@@ -42,7 +49,12 @@ export function runLocalOcr(
 	options: { showProgress?: boolean; downloadModels?: boolean } = {},
 ): Promise<string> {
 	return new Promise((resolve, reject) => {
-		const child = spawn(executable, args, {
+		const safeExecutable = processArgument(executable, 'Executable');
+		const safeArgs = args.map((argument, index) =>
+			processArgument(argument, `Argument ${index + 1}`),
+		);
+		const child = spawn(safeExecutable, safeArgs, {
+			shell: false,
 			env: {
 				...process.env,
 				...LOCAL_MODEL_ENV,
@@ -62,9 +74,12 @@ export function runLocalOcr(
 		});
 		child.once('error', error =>
 			reject(
-				new Error(`Could not start ${label} (${executable}). See the README for local OCR setup.`, {
-					cause: error,
-				}),
+				new Error(
+					`Could not start ${label} (${safeExecutable}). See the README for local OCR setup.`,
+					{
+						cause: error,
+					},
+				),
 			),
 		);
 		child.once('close', (code, signal) => {
