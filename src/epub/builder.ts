@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import JSZip from 'jszip';
 import { parsePackagedEpub } from '../coverage/packaging.ts';
 import {
@@ -27,6 +27,7 @@ import {
 } from '../nlp/figure-detector.ts';
 import { isTocEntryLine, TOC_ENTRY_LINE_REGEX } from '../nlp/layout-reconstructor.ts';
 import type { BookManifest, PageDocument } from '../types/domain.ts';
+import { resolveWorkspacePath } from '../workspace-path.ts';
 
 const bookMarkdown = createBookMarkdown();
 
@@ -724,7 +725,7 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 
 	if (hasBookCover) {
 		zip.file('OEBPS/cover.xhtml', renderCoverXhtml(manifest.language), { compression: 'DEFLATE' });
-		const coverDiskPath = join(options.bookDir, 'pages', BOOK_COVER_ASSET_PATH);
+		const coverDiskPath = resolveWorkspacePath(options.bookDir, 'pages', BOOK_COVER_ASSET_PATH);
 		if (existsSync(coverDiskPath)) {
 			const coverBytes = readFileSync(coverDiskPath);
 			expectedAssets.set('OEBPS/images/cover.png', coverBytes);
@@ -734,7 +735,7 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		}
 	}
 	for (const figurePath of figurePaths) {
-		const figDiskPath = join(options.bookDir, 'pages', figurePath);
+		const figDiskPath = resolveWorkspacePath(options.bookDir, 'pages', figurePath);
 		if (existsSync(figDiskPath)) {
 			const figBytes = readFileSync(figDiskPath);
 			expectedAssets.set(`OEBPS/${figurePath}`, figBytes);

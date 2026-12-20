@@ -3,6 +3,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { escapeXml } from '../markdown/html-table.ts';
 import type { PageDocument } from '../types/domain.ts';
+import { resolveWorkspacePath } from '../workspace-path.ts';
 import type { CoverageDisposition, CoverageRegion } from './model.ts';
 import type { PackagedEpubVerificationResult } from './packaging.ts';
 import { inspectWorkspaceCoverage, type WorkspaceCoverageInspection } from './provenance.ts';
@@ -1105,7 +1106,7 @@ export function renderDraftNoticeXhtml(notice: DraftNoticeEntry): string {
  * This file is strictly a derived summary and is NEVER read as authority for publication.
  */
 export function writeCoverageReport(bookDir: string, report: CoverageReport): string {
-	const reportPath = join(bookDir, 'coverage', 'report.json');
+	const reportPath = resolveWorkspacePath(bookDir, 'coverage', 'report.json');
 	mkdirSync(dirname(reportPath), { recursive: true });
 	const tmp = join(dirname(reportPath), `.report-${randomUUID()}.tmp`);
 	try {
