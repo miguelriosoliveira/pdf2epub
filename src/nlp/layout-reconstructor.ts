@@ -465,13 +465,13 @@ function trailingHyphenWord(text: string): { prefix: string; hyphenIndex: number
 }
 
 function isAsciiLetter(char: string): boolean {
-	const code = char.charCodeAt(0);
+	const code = char.codePointAt(0) ?? 0;
 	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
 function startsWithTwoLowercaseLetters(text: string): boolean {
-	const first = text.charCodeAt(0);
-	const second = text.charCodeAt(1);
+	const first = text.codePointAt(0) ?? 0;
+	const second = text.codePointAt(1) ?? 0;
 	return first >= 97 && first <= 122 && second >= 97 && second <= 122;
 }
 
