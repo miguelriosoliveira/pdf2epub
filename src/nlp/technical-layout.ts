@@ -41,7 +41,7 @@ function groupRows(lines: readonly OcrLine[], medianHeight: number): OcrRow[] {
 	const rows: OcrRow[] = [];
 	for (const line of sorted) {
 		const centerY = lineCenterY(line);
-		const previous = rows[rows.length - 1];
+		const previous = rows.at(-1);
 		if (previous && Math.abs(centerY - previous.centerY) <= medianHeight * 0.65) {
 			previous.lines.push(line);
 			previous.centerY =
@@ -71,7 +71,9 @@ function makeStructuredBlock(
 
 function isCodeLine(text: string): boolean {
 	const trimmed = text.trim();
-	return CODE_MARKER_REGEX.test(trimmed) || /^\/\*.*\*\/$/.test(trimmed) || /^\/\//.test(trimmed);
+	return (
+		CODE_MARKER_REGEX.test(trimmed) || /^\/\*.*\*\/$/.test(trimmed) || trimmed.startsWith('//')
+	);
 }
 
 function stripCodeLineNumber(text: string): string {
@@ -189,8 +191,7 @@ function createTableBlock(
 			continue;
 		}
 		const headerLines = [...header.lines].sort((a, b) => a.bbox.x - b.bbox.x);
-		const headerSpan =
-			(headerLines[headerLines.length - 1]?.bbox.x ?? 0) - (headerLines[0]?.bbox.x ?? 0);
+		const headerSpan = (headerLines.at(-1)?.bbox.x ?? 0) - (headerLines[0]?.bbox.x ?? 0);
 		if (headerSpan < 0.3 || headerLines.some(line => line.bbox.width > 0.25)) {
 			continue;
 		}
@@ -237,7 +238,7 @@ function createTableBlock(
 					}
 				}
 				const value = (cells[nearest] ? `${cells[nearest]} ` : '') + line.text.trim();
-				cells[nearest] = value.replace(/\|/g, '\\|');
+				cells[nearest] = value.replaceAll('|', String.raw`\|`);
 			}
 			if (cells.length >= 2 && !cells[0] && /^\d+$/.test(cells[1] ?? '')) {
 				const layerLine = page.textLayerLines?.find(line => {
@@ -396,8 +397,8 @@ function createCodeBlocks(
 		});
 	const groups: OcrLine[][] = [];
 	for (const line of [...codeLines].sort((a, b) => lineCenterY(a) - lineCenterY(b))) {
-		const group = groups[groups.length - 1];
-		const previous = group?.[group.length - 1];
+		const group = groups.at(-1);
+		const previous = group?.at(-1);
 		const verticalGap = previous
 			? line.bbox.y - (previous.bbox.y + previous.bbox.height)
 			: Number.POSITIVE_INFINITY;

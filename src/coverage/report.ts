@@ -1172,8 +1172,8 @@ export function formatCoverageCliSummary(report: CoverageReport): string {
 				? 'incomplete (draft-only)'
 				: 'blocked (invalid package)';
 
-	lines.push(`[pdf2epub] Coverage status: ${statusLabel}`);
 	lines.push(
+		`[pdf2epub] Coverage status: ${statusLabel}`,
 		`[pdf2epub] Scope: ${summary.pagesTotal} page(s) (${summary.pagesCovered} covered), ${summary.chapterCount} chapter(s)`,
 	);
 
@@ -1182,8 +1182,6 @@ export function formatCoverageCliSummary(report: CoverageReport): string {
 			`[pdf2epub] Accounted-for regions: ${summary.accountedForRegions}/${summary.totalRegions}` +
 				` (verified=${summary.dispositionCounts.verified}, preserved=${summary.dispositionCounts.preserved},` +
 				` excluded=${summary.dispositionCounts.excluded}, user-modified=${summary.dispositionCounts['user-modified']})`,
-		);
-		lines.push(
 			`[pdf2epub] Categories: verified recoveries=${summary.verifiedRecoveries}, image regions=${summary.preservedImageRegions},` +
 				` acknowledged edits=${summary.acknowledgedEdits}, OCR flags=${summary.ocrFlaggedBlocks} (separate from coverage)`,
 		);

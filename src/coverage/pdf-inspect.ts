@@ -112,7 +112,9 @@ function clamp01(value: number): number {
 	return Math.min(1, Math.max(0, value));
 }
 
-function normalizeRotation(raw: number): 0 | 90 | 180 | 270 {
+type PdfRotation = 0 | 90 | 180 | 270;
+
+function normalizeRotation(raw: number): PdfRotation {
 	const normalized = (((Math.round(raw / 90) * 90) % 360) + 360) % 360;
 	if (normalized === 90 || normalized === 180 || normalized === 270) return normalized;
 	return 0;
@@ -235,7 +237,7 @@ function parseNumberBox(
 	dict: string,
 	key: string,
 ): readonly [number, number, number, number] | undefined {
-	const regex = new RegExp(`\\/${key}\\s*\\[\\s*([^\\]]+)\\]`);
+	const regex = new RegExp(String.raw`/${key}\s*\[\s*([^\]]+)\]`);
 	const match = dict.match(regex);
 	if (!match?.[1]) return undefined;
 	const nums = match[1].trim().split(/\s+/).map(Number);
@@ -400,7 +402,7 @@ function decodePdfLiteralString(raw: string): string {
 							i++;
 						} else break;
 					}
-					out += String.fromCharCode(Number.parseInt(oct, 8));
+					out += String.fromCodePoint(Number.parseInt(oct, 8));
 				} else {
 					out += next;
 				}
@@ -477,7 +479,7 @@ function tokenizeContentStream(stream: string): Token[] {
 			if (hex.length % 2 === 1) hex += '0';
 			let decoded = '';
 			for (let h = 0; h < hex.length; h += 2) {
-				decoded += String.fromCharCode(Number.parseInt(hex.slice(h, h + 2), 16));
+				decoded += String.fromCodePoint(Number.parseInt(hex.slice(h, h + 2), 16));
 			}
 			return { type: 'string', value: decoded };
 		}

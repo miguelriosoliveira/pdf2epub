@@ -782,7 +782,7 @@ function rebuildSelectedRelationships(pages: PageLayoutResult[]): void {
 		const prev = okPages[i];
 		const next = okPages[i + 1];
 		if (!prev || !next || next.page !== prev.page + 1) continue;
-		const lastPrev = prev.meaningfulRegions[prev.meaningfulRegions.length - 1];
+		const lastPrev = prev.meaningfulRegions.at(-1);
 		const firstNext = next.meaningfulRegions[0];
 		if (!lastPrev || !firstNext) continue;
 
@@ -1032,7 +1032,7 @@ export function classifyBookLayout(
 		// Record layout section over post-exclusion body columns, never merging
 		// across uninspected page gaps.
 		const colCount = countBodyColumns(meaningfulRegions);
-		const prevSec = sections[sections.length - 1];
+		const prevSec = sections.at(-1);
 		const contiguousSameLayout =
 			prevSec !== undefined &&
 			pageNumber === prevSec.endPage + 1 &&

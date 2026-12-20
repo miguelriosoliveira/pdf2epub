@@ -503,7 +503,7 @@ describe('Bidirectional source/output reconciliation (01.06)', () => {
 		);
 
 		// Generated items were recognized as generated, NOT flagged as unsupported book text...
-		expect(res.generatedLocations.length).toBe(3);
+		expect(res.generatedLocations).toHaveLength(3);
 		expect(res.outputFindings).toEqual([]);
 		// ...and they CANNOT satisfy the missing body paragraph!
 		expect(res.regions[0]?.disposition.state).toBe('missing');

@@ -269,7 +269,7 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 
 		expect(summarizePage(full, 2).printedLabel).toBe('i');
 		expect(summarizePage(full, 3).printedLabel).toBe('ii');
-		expect(full.profile.printedPages.length).toBe(14);
+		expect(full.profile.printedPages).toHaveLength(14);
 
 		expect(full.profile.sections.map(s => [s.startPage, s.endPage, s.columnCount])).toEqual([
 			[1, 9, 1],
@@ -289,7 +289,7 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		}
 
 		const p16 = full.pages.find(p => p.page === 16);
-		expect(p16?.status === 'ok').toBe(true);
+		expect(p16?.status).toBe('ok');
 		if (p16?.status === 'ok') {
 			expect(p16.meaningfulRegions).toEqual([]);
 			expect(p16.excludedRegions.some(e => e.decision.category === 'binding-mark')).toBe(true);
@@ -345,7 +345,7 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 
 		const result = await analyzeBookLayout(pdf);
 		const p3 = result.pages[2];
-		expect(p3?.status === 'ok').toBe(true);
+		expect(p3?.status).toBe('ok');
 		if (p3?.status === 'ok') {
 			expect(p3.excludedRegions.map(e => e.decision.category).sort()).toEqual([
 				'folio',
@@ -355,7 +355,7 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		}
 
 		const p4 = result.pages[3];
-		expect(p4?.status === 'ok').toBe(true);
+		expect(p4?.status).toBe('ok');
 		if (p4?.status === 'ok') {
 			expect(p4.meaningfulRegions).toEqual([]);
 			expect(p4.excludedRegions.map(e => e.decision.category).sort()).toEqual([
@@ -379,14 +379,14 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		expect(summarizePage(signalsRange, 2)).toEqual(summarizePage(signalsFull, 2));
 
 		const sigP1 = signalsFull.pages[0];
-		expect(sigP1?.status === 'ok').toBe(true);
+		expect(sigP1?.status).toBe('ok');
 		if (sigP1?.status === 'ok') {
 			expect(sigP1.meaningfulRegions).toEqual([]);
 			expect(sigP1.excludedRegions).toHaveLength(3);
 			expect(sigP1.blankPageExclusion?.category).toBe('blank-paper');
 		}
 		const sigP2 = signalsFull.pages[1];
-		expect(sigP2?.status === 'ok').toBe(true);
+		expect(sigP2?.status).toBe('ok');
 		if (sigP2?.status === 'ok') {
 			expect(sigP2.meaningfulRegions).toHaveLength(1);
 			expect(sigP2.meaningfulRegions[0]?.ambiguous).toBe(true);

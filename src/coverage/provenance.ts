@@ -283,12 +283,10 @@ export function captureOcrBatchProvenance(options: {
 
 			const observations: CapturedObservation[] = [];
 			if (bboxMeasured) {
-				const rawText =
-					isCover || isFigure
-						? block.text
-						: overlappingOcrLines.length > 0
-							? overlappingOcrLines.map(line => line.text).join('\n')
-							: block.text;
+				let rawText = block.text;
+				if (!isCover && !isFigure && overlappingOcrLines.length > 0) {
+					rawText = overlappingOcrLines.map(line => line.text).join('\n');
+				}
 				observations.push({
 					source: options.engine,
 					version,
@@ -893,7 +891,7 @@ export async function persistOcrProvenance(
 
 function normalizeForMatch(text: string): string {
 	return text
-		.replace(/\r\n/g, '\n')
+		.replaceAll('\r\n', '\n')
 		.replace(/[ \t]+/g, ' ')
 		.trim();
 }
@@ -1125,7 +1123,8 @@ export function reconcileWorkspaceEdits(
 			if (baseline === null) return false;
 			if (region.kind === 'code') {
 				return (
-					baseline.replace(/\r\n/g, '\n').trimEnd() === blockText.replace(/\r\n/g, '\n').trimEnd()
+					baseline.replaceAll('\r\n', '\n').trimEnd() ===
+					blockText.replaceAll('\r\n', '\n').trimEnd()
 				);
 			}
 			return normalizeForMatch(baseline) === normalizeForMatch(blockText);

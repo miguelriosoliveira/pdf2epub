@@ -129,7 +129,7 @@ export function sanitizeHtmlTable(
 			cells += 1;
 			for (const attr of ['rowspan', 'colspan']) {
 				const match = tag[3]?.match(
-					new RegExp(`\\s${attr}\\s*=\\s*(?:"(\\d+)"|'(\\d+)'|(\\d+)(?=\\s|$))`, 'i'),
+					new RegExp(String.raw`\s${attr}\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+)(?=\s|$))`, 'i'),
 				);
 				const span = Number(match?.[1] ?? match?.[2] ?? match?.[3]);
 				if (Number.isSafeInteger(span) && span > 0 && span <= 1000) spans += ` ${attr}="${span}"`;

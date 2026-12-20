@@ -7,9 +7,7 @@ import type { RawReconstructedBlock } from './layout-reconstructor.ts';
 let cachedSpellChecker: NSpellInstance | null = null;
 
 function getSpellChecker(): NSpellInstance {
-	if (!cachedSpellChecker) {
-		cachedSpellChecker = nspell(dictionaryEn);
-	}
+	cachedSpellChecker ??= nspell(dictionaryEn);
 	return cachedSpellChecker;
 }
 
@@ -53,7 +51,7 @@ const ALLOWED_ALPHANUMERIC_TOKENS = new Set([
 
 const VALID_SINGLE_LETTER_WORDS = new Set(['a', 'A', 'i', 'I', 'o', 'O', 'Θ', 'θ', 'Ω', 'ω']);
 
-const DIGIT_INSIDE_WORD_REGEX = /\b[A-Za-z]+[0-9]+[A-Za-z0-9]*\b|\b[0-9]+[A-Za-z]+[0-9]+\b/g;
+const DIGIT_INSIDE_WORD_REGEX = /\b[A-Za-z]+\d+[A-Za-z\d]*\b|\b\d+[A-Za-z]+\d+\b/g;
 const STRAY_OCR_NOISE_REGEX = /[~^§¤¦¨´¸¬°±]|\|{2,}|(?<=[a-z])\|(?=[a-z])/g;
 const IMPOSSIBLE_CONSONANTS_REGEX = /\b[A-Za-z]*[bcdfghjklmnpqrstvwxz]{6,}[A-Za-z]*\b/gi;
 const REPEATED_PUNCTUATION_REGEX = /(?:[,;:]{2,}|[!?]{4,}|\.{4,})/g;
@@ -171,7 +169,7 @@ export function isWordLexicallyValid(
 		return VALID_SINGLE_LETTER_WORDS.has(rawWord) || /^[A-Z]$/.test(rawWord);
 	}
 
-	const normalizedApostrophe = rawWord.replace(/’/g, "'");
+	const normalizedApostrophe = rawWord.replaceAll('’', "'");
 	const strippedPossessive = normalizedApostrophe.replace(/'s$/i, '');
 	const lower = strippedPossessive.toLowerCase();
 

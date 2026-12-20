@@ -987,7 +987,7 @@ describe('verifyPackagedEpub — hardening edge cases', () => {
 				inventory: fixture.inventory,
 			});
 			expect(leakRes.packageStatus).toBe('invalid');
-			expect(leakRes.packageErrors.filter(e => e.code === 'PRIVATE_PROVENANCE_LEAK').length).toBe(
+			expect(leakRes.packageErrors.filter(e => e.code === 'PRIVATE_PROVENANCE_LEAK')).toHaveLength(
 				2,
 			);
 

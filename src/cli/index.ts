@@ -88,7 +88,7 @@ function inferBookMetadataFromFilename(pdfPath: string): { title: string; author
 	const name = basename(pdfPath, extname(pdfPath));
 	const parts = name.split(/\s+-\s+/);
 	if (parts.length >= 2) {
-		const author = parts[parts.length - 1]?.trim() || 'Unknown Author';
+		const author = parts.at(-1)?.trim() || 'Unknown Author';
 		const title = parts.slice(0, -1).join(' - ').trim() || name;
 		return { title, author };
 	}

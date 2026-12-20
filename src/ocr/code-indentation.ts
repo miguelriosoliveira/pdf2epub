@@ -172,8 +172,10 @@ function restoreIndentation(
 		const body = error(candidate) + fit.pitch * 0.7 < error(text) ? candidate : text;
 		if (body.trimEnd().length >= 8 && error(body) > width * 0.15) return undefined;
 		// Wrapped signatures and expressions align to arguments, not brace levels.
-		if (/(?:,|&&|\|\|)$/.test(lines[index - 1] ?? '')) continue;
-		const comment = /^\* /.test(text) ? 1 : 0;
+		const previousLine = lines[index - 1] ?? '';
+		if (previousLine.endsWith(',') || previousLine.endsWith('&&') || previousLine.endsWith('||'))
+			continue;
+		const comment = text.startsWith('* ') ? 1 : 0;
 		const column = offset - comment * fit.pitch;
 		const level = Math.round(column / fit.step);
 		if (level < 0 || Math.abs(column - level * fit.step) > fit.tolerance) return undefined;
@@ -355,7 +357,7 @@ export function applyCodeIndentation(
 		const currentText = restoreIndentation(right, fit);
 		if (!previousText || !currentText) continue;
 		if (left.intro && before.introRegion) {
-			previous.blocks.splice(previous.blocks.length - 1, 0, {
+			previous.blocks.splice(-1, 0, {
 				...previousCode,
 				id: `${previousCode.id}-intro`,
 				kind: 'paragraph',

@@ -54,8 +54,7 @@ function clamp01(value: number): number {
 
 function estimateBackground(pixels: Uint8Array): number {
 	const hist = new Uint32Array(256);
-	for (let i = 0; i < pixels.length; i++) {
-		const v = pixels[i] ?? 255;
+	for (const v of pixels) {
 		hist[v] = (hist[v] ?? 0) + 1;
 	}
 	let bestLevel = 255;

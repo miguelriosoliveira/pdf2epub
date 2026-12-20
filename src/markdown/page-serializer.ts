@@ -31,7 +31,7 @@ export function formatPageFilename(page: number): string {
 }
 
 function escapeAttrValue(value: string): string {
-	return value.replace(/"/g, "'").replace(/-->/g, '--');
+	return value.replaceAll('"', "'").replaceAll('-->', '--');
 }
 
 function renderBlockMarkdown(block: TextBlock): string {
