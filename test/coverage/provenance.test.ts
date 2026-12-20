@@ -1456,6 +1456,13 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 			],
 		});
 
+		// Mark region verified before stylesheet-only rebuilds under mandatory publication policy
+		const verifiedPage = structuredClone(saved.pages[0]);
+		if (verifiedPage?.regions[0]) {
+			verifiedPage.regions[0].disposition = { state: 'verified', evidence: 'matched-control' };
+			writeCoveragePage(bookDir, saved.manifest, verifiedPage);
+		}
+
 		const epub1 = join(bookDir, 'style-a.epub');
 		const epub2 = join(bookDir, 'style-b.epub');
 		const res1 = await buildEpubFromWorkspace({

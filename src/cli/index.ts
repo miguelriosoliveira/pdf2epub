@@ -9,7 +9,8 @@ import {
 	persistOcrProvenance,
 	verifyLegacyWorkspaceFromSource,
 } from '../coverage/provenance.ts';
-import { buildEpubFromWorkspace } from '../epub/builder.ts';
+import { formatCoverageCliSummary, generateWorkspaceCoverageReport } from '../coverage/report.ts';
+import { buildEpubFromWorkspace, stitchPagesAndGroupChapters } from '../epub/builder.ts';
 import {
 	collectFlaggedCandidates,
 	estimateLlmRepairCost,
@@ -432,37 +433,69 @@ export function createCliProgram(): Command {
 		});
 
 	program
+		.command('report')
+		.description('Write local derived coverage/report.json and print a concise coverage summary')
+		.argument('<bookDir>', 'Path to book workspace directory')
+		.action((bookDirArg: string) => {
+			const bookDir = resolve(bookDirArg);
+			const manifest = readBookManifest(bookDir);
+			const pages = loadAllPageDocuments(bookDir);
+			const { chapters } = stitchPagesAndGroupChapters(pages, manifest.title);
+			const { evaluation, reportPath } = generateWorkspaceCoverageReport(bookDir, pages, {
+				chapterCount: chapters.length,
+				writeToDisk: true,
+			});
+			console.log(formatCoverageCliSummary(evaluation.report));
+			if (reportPath) {
+				console.log(`[pdf2epub] Derived coverage report written to ${reportPath}`);
+			}
+		});
+
+	program
 		.command('build')
 		.description('Compile reviewed per-page Markdown files into an EPUB 3 archive')
 		.argument('<bookDir>', 'Path to book workspace directory')
 		.requiredOption('-o, --out <epubPath>', 'Output .epub file path')
 		.option(
 			'--allow-unreviewed',
-			'Allow building EPUB even if some pages still have status needs-review',
+			'Allow building legacy EPUB even if some pages still have status needs-review',
 			false,
 		)
-		.action(async (bookDirArg: string, opts: { out: string; allowUnreviewed?: boolean }) => {
-			const result = await buildEpubFromWorkspace({
-				bookDir: resolve(bookDirArg),
-				outputPath: resolve(opts.out),
-				allowUnreviewed: Boolean(opts.allowUnreviewed),
-			});
-			console.log(`[pdf2epub] Built EPUB 3: ${result.outputPath}`);
-			console.log(
-				`[pdf2epub] Compiled ${result.pageCount} page(s) into ${result.chapterCount} chapter(s) (${result.stitchedCrossPageParagraphs} cross-page block(s) stitched).`,
-			);
-			if (result.coverage.status === 'legacy') {
+		.option(
+			'--draft',
+			'Explicitly export an incomplete draft EPUB with accessible notices at unresolved locations',
+			false,
+		)
+		.action(
+			async (
+				bookDirArg: string,
+				opts: { out: string; allowUnreviewed?: boolean; draft?: boolean },
+			) => {
+				const result = await buildEpubFromWorkspace({
+					bookDir: resolve(bookDirArg),
+					outputPath: resolve(opts.out),
+					allowUnreviewed: Boolean(opts.allowUnreviewed),
+					draft: Boolean(opts.draft),
+				});
 				console.log(
-					result.coverage.canVerifyFromSource
-						? `[pdf2epub] Coverage: legacy workspace exported as unverified. Run "pdf2epub verify ${resolve(bookDirArg)}" for non-destructive verification.`
-						: '[pdf2epub] Coverage: legacy workspace exported as unverified.',
+					result.isDraft
+						? `[pdf2epub] Built INCOMPLETE DRAFT EPUB 3: ${result.outputPath}`
+						: `[pdf2epub] Built EPUB 3: ${result.outputPath}`,
 				);
-			} else if (result.coverage.status === 'damaged') {
-				console.log(`[pdf2epub] Coverage: damaged store (${result.coverage.details})`);
-			} else if (result.coverage.unverified) {
-				console.log(`[pdf2epub] Coverage: unverified (${result.coverage.status}).`);
-			}
-		});
+				console.log(
+					`[pdf2epub] Compiled ${result.pageCount} page(s) into ${result.chapterCount} chapter(s) (${result.stitchedCrossPageParagraphs} cross-page block(s) stitched).`,
+				);
+				console.log(formatCoverageCliSummary(result.report));
+				if (result.coverage.status === 'legacy' && result.coverage.canVerifyFromSource) {
+					console.log(
+						`[pdf2epub] Run "pdf2epub verify ${resolve(bookDirArg)}" for non-destructive verification.`,
+					);
+				}
+				if (result.reportPath) {
+					console.log(`[pdf2epub] Derived coverage report: ${result.reportPath}`);
+				}
+			},
+		);
 
 	return program;
 }
