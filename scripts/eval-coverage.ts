@@ -26,7 +26,11 @@ import {
 	verifyRenderBuffersBounded,
 } from '../src/coverage/metrics.ts';
 import { verifyPackagedEpub } from '../src/coverage/packaging.ts';
-import { COVERAGE_VERIFIER_VERSION, computePageContentDigest } from '../src/coverage/provenance.ts';
+import {
+	COVERAGE_VERIFIER_VERSION,
+	computePageContentDigest,
+	ENGINE_CAPABILITIES,
+} from '../src/coverage/provenance.ts';
 import { coordinateLocalRecovery } from '../src/coverage/recovery.ts';
 import {
 	fingerprint,
@@ -254,7 +258,7 @@ export async function runOfflineQualification(options?: {
 	// 5) Render buffer bound proof (page-by-page cap vs unbounded full-book renders)
 	const renderBufferBound = await verifyRenderBuffersBounded({
 		pdfPath: resolve(FIXTURES_DIR, 'notes.pdf'),
-		maxBufferBytes: 256 * 1024,
+		maxBufferBytes: 2 * 1024 * 1024,
 		simulatedWidth: 800,
 		simulatedHeight: 1000,
 	});
@@ -325,7 +329,7 @@ export async function runOfflineQualification(options?: {
 					continuesToNext: false,
 				},
 				blocks: [
-					mkBlock('p1-b1', 'heading', '# Field notes', refById.title.bbox),
+					mkBlock('p1-b1', 'heading', refById.title.lines.join('\n'), refById.title.bbox),
 					mkBlock('p1-b2', 'paragraph', refById.left.lines.join('\n'), refById.left.bbox),
 					mkBlock('p1-b3', 'paragraph', refById.right.lines.join('\n'), refById.right.bbox),
 					mkBlock('p1-b4', 'paragraph', refById.first.lines.join('\n'), refById.first.bbox),
@@ -458,7 +462,7 @@ export async function runOfflineQualification(options?: {
 					pdfSha256: notesInvDoc.pdfSha256,
 					selectedPages: notesInv.selectedPages,
 					engine: 'mineru' as const,
-					engineVersion: 'mineru-standard-2.0',
+					engineVersion: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
 					configSha256: fingerprint('bench'),
 					verifierVersion: COVERAGE_VERIFIER_VERSION,
 				};
@@ -527,7 +531,7 @@ export async function runOfflineQualification(options?: {
 								observations: [
 									{
 										source: 'mineru',
-										version: 'mineru-standard-2.0',
+										version: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
 										bbox: req.region.bbox,
 										text: req.region.lines.map(l => l.nativeText ?? '').join('\n'),
 									},

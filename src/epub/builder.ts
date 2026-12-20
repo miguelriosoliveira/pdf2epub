@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import JSZip from 'jszip';
+import { refreshWorkspaceEvidenceFromSource } from '../coverage/evidence.ts';
 import {
 	inspectWorkspaceCoverage,
 	type WorkspaceCoverageInspection,
@@ -647,6 +648,18 @@ const DEFAULT_STYLES_CSS = [
 ].join('\n');
 
 export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise<BuildEpubResult> {
+	const initialCoverage = inspectWorkspaceCoverage(options.bookDir);
+	const needsCanonicalInventoryMigration =
+		initialCoverage.status === 'damaged' &&
+		initialCoverage.details.startsWith('Canonical source inventory is ');
+	if (initialCoverage.status === 'current' || needsCanonicalInventoryMigration) {
+		const refreshed = await refreshWorkspaceEvidenceFromSource(options.bookDir, {
+			preferPersistedInventory: true,
+		});
+		if (!refreshed.ok) {
+			throw new Error(`Could not refresh current coverage evidence: ${refreshed.details}`);
+		}
+	}
 	const manifest = readBookManifest(options.bookDir);
 	const pages = loadAllPageDocuments(options.bookDir);
 

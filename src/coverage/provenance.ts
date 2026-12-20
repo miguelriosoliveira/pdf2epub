@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -13,6 +14,7 @@ import {
 	BOOK_COVER_ASSET_PATH,
 	figureAssetPathFromMarkdown,
 	isBookCoverMarkdown,
+	isRasterizedEquationMarkdown,
 } from '../nlp/figure-detector.ts';
 import type {
 	BookManifest,
@@ -47,6 +49,21 @@ import {
 
 export const COVERAGE_VERIFIER_VERSION = '0.1.0';
 
+function installedPackageVersion(name: string): string {
+	try {
+		const raw: unknown = createRequire(import.meta.url)(`${name}/package.json`);
+		const parsed = z.object({ version: z.string().min(1) }).safeParse(raw);
+		return parsed.success ? parsed.data.version : 'unknown';
+	} catch {
+		return 'unknown';
+	}
+}
+
+const VISION_ADAPTER_SHA256 = fingerprint(
+	readFileSync(new URL('../ocr/vision-provider.ts', import.meta.url)),
+);
+const TESSERACT_PACKAGE_VERSION = installedPackageVersion('tesseract.js');
+
 export const MARKDOWN_PLACEHOLDER_BBOX: NormalizedBBox = {
 	x: 0,
 	y: 0,
@@ -78,15 +95,15 @@ export const ENGINE_CAPABILITIES: Readonly<Record<OcrEngine, EngineVerificationC
 	mineru: {
 		engine: 'mineru',
 		integrated: true,
-		defaultEngineVersion: 'mineru-standard-2.0',
+		defaultEngineVersion: 'mineru-kit:unknown;checkpoint:unknown',
 		supportedCapabilities: ['block-bounds', 'secondary-ocr', 'figure-crops'],
 		missingCapabilities: ['line-bounds', 'native-text-layer'],
-		secondarySources: ['glm-ocr'],
+		secondarySources: ['glm-ocr:model=unknown'],
 	},
 	'macos-vision': {
 		engine: 'macos-vision',
 		integrated: true,
-		defaultEngineVersion: 'macos-vision-1.0',
+		defaultEngineVersion: `macos-vision:unknown;adapter-sha256:${VISION_ADAPTER_SHA256}`,
 		supportedCapabilities: ['block-bounds', 'line-bounds', 'figure-crops', 'native-text-layer'],
 		missingCapabilities: ['secondary-ocr'],
 		secondarySources: ['text-layer'],
@@ -94,7 +111,7 @@ export const ENGINE_CAPABILITIES: Readonly<Record<OcrEngine, EngineVerificationC
 	tesseract: {
 		engine: 'tesseract',
 		integrated: true,
-		defaultEngineVersion: 'tesseract-1.0',
+		defaultEngineVersion: `tesseract.js:${TESSERACT_PACKAGE_VERSION};traineddata:unknown`,
 		supportedCapabilities: ['block-bounds', 'line-bounds'],
 		missingCapabilities: ['secondary-ocr', 'figure-crops', 'native-text-layer'],
 		secondarySources: [],
@@ -113,6 +130,25 @@ export function getEngineCapabilities(engine: string): EngineVerificationCapabil
 		missingCapabilities: [...ALL_CAPABILITIES],
 		secondarySources: [],
 	};
+}
+
+function knownIdentityComponents(identity: string): ReadonlyMap<string, string> {
+	const components = new Map<string, string>();
+	for (const entry of identity.split(';')) {
+		const separator = entry.indexOf(':');
+		if (separator < 1) continue;
+		const key = entry.slice(0, separator);
+		const value = entry.slice(separator + 1);
+		if (value.length > 0 && value !== 'unknown') components.set(key, value);
+	}
+	return components;
+}
+
+function knownEngineIdentityChanged(stored: string, current: string): boolean {
+	const storedComponents = knownIdentityComponents(stored);
+	return [...knownIdentityComponents(current)].some(
+		([key, value]) => storedComponents.get(key) !== value,
+	);
 }
 
 export function isValidMeasuredBBox(
@@ -150,6 +186,8 @@ export interface RecognitionConfigInput {
 export function computeRecognitionConfigSha256(config: RecognitionConfigInput): string {
 	const canonical = {
 		engine: config.engine,
+		engineIdentity: ENGINE_CAPABILITIES[config.engine].defaultEngineVersion,
+		secondaryIdentities: ENGINE_CAPABILITIES[config.engine].secondarySources,
 		language: config.language.trim().toLowerCase(),
 		dpi: config.dpi ?? 220,
 		...(config.engine === 'mineru' ? {} : { layoutProfile: config.layoutProfile ?? 'auto' }),
@@ -185,6 +223,7 @@ export function blockKindToRegionKind(block: TextBlock): CoverageRegion['kind'] 
 	if (block.kind === 'heading') return 'heading';
 	if (block.kind === 'code') return 'code';
 	if (block.kind === 'table') return 'table';
+	if (isRasterizedEquationMarkdown(block.text)) return 'equation';
 	if (figureAssetPathFromMarkdown(block.text) || isBookCoverMarkdown(block.text)) return 'figure';
 	return 'prose';
 }
@@ -294,7 +333,7 @@ export function captureOcrBatchProvenance(options: {
 					const layerBox = unionBBoxes(textLayerLines.map(l => l.bbox)) ?? block.bbox;
 					observations.push({
 						source: 'text-layer',
-						version: 'pdf-text-layer',
+						version: 'pdf-native-text:format-dependent',
 						bbox: layerBox,
 						bboxMeasured: true,
 						text: textLayerLines.map(l => l.text).join('\n'),
@@ -1707,7 +1746,13 @@ export function inspectWorkspaceCoverage(
 		expectedManifest === undefined && bookManifest
 			? bookManifest.scannedPages.filter(p => !storedPageSet.has(p))
 			: [];
-	const manifestStale = manifestStaleByExpected || bookPagesMissingCoverage.length > 0;
+	const capabilities = getEngineCapabilities(storedManifest.engine);
+	const engineIdentityStale = knownEngineIdentityChanged(
+		storedManifest.engineVersion,
+		capabilities.defaultEngineVersion,
+	);
+	const manifestStale =
+		manifestStaleByExpected || bookPagesMissingCoverage.length > 0 || engineIdentityStale;
 
 	if (manifestStale || stalePages.length > 0) {
 		const allStalePages = [
@@ -1729,19 +1774,19 @@ export function inspectWorkspaceCoverage(
 		};
 	}
 
-	const capabilities = getEngineCapabilities(storedManifest.engine);
 	const storedInventory = readSourceInventory(bookDir, storedManifest);
-	if (
-		storedInventory.status !== 'current' &&
-		storedInventory.reason !== 'missing' &&
-		storedInventory.reason !== 'legacy'
-	) {
+	if (storedInventory.status !== 'current') {
 		return {
 			status: 'damaged',
 			isLegacy: false,
 			unverified: true,
-			reason: storedInventory.reason === 'stale' ? 'invalid' : storedInventory.reason,
-			details: `Canonical source inventory is ${storedInventory.reason}.`,
+			reason:
+				storedInventory.reason === 'missing'
+					? 'missing'
+					: storedInventory.reason === 'invalid' || storedInventory.reason === 'stale'
+						? 'invalid'
+						: 'missing',
+			details: `Canonical source inventory is ${storedInventory.reason}; run an explicit source verification migration before publication.`,
 		};
 	}
 	const hasUnverifiedRegion = currentPages.some(p =>

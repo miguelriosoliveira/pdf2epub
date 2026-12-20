@@ -330,9 +330,17 @@ export function figureAssetPath(
 	return `figures/page-${String(page).padStart(4, '0')}-figure-${String(figureIndex + 1).padStart(2, '0')}.${format}`;
 }
 
+export function rasterizedEquationMarkdown(page: number, assetPath: string): string {
+	return `![Equation from page ${page}](${assetPath})`;
+}
+
+export function isRasterizedEquationMarkdown(text: string): boolean {
+	return /^!\[Equation from page \d+\]\(figures\/page-\d{4,}-figure-\d+\.(?:png|jpg)\)$/.test(text);
+}
+
 export function figureAssetPathFromMarkdown(text: string): string | undefined {
 	return text.match(
-		/^!\[Figure from page \d+\]\((figures\/page-\d{4,}-figure-\d+\.(?:png|jpg))\)$/,
+		/^!\[(?:Figure|Equation) from page \d+\]\((figures\/page-\d{4,}-figure-\d+\.(?:png|jpg))\)$/,
 	)?.[1];
 }
 

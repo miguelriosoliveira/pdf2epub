@@ -182,6 +182,50 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 		}
 	});
 
+	it('discards invalid observation bounds without treating the source region as measured evidence', async () => {
+		const ws = createWorkspace([1]);
+		const inventory = makeTwoRegionPage1Inventory();
+		const sourceBox = inventory.regions[1]?.bbox;
+		expect(sourceBox).toBeDefined();
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'transformation',
+			inventory,
+			input: makeMissingSecondRegionInput(),
+			executor: {
+				async runStrategy() {
+					return {
+						observations: [
+							{
+								source: 'invalid-local-ocr',
+								version: 'unknown',
+								bbox: { x: -0.1, y: 0.2, width: 0.5, height: 0.1 },
+								text: 'Unmeasured attempt',
+							},
+						],
+					};
+				},
+			},
+			persistence: ws,
+		});
+		expect(result.regionReports[0]).toMatchObject({
+			finalState: 'missing',
+			attempts: [
+				{
+					outcome: 'verification-failed',
+					nextAction: 'discarded-invalid-unmeasured-observations',
+					observations: [],
+				},
+			],
+		});
+		const persisted = readCoveragePage(ws.bookDir, ws.manifest, 1, ws.pageDigests);
+		expect(persisted.status).toBe('current');
+		if (persisted.status === 'current') {
+			const recovered = persisted.data.regions.find(region => region.id === 'p1-missing');
+			expect(recovered?.observations).toEqual([]);
+			expect(recovered?.recovery[0]?.observations).toEqual([]);
+		}
+	});
+
 	it('simulates success on the 2nd strategy with distinct strategies, widening only on wider-context, and persists 2 attempts', async () => {
 		const ws = createWorkspace([1]);
 		const inventory = makeTwoRegionPage1Inventory();

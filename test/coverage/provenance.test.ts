@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import { refreshWorkspaceEvidenceFromSource } from '../../src/coverage/evidence.ts';
+import { CoverageManifestSchema } from '../../src/coverage/model.ts';
 import {
 	acknowledgeUserModification,
 	captureOcrBatchProvenance,
@@ -16,7 +17,13 @@ import {
 	recordRegionRetry,
 	verifyLegacyWorkspaceFromSource,
 } from '../../src/coverage/provenance.ts';
-import { fingerprint, readCoveragePage, writeCoveragePage } from '../../src/coverage/store.ts';
+import {
+	fingerprint,
+	manifestFingerprint,
+	readCoveragePage,
+	writeCoveragePage,
+	writeSourceInventory,
+} from '../../src/coverage/store.ts';
 import { buildEpubFromWorkspace } from '../../src/epub/builder.ts';
 import {
 	readPageFile,
@@ -942,6 +949,14 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 		expect(unintegrated.integrated).toBe(false);
 		expect(unintegrated.supportedCapabilities).toEqual([]);
 		expect(unintegrated.missingCapabilities.length).toBeGreaterThan(0);
+
+		const mineruIdentity = getEngineCapabilities('mineru').defaultEngineVersion;
+		const visionIdentity = getEngineCapabilities('macos-vision').defaultEngineVersion;
+		const tesseractIdentity = getEngineCapabilities('tesseract').defaultEngineVersion;
+		expect(mineruIdentity).toContain('checkpoint:unknown');
+		expect(visionIdentity).toContain('adapter-sha256:');
+		expect(tesseractIdentity).toMatch(/^tesseract\.js:\d+\.\d+\.\d+;traineddata:unknown$/);
+		expect(visionIdentity).not.toBe('macos-vision-1.0');
 	});
 
 	it('tracks inserts, deletes, reorders, split-listing edits, retries and cleared flags across reloads', async () => {
@@ -1463,6 +1478,20 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 			verifiedPage.regions[0].disposition = { state: 'verified', evidence: 'matched-control' };
 			writeCoveragePage(bookDir, saved.manifest, verifiedPage);
 		}
+		writeSourceInventory(bookDir, saved.manifest, {
+			selectedPages: [2],
+			regions: [
+				{
+					id: 'src-p2-r1',
+					page: 2,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.15, width: 0.8, height: 0.08 },
+					lines: [{ nativeText: 'Body paragraph unaffected by CSS changes.' }],
+					relationships: [],
+				},
+			],
+		});
 
 		const epub1 = join(bookDir, 'style-a.epub');
 		const epub2 = join(bookDir, 'style-b.epub');
@@ -1562,14 +1591,70 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 			}
 		}
 
-		const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir);
+		const migrationInspection = inspectWorkspaceCoverage(bookDir);
+		expect(migrationInspection).toMatchObject({
+			status: 'damaged',
+			isLegacy: false,
+			reason: 'missing',
+			details: expect.stringContaining('Canonical source inventory is missing'),
+		});
+
+		const blankedPage = readPageFile(bookDir, 1);
+		writePageFile(bookDir, { ...blankedPage, blocks: [] });
+		const attemptsByRegion = new Map<string, number>();
+		const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir, {
+			recoveryExecutor: {
+				async runStrategy(request) {
+					attemptsByRegion.set(
+						request.region.id,
+						(attemptsByRegion.get(request.region.id) ?? 0) + 1,
+					);
+					const text = request.region.lines
+						.map(line => line.nativeText ?? '')
+						.filter(Boolean)
+						.join('\n');
+					if (!text) return { observations: [] };
+					const observation = {
+						source: 'test-local-ocr',
+						version: 'deterministic',
+						bbox: request.region.bbox,
+						text,
+					};
+					return {
+						observations: [observation],
+						replacementItems: [
+							{
+								location:
+									request.currentOutputItems[0]?.location ??
+									`recovery:p${request.region.page}:${request.region.id}`,
+								page: request.region.page,
+								order: request.region.order,
+								kind: request.region.kind,
+								bbox: request.region.bbox,
+								bboxMeasured: true,
+								lines: text.split('\n'),
+								text,
+							},
+						],
+					};
+				},
+			},
+		});
 		expect(refreshed.ok).toBe(true);
+		expect(readPageFile(bookDir, 1).blocks.length).toBeGreaterThan(0);
+		expect([...attemptsByRegion.values()].every(attempts => attempts <= 3)).toBe(true);
 		const currentInspection = inspectWorkspaceCoverage(bookDir);
 		expect(currentInspection.status).toBe('current');
 		if (currentInspection.status === 'current') {
 			expect(currentInspection.inventory?.selectedPages).toEqual([1, 3, 4]);
 			expect(currentInspection.inventory?.regions.length).toBeGreaterThan(0);
+			expect(
+				currentInspection.pages.some(page =>
+					page.regions.some(region => region.recovery.length > 0),
+				),
+			).toBe(true);
 		}
+		writeFileSync(join(bookDir, 'pages', 'page-0001.md'), pageMdBefore);
 
 		// 3) Damaged new store (corrupt manifest OR deleted coverage/) is NEVER treated as legacy!
 		writeFileSync(join(bookDir, 'coverage', 'manifest.json'), '{ corrupt json');
@@ -1988,5 +2073,59 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 				expect(link.fromKind).toBe('caption');
 			}
 		}
+	});
+
+	it('marks coverage stale when a known engine identity changes', async () => {
+		const bookDir = createTempDir();
+		writePageFile(bookDir, {
+			frontmatter: {
+				page: 1,
+				status: 'reviewed',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'p1-b1',
+					kind: 'heading',
+					headingLevel: 1,
+					text: 'Field Notes',
+					bbox: MARKDOWN_PLACEHOLDER_BBOX,
+					confidence: {
+						composite: 1,
+						ocr: 1,
+						dictionary: 1,
+						garble: 1,
+						flagged: false,
+						reasons: [],
+					},
+				},
+			],
+		});
+		makeBookManifest(bookDir, NOTES_PDF, [1], 'tesseract');
+		const verified = await verifyLegacyWorkspaceFromSource(bookDir);
+		expect(verified.ok).toBe(true);
+		if (!verified.ok) return;
+
+		const manifestPath = join(bookDir, 'coverage', 'manifest.json');
+		const changedManifest = CoverageManifestSchema.parse({
+			...JSON.parse(readFileSync(manifestPath, 'utf8')),
+			engineVersion: 'tesseract.js:0.0.0;traineddata:unknown',
+		});
+		const changedSha = manifestFingerprint(changedManifest);
+		writeFileSync(manifestPath, `${JSON.stringify(changedManifest, null, '\t')}\n`);
+		for (const page of changedManifest.selectedPages) {
+			const pagePath = join(bookDir, 'coverage', `page-${String(page).padStart(4, '0')}.json`);
+			const record = JSON.parse(readFileSync(pagePath, 'utf8'));
+			record.manifestSha256 = changedSha;
+			writeFileSync(pagePath, `${JSON.stringify(record, null, '\t')}\n`);
+		}
+
+		expect(inspectWorkspaceCoverage(bookDir)).toMatchObject({
+			status: 'stale',
+			manifestStale: true,
+		});
 	});
 });

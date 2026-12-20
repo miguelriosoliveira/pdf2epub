@@ -6,6 +6,8 @@ export type GrayscaleSurface = {
 	height: number;
 	/** 8-bit grayscale intensities (0 = black, 255 = white), length === width * height. */
 	pixels: Uint8Array;
+	/** Peak allocation already observed while producing this surface, including decoded source bytes. */
+	peakBufferBytes?: number;
 	/** Normalized placement of this surface on the visible page. */
 	placement?: NormalizedBBox;
 };
@@ -76,7 +78,10 @@ export function boundGrayscaleSurface(
 	surface: GrayscaleSurface,
 	maxBufferBytes: number,
 ): GrayscaleSurface {
-	if (surface.pixels.byteLength <= maxBufferBytes) return surface;
+	const sourcePeak = surface.peakBufferBytes ?? surface.pixels.byteLength;
+	if (surface.pixels.byteLength <= maxBufferBytes) {
+		return { ...surface, peakBufferBytes: sourcePeak };
+	}
 	if (maxBufferBytes < 16) {
 		throw new Error(`Render buffer cap (${maxBufferBytes} bytes) is too small`);
 	}
@@ -109,8 +114,19 @@ export function boundGrayscaleSurface(
 		}
 	}
 	return surface.placement
-		? { width: targetW, height: targetH, pixels: out, placement: surface.placement }
-		: { width: targetW, height: targetH, pixels: out };
+		? {
+				width: targetW,
+				height: targetH,
+				pixels: out,
+				placement: surface.placement,
+				peakBufferBytes: sourcePeak + out.byteLength,
+			}
+		: {
+				width: targetW,
+				height: targetH,
+				pixels: out,
+				peakBufferBytes: sourcePeak + out.byteLength,
+			};
 }
 
 function estimateSkewDegrees(mask: Uint8Array, width: number, height: number): number {

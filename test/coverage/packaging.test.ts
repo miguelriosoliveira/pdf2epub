@@ -19,6 +19,7 @@ import {
 import { buildEpubFromWorkspace } from '../../src/epub/builder.ts';
 import {
 	loadAllPageDocuments,
+	readPageFile,
 	writeBookManifest,
 	writePageFile,
 } from '../../src/markdown/page-serializer.ts';
@@ -734,6 +735,62 @@ describe('verifyPackagedEpub — converter chrome, image validators, and Markdow
 });
 
 describe('verifyPackagedEpub — hardening edge cases', () => {
+	it('verifies rasterized equations through the final packaged EPUB path', async () => {
+		const fixture = createSampleWorkspace();
+		try {
+			const equationPath = 'figures/page-0001-figure-02.png';
+			writeFileSync(join(fixture.dir, 'pages', equationPath), VALID_PNG_BYTES);
+			const pageOne = readPageFile(fixture.dir, 1);
+			writePageFile(fixture.dir, {
+				...pageOne,
+				blocks: [
+					...pageOne.blocks.slice(0, 2),
+					makeBlock('p1-equation', 'paragraph', `![Equation from page 1](${equationPath})`),
+					...pageOne.blocks.slice(2),
+				],
+			});
+			await buildEpubFromWorkspace({
+				bookDir: fixture.dir,
+				outputPath: fixture.epubPath,
+			});
+
+			const result = await verifyPackagedEpub({
+				epub: fixture.epubPath,
+				inventory: {
+					...fixture.inventory,
+					regions: [
+						...fixture.inventory.regions,
+						{
+							id: 'eq-1',
+							page: 1,
+							order: 3,
+							kind: 'equation',
+							bbox: { x: 0.1, y: 0.82, width: 0.5, height: 0.08 },
+							lines: [{ nativeText: 'v = d / t' }],
+							relationships: [],
+						},
+					],
+				},
+			});
+
+			expect(result.packageStatus).toBe('valid');
+			expect(result.checkpointInput?.items).toContainEqual(
+				expect.objectContaining({
+					kind: 'equation',
+					page: 1,
+					text: 'Equation from page 1',
+				}),
+			);
+			expect(result.verified?.findings).toEqual([]);
+			expect(result.verified?.regions.find(region => region.id === 'eq-1')?.disposition).toEqual({
+				state: 'preserved',
+				evidence: expect.stringContaining('Rasterized equation asset'),
+			});
+		} finally {
+			fixture.cleanup();
+		}
+	});
+
 	it('verifies page-1 cover as source material while respecting pdf2epub:generated markers', async () => {
 		const fixture = createSampleWorkspace();
 		try {

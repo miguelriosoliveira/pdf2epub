@@ -972,6 +972,7 @@ async function inspectSinglePage(
 			height: img.height,
 			pixels: img.pixels,
 			placement: img.bbox,
+			peakBufferBytes: img.peakBufferBytes,
 		}));
 
 		// When an external rasterizer is supplied and the page has no inline decoded
@@ -988,8 +989,13 @@ async function inspectSinglePage(
 
 		for (const rawSurface of surfaces) {
 			const bounded = boundGrayscaleSurface(rawSurface, maxBufferBytes);
-			if (bounded.pixels.byteLength > pageBufferBytes) {
-				pageBufferBytes = bounded.pixels.byteLength;
+			const retainedSurfaceBytes =
+				surfaces.reduce((sum, surface) => sum + surface.pixels.byteLength, 0) -
+				rawSurface.pixels.byteLength;
+			const allocationBytes =
+				retainedSurfaceBytes + (bounded.peakBufferBytes ?? bounded.pixels.byteLength);
+			if (allocationBytes > pageBufferBytes) {
+				pageBufferBytes = allocationBytes;
 			}
 			const analyzed = analyzeGrayscaleSurface(bounded);
 			if (Math.abs(analyzed.skewDeg) > Math.abs(skewDeg)) {

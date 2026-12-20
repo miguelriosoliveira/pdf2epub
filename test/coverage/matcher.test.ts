@@ -1497,4 +1497,45 @@ describe('Bidirectional source/output reconciliation (01.06)', () => {
 			),
 		).toBe(true);
 	});
+
+	it('verifies raster-preserved equations by asset integrity instead of treating them as unsupported figures', () => {
+		const bbox = { x: 0.2, y: 0.3, width: 0.4, height: 0.08 };
+		const result = reconcileCheckpoint(
+			'transformation',
+			{
+				selectedPages: [1],
+				regions: [
+					{
+						id: 'eq-raster',
+						page: 1,
+						order: 0,
+						kind: 'equation',
+						bbox,
+						lines: [{ nativeText: 'E = mc^2' }],
+						relationships: [],
+					},
+				],
+			},
+			{
+				items: [
+					{
+						location: 'pages/page-0001.md#block-1',
+						page: 1,
+						order: 0,
+						kind: 'equation',
+						bbox,
+						bboxMeasured: true,
+						lines: ['E = mc^2'],
+						text: 'E = mc^2',
+						asset: { src: 'figures/equation.png', present: true },
+					},
+				],
+			},
+		);
+		expect(result.regions[0]?.disposition).toEqual({
+			state: 'preserved',
+			evidence: expect.stringContaining('Rasterized equation asset verified'),
+		});
+		expect(result.findings).toEqual([]);
+	});
 });
