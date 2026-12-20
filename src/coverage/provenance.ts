@@ -808,7 +808,9 @@ export async function persistOcrProvenance(
 				const next = regions[rIdx + 1];
 				const isCaptionHost = (r: CoverageRegion | undefined) =>
 					r?.kind === 'figure' || r?.kind === 'table';
-				const target = isCaptionHost(prev) ? prev : isCaptionHost(next) ? next : undefined;
+				let target: CoverageRegion | undefined;
+				if (isCaptionHost(prev)) target = prev;
+				else if (isCaptionHost(next)) target = next;
 				if (target) {
 					addRelationUnique(current, { relation: 'caption-for', page, regionId: target.id });
 					addRelationUnique(target, { relation: 'has-caption', page, regionId: current.id });
@@ -2018,12 +2020,9 @@ export async function verifyLegacyWorkspaceFromSource(
 				const targetPageRegions = regionsByPage.get(rel.page);
 				const target = targetPageRegions?.find(r => r.id === rel.regionId);
 				if (!target) continue;
-				const inverseRelation =
-					rel.relation === 'continues-to'
-						? 'continues-from'
-						: rel.relation === 'has-caption'
-							? 'caption-for'
-							: undefined;
+				let inverseRelation: string | undefined;
+				if (rel.relation === 'continues-to') inverseRelation = 'continues-from';
+				else if (rel.relation === 'has-caption') inverseRelation = 'caption-for';
 				if (!inverseRelation) continue;
 				const hasInverse = target.relationships.some(
 					r => r.relation === inverseRelation && r.page === page && r.regionId === region.id,

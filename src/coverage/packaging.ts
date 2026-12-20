@@ -999,6 +999,9 @@ export async function parsePackagedEpub(
 		const validBytes = validation.valid && byteMismatchReason === undefined;
 		if (!referencedAssetsChecked.has(archivePath)) {
 			referencedAssetsChecked.add(archivePath);
+			let error: string | undefined;
+			if (!validation.valid) error = validation.reason;
+			else if (byteMismatchReason) error = byteMismatchReason;
 			assets.push({
 				archivePath,
 				src: rawSrc,
@@ -1006,11 +1009,7 @@ export async function parsePackagedEpub(
 				validBytes,
 				byteLength: bytes.byteLength,
 				sha256,
-				...(!validation.valid
-					? { error: validation.reason }
-					: byteMismatchReason
-						? { error: byteMismatchReason }
-						: {}),
+				...(error ? { error } : {}),
 			});
 			if (!validation.valid) {
 				packageErrors.push({
@@ -1442,15 +1441,18 @@ function traceOverlapRatio(needle: string[], haystack: string[]): number {
 function expectedPackagedKindsForTrace(
 	kind: 'heading' | 'paragraph' | 'code' | 'table' | 'figure',
 ): ReadonlySet<string> {
-	return kind === 'heading'
-		? new Set(['heading'])
-		: kind === 'figure'
-			? new Set(['figure'])
-			: kind === 'table'
-				? new Set(['table'])
-				: kind === 'code'
-					? new Set(['code', 'equation'])
-					: new Set(['prose', 'equation']);
+	switch (kind) {
+		case 'heading':
+			return new Set(['heading']);
+		case 'figure':
+			return new Set(['figure']);
+		case 'table':
+			return new Set(['table']);
+		case 'code':
+			return new Set(['code', 'equation']);
+		case 'paragraph':
+			return new Set(['prose', 'equation']);
+	}
 }
 
 function tracePairScore(

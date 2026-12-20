@@ -219,10 +219,14 @@ def comma_space_after(ink):
         if not bounds:
             continue
         _, top, _, bottom = bounds
-        kind = ("quote" if top <= .2 * height and bottom <= .48 * height else
-                "comma" if top >= .50 * height and bottom >= .78 * height else
-                "plus" if .16 * height <= top <= .37 * height and .60 * height <= bottom <= .84 * height
-                and .3 * height <= right - left <= .75 * height else None)
+        kind = None
+        if top <= .2 * height and bottom <= .48 * height:
+            kind = "quote"
+        elif top >= .50 * height and bottom >= .78 * height:
+            kind = "comma"
+        elif (.16 * height <= top <= .37 * height and .60 * height <= bottom <= .84 * height
+              and .3 * height <= right - left <= .75 * height):
+            kind = "plus"
         if glyphs and kind == "quote" and glyphs[-1][2] == kind and left - glyphs[-1][1] <= .15 * height:
             glyphs[-1] = (glyphs[-1][0], right, kind)
         else:
@@ -445,8 +449,10 @@ def inspect_layout(pdf_path, jobs):
                              if label else None)
                     quote = job.get("quote") and margin_rule(image, job["bbox"], ink_mask)
                     italic = job.get("italicExample") and italic_example(image, pixel_box(image, job["bbox"]), ink_mask)
-                    layout = ({"quote": bool(quote), "italic": bool(italic), **({"label": style} if style else {})}
-                              if style or quote or italic else None)
+                    layout = None
+                    if style or quote or italic:
+                        layout = {"quote": bool(quote), "italic": bool(italic),
+                                  **({"label": style} if style else {})}
                 else:
                     layout = heading_style(image, job["bbox"])
                 if layout:

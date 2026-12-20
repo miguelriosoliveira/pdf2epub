@@ -907,8 +907,9 @@ export function inspectParsedPdfPage(
 					);
 					const dx = Math.abs(b.x - a.x);
 					const dy = Math.abs(b.y - a.y);
-					const orientation =
-						dy <= 1.5 && dx > 1.5 ? 'horizontal' : dx <= 1.5 && dy > 1.5 ? 'vertical' : 'diagonal';
+					let orientation: NativeStroke['orientation'] = 'diagonal';
+					if (dy <= 1.5 && dx > 1.5) orientation = 'horizontal';
+					else if (dx <= 1.5 && dy > 1.5) orientation = 'vertical';
 					strokes.push({
 						x1: a.x,
 						y1: a.y,

@@ -140,14 +140,19 @@ async function callMultimodalRepairModel(params: {
 	apiKey: string;
 	baseUrl?: string;
 }): Promise<string> {
+	let outputInstruction =
+		'Return ONLY the corrected target text with no markdown fences, commentary, or explanations.';
+	if (params.kind === 'code') {
+		outputInstruction =
+			'Return ONLY the corrected code, preserving its line structure and indentation, without markdown fences.';
+	} else if (params.kind === 'table') {
+		outputInstruction =
+			'Return ONLY the corrected table in the same Markdown or HTML format as the target, preserving its structure.';
+	}
 	const systemPrompt = [
 		'You are an exact OCR transcription repair assistant for a scanned book.',
 		'Fix only OCR typos, garbled characters, and broken word splits in the target block using the cropped scan image and surrounding context.',
-		params.kind === 'code'
-			? 'Return ONLY the corrected code, preserving its line structure and indentation, without markdown fences.'
-			: params.kind === 'table'
-				? 'Return ONLY the corrected table in the same Markdown or HTML format as the target, preserving its structure.'
-				: 'Return ONLY the corrected target text with no markdown fences, commentary, or explanations.',
+		outputInstruction,
 	].join(' ');
 
 	const userPrompt = [

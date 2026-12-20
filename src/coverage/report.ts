@@ -401,21 +401,17 @@ export function computeSelectableProseReport(
 	// Compare exact weights to avoid float boundary drift at 80% and 95%
 	const isNormal = selectableWeight * 100 >= totalWeight * 95;
 	const isReduced = !isNormal && selectableWeight * 100 >= totalWeight * 80;
-	const band: SelectableProseBand = isNormal
-		? 'normal'
-		: isReduced
-			? 'reduced-reflow-warning'
-			: 'limited';
+	let band: SelectableProseBand;
+	if (isNormal) band = 'normal';
+	else if (isReduced) band = 'reduced-reflow-warning';
+	else band = 'limited';
 
 	const ratio = Math.min(1, Math.max(0, selectableWeight / totalWeight));
 	const rawPct = Math.round(ratio * 1000) / 10;
 	// Never round a sub-threshold ratio up onto the next band's threshold in display text
-	const percentage =
-		band === 'reduced-reflow-warning'
-			? Math.min(94.9, rawPct)
-			: band === 'limited'
-				? Math.min(79.9, rawPct)
-				: rawPct;
+	let percentage = rawPct;
+	if (band === 'reduced-reflow-warning') percentage = Math.min(94.9, rawPct);
+	else if (band === 'limited') percentage = Math.min(79.9, rawPct);
 
 	return {
 		status: 'measured',
@@ -459,6 +455,19 @@ function unresolvedReason(disposition: CoverageDisposition): string {
 			return `${disposition.state}: ${disposition.reason}`;
 		case 'unverified':
 			return 'unverified: coverage verification has not confirmed this region';
+		default:
+			return disposition.state;
+	}
+}
+
+function imageDispositionReason(disposition: CoverageDisposition): string {
+	switch (disposition.state) {
+		case 'preserved':
+			return `Preserved image region (${disposition.evidence})`;
+		case 'verified':
+			return `Verified figure region (${disposition.evidence})`;
+		case 'user-modified':
+			return `User-modified figure (${disposition.reason})`;
 		default:
 			return disposition.state;
 	}
@@ -769,14 +778,7 @@ export function evaluatePublicationPolicy(
 							sourceLocation: srcLoc,
 							...(outLoc ? { outputLocation: outLoc } : {}),
 							disposition: region.disposition.state,
-							reason:
-								region.disposition.state === 'preserved'
-									? `Preserved image region (${region.disposition.evidence})`
-									: region.disposition.state === 'verified'
-										? `Verified figure region (${region.disposition.evidence})`
-										: region.disposition.state === 'user-modified'
-											? `User-modified figure (${region.disposition.reason})`
-											: region.disposition.state,
+							reason: imageDispositionReason(region.disposition),
 						});
 					}
 
@@ -877,12 +879,10 @@ export function evaluatePublicationPolicy(
 						packagedProseFailure = true;
 					}
 				}
-				const demotedState: CoverageDisposition['state'] =
-					f.category === 'missing'
-						? 'missing'
-						: f.category === 'uncertain'
-							? 'uncertain'
-							: 'conflicting';
+				let demotedState: CoverageDisposition['state'];
+				if (f.category === 'missing') demotedState = 'missing';
+				else if (f.category === 'uncertain') demotedState = 'uncertain';
+				else demotedState = 'conflicting';
 				findingDisposition = demotedState;
 				if (!unresolvedRegionKeys.has(key)) {
 					unresolvedRegionKeys.add(key);
@@ -991,11 +991,10 @@ export function evaluatePublicationPolicy(
 	const canPublishNormal = blockingReasons.length === 0 && archiveValid;
 	const canPublishDraft = archiveValid;
 
-	const decision: PublicationDecision = canPublishNormal
-		? 'publishable'
-		: canPublishDraft
-			? 'draft-only'
-			: 'blocked';
+	let decision: PublicationDecision;
+	if (canPublishNormal) decision = 'publishable';
+	else if (canPublishDraft) decision = 'draft-only';
+	else decision = 'blocked';
 
 	const allowed = canPublishNormal || (draft && canPublishDraft);
 	const isDraft = !canPublishNormal && draft && canPublishDraft;
@@ -1164,13 +1163,10 @@ export function formatCoverageCliSummary(report: CoverageReport): string {
 	const lines: string[] = [];
 	const { summary, selectableProse } = report;
 
-	const statusLabel = report.unverifiedLegacy
-		? 'legacy (unverified)'
-		: report.publicationDecision === 'publishable'
-			? 'verified (publishable)'
-			: report.publicationDecision === 'draft-only'
-				? 'incomplete (draft-only)'
-				: 'blocked (invalid package)';
+	let statusLabel = 'blocked (invalid package)';
+	if (report.unverifiedLegacy) statusLabel = 'legacy (unverified)';
+	else if (report.publicationDecision === 'publishable') statusLabel = 'verified (publishable)';
+	else if (report.publicationDecision === 'draft-only') statusLabel = 'incomplete (draft-only)';
 
 	lines.push(
 		`[pdf2epub] Coverage status: ${statusLabel}`,
@@ -1192,12 +1188,10 @@ export function formatCoverageCliSummary(report: CoverageReport): string {
 	}
 
 	if (selectableProse.status === 'measured' && selectableProse.percentage !== null) {
-		const bandLabel =
-			selectableProse.band === 'normal'
-				? 'normal reflow'
-				: selectableProse.band === 'reduced-reflow-warning'
-					? 'reduced-reflow warning'
-					: 'limited reflow';
+		let bandLabel = 'limited reflow';
+		if (selectableProse.band === 'normal') bandLabel = 'normal reflow';
+		else if (selectableProse.band === 'reduced-reflow-warning')
+			bandLabel = 'reduced-reflow warning';
 		lines.push(
 			`[pdf2epub] Estimated selectable ordinary prose: ${selectableProse.percentage.toFixed(1)}% (${bandLabel})` +
 				` — ${selectableProse.selectableRegions}/${selectableProse.ordinaryProseRegions} prose regions selectable` +

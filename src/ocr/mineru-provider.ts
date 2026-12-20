@@ -140,12 +140,9 @@ export function attachMineruGlmProvenance(options: {
 		const blocks: CapturedBlockProvenance[] = doc.blocks.map(block => {
 			const existing = blockProvById.get(block.id);
 			if (existing) {
-				const finalKind =
-					block.kind === 'table' && existing.kind === 'code'
-						? 'table'
-						: existing.kind === 'heading' && block.kind === 'paragraph'
-							? 'prose'
-							: existing.kind;
+				let finalKind = existing.kind;
+				if (block.kind === 'table' && existing.kind === 'code') finalKind = 'table';
+				else if (existing.kind === 'heading' && block.kind === 'paragraph') finalKind = 'prose';
 				const leftBox = options.cropBoxes.get(`${block.id}-left`);
 				const rightBox = options.cropBoxes.get(`${block.id}-right`);
 				const updatedBox =

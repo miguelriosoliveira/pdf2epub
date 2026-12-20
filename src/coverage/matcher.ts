@@ -3454,12 +3454,9 @@ export function persistReconciliationPages(options: {
 	// Symmetrize cross-page links so downstream pages carry inverse links and contributor fingerprints!
 	for (const reg of clonedRegionById.values()) {
 		for (const rel of reg.relationships) {
-			const inverseRelation =
-				rel.relation === 'continues-to'
-					? 'continues-from'
-					: rel.relation === 'has-caption'
-						? 'caption-for'
-						: undefined;
+			let inverseRelation: string | undefined;
+			if (rel.relation === 'continues-to') inverseRelation = 'continues-from';
+			else if (rel.relation === 'has-caption') inverseRelation = 'caption-for';
 			if (!inverseRelation) continue;
 			const target = clonedRegionById.get(rel.regionId);
 			if (!target) continue;
