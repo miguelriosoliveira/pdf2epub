@@ -1,5 +1,5 @@
 import type { NormalizedBBox } from '../types/domain.ts';
-import { decodeHtmlEntities } from './html-entities.ts';
+import { decodeHtmlEntities, stripMarkupTags } from './html-entities.ts';
 import {
 	type AttributedFinding,
 	type CheckpointInput,
@@ -1004,7 +1004,7 @@ export function parseTableGrid(text: string, explicitSpans?: TableCellSpan[]): P
 					.replace(/<sup\b[^>]*>/gi, '^')
 					.replace(/<sub\b[^>]*>/gi, '_')
 					.replace(/<\/(?:sup|sub)\s*>/gi, '');
-				const plain = normalizeWs(decodeHtmlEntities(withScripts.replace(/<[^>]+>/g, '')));
+				const plain = normalizeWs(decodeHtmlEntities(stripMarkupTags(withScripts)));
 				cells.push(plain);
 				logicalRow[colIdx] = plain;
 				for (let dc = 1; dc < colSpan; dc++) {
@@ -1111,7 +1111,7 @@ export function parseTableGrid(text: string, explicitSpans?: TableCellSpan[]): P
 	const logicalRows: Array<Array<string | null>> = [];
 	for (let r = 0; r < rawParsedRows.length; r++) {
 		const rawRow = rawParsedRows[r] ?? [];
-		const plainCells = rawRow.map(c => normalizeWs(c.replace(/<[^>]+>/g, '')));
+		const plainCells = rawRow.map(c => normalizeWs(stripMarkupTags(c)));
 		rows.push(plainCells);
 
 		const coveredColsOnRow = [...spanOccupied].filter(k => k.startsWith(`${r}:`)).length;
@@ -2032,7 +2032,7 @@ function inspectSvgFigureDetails(svg: string): {
 
 	for (const m of svg.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/gi)) {
 		const attrs = m[1] ?? '';
-		const label = normalizeWs((m[2] ?? '').replace(/<[^>]+>/g, ''));
+		const label = normalizeWs(stripMarkupTags(m[2] ?? ''));
 		if (!label) continue;
 		const tx = parseNumAttr(attrs, 'x');
 		const ty = parseNumAttr(attrs, 'y');
@@ -2263,7 +2263,7 @@ function parseNavTargetsFromItems(items: readonly CheckpointOutputItem[]): Navig
 		const text = outputItemText(item);
 		for (const m of text.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
 			const href = (m[1] ?? '').trim();
-			const label = normalizeWs((m[2] ?? '').replace(/<[^>]+>/g, ''));
+			const label = normalizeWs(stripMarkupTags(m[2] ?? ''));
 			if (href && label) targets.push({ href, label });
 		}
 	}

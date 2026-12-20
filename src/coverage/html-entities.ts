@@ -23,3 +23,21 @@ export function decodeHtmlEntities(text: string): string {
 		.replaceAll('&gt;', '>')
 		.replaceAll('&amp;', '&');
 }
+
+export function stripMarkupTags(text: string, replacement = ''): string {
+	let result = '';
+	let cursor = 0;
+	while (cursor < text.length) {
+		const start = text.indexOf('<', cursor);
+		if (start === -1) return result + text.slice(cursor);
+		const end = text.indexOf('>', start + 1);
+		if (end === -1 || end === start + 1) {
+			result += text.slice(cursor, start + 1);
+			cursor = start + 1;
+			continue;
+		}
+		result += text.slice(cursor, start) + replacement;
+		cursor = end + 1;
+	}
+	return result;
+}

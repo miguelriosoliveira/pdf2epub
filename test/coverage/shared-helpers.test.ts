@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeHtmlEntities } from '../../src/coverage/html-entities.ts';
+import { decodeHtmlEntities, stripMarkupTags } from '../../src/coverage/html-entities.ts';
 import { isValidMeasuredBBox, unionMeasuredBBoxes } from '../../src/geometry.ts';
 
 describe('shared coverage helpers', () => {
@@ -15,6 +15,13 @@ describe('shared coverage helpers', () => {
 		expect(decodeHtmlEntities(`${invalidHex} ${invalidDecimal}`)).toBe(
 			`${invalidHex} ${invalidDecimal}`,
 		);
+	});
+
+	it('strips complete markup tags linearly while preserving malformed less-than signs', () => {
+		expect(stripMarkupTags('a<b>c</b>d')).toBe('acd');
+		expect(stripMarkupTags('a < b > c', ' ')).toBe('a   c');
+		expect(stripMarkupTags('a<>b<c')).toBe('a<>b<c');
+		expect(stripMarkupTags('<b>one</b> two')).toBe('one two');
 	});
 
 	it('accepts finite normalized boxes and rejects every invalid bound', () => {
