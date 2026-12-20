@@ -132,12 +132,57 @@ function outputItemText(item: CheckpointOutputItem): string {
 function splitSentences(text: string): string[] {
 	const normalized = normalizeWs(dehyphenate(text));
 	if (normalized.length === 0) return [];
-	return normalized
-		.split(
-			/(?<=[.!?](?:["'”’)\]]|\[\^\S+?\]|\[\d+\]|[⁰¹²³⁴⁵⁶⁷⁸⁹†‡]+|<sup\b[^>]*>[^<]*<\/sup>)*)\s+/i,
-		)
-		.map(s => s.trim())
-		.filter(s => /[\p{L}\p{N}]/u.test(s));
+	const sentences: string[] = [];
+	let sentenceStart = 0;
+
+	for (let punctuationIndex = 0; punctuationIndex < normalized.length; punctuationIndex++) {
+		const punctuation = normalized[punctuationIndex];
+		if (punctuation !== '.' && punctuation !== '!' && punctuation !== '?') continue;
+
+		let cursor = punctuationIndex + 1;
+		while (cursor < normalized.length) {
+			const character = normalized[cursor];
+			if (
+				character === '"' ||
+				character === "'" ||
+				character === '”' ||
+				character === '’' ||
+				character === ')' ||
+				character === ']' ||
+				/[⁰¹²³⁴⁵⁶⁷⁸⁹†‡]/u.test(character ?? '')
+			) {
+				cursor++;
+				continue;
+			}
+			if (character === '[') {
+				const closingBracket = normalized.indexOf(']', cursor + 1);
+				if (closingBracket < 0) break;
+				cursor = closingBracket + 1;
+				continue;
+			}
+			if (normalized.startsWith('<sup', cursor)) {
+				const openingEnd = normalized.indexOf('>', cursor + 4);
+				const closingStart = openingEnd >= 0 ? normalized.indexOf('</sup>', openingEnd + 1) : -1;
+				if (closingStart < 0) break;
+				cursor = closingStart + '</sup>'.length;
+				continue;
+			}
+			break;
+		}
+
+		if (!/\s/u.test(normalized[cursor] ?? '')) continue;
+		const sentence = normalized.slice(sentenceStart, punctuationIndex + 1);
+		if (/[\p{L}\p{N}]/u.test(sentence)) {
+			sentences.push(sentence.trim() + normalized.slice(punctuationIndex + 1, cursor));
+		}
+		while (cursor < normalized.length && /\s/u.test(normalized[cursor] ?? '')) cursor++;
+		sentenceStart = cursor;
+		punctuationIndex = cursor - 1;
+	}
+
+	const tail = normalized.slice(sentenceStart);
+	if (/[\p{L}\p{N}]/u.test(tail)) sentences.push(tail.trim());
+	return sentences;
 }
 
 function buildPreservedEvidence(
