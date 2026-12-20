@@ -307,7 +307,10 @@ function extractArrayBlock(text: string, key: string): string | undefined {
 	let depth = 0;
 	for (let cursor = 0; cursor < afterKey.length; cursor++) {
 		const ch = afterKey[cursor];
-		if (ch === '[') depth++;
+		if (ch === '%') {
+			while (cursor < afterKey.length && afterKey[cursor] !== '\r' && afterKey[cursor] !== '\n')
+				cursor++;
+		} else if (ch === '[') depth++;
 		else if (ch === ']') {
 			depth--;
 			if (depth === 0) return afterKey.slice(1, cursor);

@@ -136,17 +136,19 @@ function protectedSpanEnd(text: string, index: number): number | undefined {
 	if (character === '`') {
 		let openingEnd = index;
 		while (text[openingEnd] === '`') openingEnd += 1;
-		const delimiter = text.slice(index, openingEnd);
+		const delimiterLength = openingEnd - index;
 		let end = openingEnd;
 		while (end < text.length && text[end] !== '\r' && text[end] !== '\n') {
 			if (text[end] !== '`') {
 				end += 1;
 				continue;
 			}
-			const close = text.indexOf(delimiter, end);
-			return close === end ? close + delimiter.length : undefined;
+			let runEnd = end;
+			while (text[runEnd] === '`') runEnd += 1;
+			if (runEnd - end === delimiterLength) return runEnd;
+			end = runEnd;
 		}
-		return undefined;
+		return openingEnd;
 	}
 	if (character === '$') {
 		const end = text.slice(index + 1).search(/[$\r\n]/);
@@ -162,13 +164,17 @@ function protectedSpanEnd(text: string, index: number): number | undefined {
 			!text.slice(linkStart, labelEnd).includes('\r') &&
 			text[labelEnd + 1] === '('
 		) {
-			const targetEnd = text.indexOf(')', labelEnd + 2);
-			if (
-				targetEnd !== -1 &&
-				!text.slice(labelEnd + 2, targetEnd).includes('\n') &&
-				!text.slice(labelEnd + 2, targetEnd).includes('\r')
-			)
-				return targetEnd + 1;
+			let depth = 1;
+			for (let end = labelEnd + 2; end < text.length; end++) {
+				const target = text[end];
+				if (target === '\n' || target === '\r') break;
+				if (target === '\\') {
+					end++;
+					continue;
+				}
+				if (target === '(') depth++;
+				else if (target === ')' && --depth === 0) return end + 1;
+			}
 		}
 	}
 	for (const prefix of ['https://', 'http://', 'www.']) {
