@@ -266,34 +266,38 @@ function hasProgrammingContext(text: string): boolean {
 	return false;
 }
 
+function hasSnakeCaseTail(word: string, index: number): boolean | undefined {
+	if (word[index] !== '_') return undefined;
+	const first = word[index + 1] ?? '';
+	if (!isAsciiDigit(first) && !(isAsciiLetter(first) && first === first.toLowerCase()))
+		return false;
+	return [...word.slice(index + 2)].every(isAsciiWord);
+}
+
+function isCamelCaseTail(word: string, index: number): boolean {
+	let capital = index;
+	while (
+		isAsciiDigit(word[capital] ?? '') ||
+		(isAsciiLetter(word[capital] ?? '') && word[capital] === word[capital]?.toLowerCase())
+	)
+		capital += 1;
+	const capitalCharacter = word[capital] ?? '';
+	return (
+		capital >= 2 &&
+		isAsciiLetter(capitalCharacter) &&
+		capitalCharacter === capitalCharacter.toUpperCase() &&
+		isAsciiLetter(word[capital + 1] ?? '') &&
+		word[capital + 1] === word[capital + 1]?.toLowerCase() &&
+		[...word.slice(capital + 2)].every(isAsciiWord)
+	);
+}
+
 function hasIdentifierStyle(word: string): boolean {
 	if (word.length < 3 || !isAsciiLetter(word[0] ?? '') || !/^[a-z]/.test(word)) return false;
 	let index = 1;
 	while (isAsciiDigit(word[index] ?? '') || /^[a-z]$/.test(word[index] ?? '')) index += 1;
-	if (
-		word[index] === '_' &&
-		(isAsciiDigit(word[index + 1] ?? '') ||
-			(isAsciiLetter(word[index + 1] ?? '') && word[index + 1] === word[index + 1]?.toLowerCase()))
-	) {
-		const rest = word.slice(index + 2);
-		for (const character of rest) if (!isAsciiWord(character)) return false;
-		return true;
-	}
-	while (
-		isAsciiDigit(word[index] ?? '') ||
-		(isAsciiLetter(word[index] ?? '') && word[index] === word[index]?.toLowerCase())
-	)
-		index += 1;
-	const capital = word[index] ?? '';
-	const camelCase =
-		index >= 2 &&
-		isAsciiLetter(capital) &&
-		capital === capital.toUpperCase() &&
-		isAsciiLetter(word[index + 1] ?? '') &&
-		word[index + 1] === word[index + 1]?.toLowerCase();
-	if (!camelCase) return false;
-	for (const character of word.slice(index + 2)) if (!isAsciiWord(character)) return false;
-	return true;
+	const snakeCase = hasSnakeCaseTail(word, index);
+	return snakeCase ?? isCamelCaseTail(word, index);
 }
 
 function skipSpaces(text: string, index: number): number {
