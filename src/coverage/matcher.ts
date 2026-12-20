@@ -30,12 +30,26 @@ export type FindingCategory =
 	| 'clipped'
 	| 'order'
 	| 'unsupported'
+	| 'mark'
 	| 'false-exclusion'
 	| 'continuity'
 	| 'contradiction'
 	| 'uncertain';
 
 export type GeneratedRole = 'navigation' | 'accessibility' | 'draft-notice';
+
+export type TableCellSpan = {
+	row: number;
+	col: number;
+	rowSpan: number;
+	colSpan: number;
+};
+
+export type NavigationTarget = {
+	label: string;
+	href: string;
+	level?: number;
+};
 
 export type SourceLineEvidence = {
 	bbox?: NormalizedBBox;
@@ -63,6 +77,11 @@ export type SourceRegionInput = {
 	relationships: SourceRelationship[];
 	ambiguous?: boolean;
 	excluded?: { category?: string; reason: string };
+	headingLevel?: number;
+	expectInNavigation?: boolean;
+	expectedSectionHref?: string;
+	tableSpans?: TableCellSpan[];
+	uncertainClassification?: boolean;
 };
 
 export type SourceInventoryInput = {
@@ -105,6 +124,11 @@ export type CheckpointOutputItem = {
 	observations?: OutputObservationInput[];
 	generatedRole?: GeneratedRole;
 	hasLeadingRule?: boolean;
+	marks?: Array<{ kind: string; bbox?: NormalizedBBox }>;
+	headingLevel?: number;
+	sectionHref?: string;
+	tableSpans?: TableCellSpan[];
+	figureLabels?: string[];
 };
 
 export type PipelineExclusionClaim = {
@@ -117,6 +141,7 @@ export type PipelineExclusionClaim = {
 export type CheckpointInput = {
 	items: CheckpointOutputItem[];
 	exclusions?: PipelineExclusionClaim[];
+	navigationTargets?: NavigationTarget[];
 };
 
 export type TextRange = { start: number; end: number };
@@ -3112,8 +3137,8 @@ export function parseTransformationMarkdown(
 		}
 
 		const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
-		if (headingMatch?.[2]) {
-			pushItem('heading', [headingMatch[2].trim()]);
+		if (headingMatch?.[1] && headingMatch[2]) {
+			pushItem('heading', [headingMatch[2].trim()], { headingLevel: headingMatch[1].length });
 			i++;
 			continue;
 		}
@@ -3283,6 +3308,7 @@ export function transformationInputFromWorkspace(
 					: {}),
 				...(asset ? { asset } : {}),
 				...(generatedRole ? { generatedRole } : {}),
+				...(block.kind === 'heading' ? { headingLevel: block.headingLevel ?? 1 } : {}),
 			});
 		}
 	}
