@@ -33,6 +33,7 @@ import {
 	initializeCoverage,
 	manifestFingerprint,
 	writeCoveragePage,
+	writeSourceInventory,
 } from '../src/coverage/store.ts';
 import { reconcileAndVerifyCheckpoints } from '../src/coverage/verifiers.ts';
 import { buildEpubFromWorkspace } from '../src/epub/builder.ts';
@@ -462,6 +463,7 @@ export async function runOfflineQualification(options?: {
 					verifierVersion: COVERAGE_VERIFIER_VERSION,
 				};
 				initializeCoverage(onDir, manifest);
+				writeSourceInventory(onDir, manifest, notesInv);
 				const manifestSha = manifestFingerprint(manifest);
 				const transRegions = multi.byCheckpoint.transformation?.regions ?? [];
 				for (const pageNum of notesInv.selectedPages) {

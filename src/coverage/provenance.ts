@@ -32,6 +32,7 @@ import {
 	type CoveragePage,
 	CoveragePageSchema,
 	type CoverageRegion,
+	type SourceInventoryInput,
 } from './model.ts';
 import {
 	fingerprint,
@@ -40,6 +41,7 @@ import {
 	manifestFingerprint,
 	readCoverageManifest,
 	readCoveragePage,
+	readSourceInventory,
 	writeCoveragePage,
 } from './store.ts';
 
@@ -1600,6 +1602,7 @@ export type WorkspaceCoverageInspection =
 			manifest: CoverageManifest;
 			capabilities: EngineVerificationCapabilities;
 			pages: CoveragePage[];
+			inventory?: SourceInventoryInput;
 	  };
 
 /**
@@ -1727,6 +1730,20 @@ export function inspectWorkspaceCoverage(
 	}
 
 	const capabilities = getEngineCapabilities(storedManifest.engine);
+	const storedInventory = readSourceInventory(bookDir, storedManifest);
+	if (
+		storedInventory.status !== 'current' &&
+		storedInventory.reason !== 'missing' &&
+		storedInventory.reason !== 'legacy'
+	) {
+		return {
+			status: 'damaged',
+			isLegacy: false,
+			unverified: true,
+			reason: storedInventory.reason === 'stale' ? 'invalid' : storedInventory.reason,
+			details: `Canonical source inventory is ${storedInventory.reason}.`,
+		};
+	}
 	const hasUnverifiedRegion = currentPages.some(p =>
 		p.regions.some(
 			r =>
@@ -1745,6 +1762,7 @@ export function inspectWorkspaceCoverage(
 		manifest: storedManifest,
 		capabilities,
 		pages: currentPages,
+		...(storedInventory.status === 'current' ? { inventory: storedInventory.data } : {}),
 	};
 }
 

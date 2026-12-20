@@ -5,6 +5,7 @@
 /dist
 /.cache
 /coverage
+/.vitest
 /scripts/__pycache__/
 
 # misc

@@ -15,6 +15,9 @@ import {
 	CoverageManifestSchema,
 	type CoveragePage,
 	CoveragePageSchema,
+	type SourceInventoryInput,
+	type StoredSourceInventory,
+	StoredSourceInventorySchema,
 } from './model.ts';
 
 // Freshness is not a verdict: a current page can still contain missing regions.
@@ -41,7 +44,10 @@ function pagePath(bookDir: string, page: number): string {
 	return join(bookDir, 'coverage', `page-${String(page).padStart(4, '0')}.json`);
 }
 
-function writeJson(path: string, data: CoverageManifest | CoveragePage): void {
+function writeJson(
+	path: string,
+	data: CoverageManifest | CoveragePage | StoredSourceInventory,
+): void {
 	const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
 	try {
 		writeFileSync(temporary, `${JSON.stringify(data, null, '\t')}\n`, { flag: 'wx' });
@@ -84,6 +90,40 @@ export function initializeCoverage(bookDir: string, manifest: CoverageManifest):
 	mkdirSync(directory, { recursive: true });
 	writeFileSync(join(bookDir, MARKER), '', { flag: 'a' });
 	writeJson(path, parsed);
+}
+
+export function writeSourceInventory(
+	bookDir: string,
+	manifest: CoverageManifest,
+	inventory: SourceInventoryInput,
+): void {
+	const storedManifest = readCoverageManifest(bookDir, manifest);
+	if (storedManifest.status !== 'current') {
+		throw new Error('Cannot write a source inventory for an absent or mismatched manifest');
+	}
+	const stored = StoredSourceInventorySchema.parse({
+		version: 1,
+		manifestSha256: manifestFingerprint(storedManifest.data),
+		inventory,
+	});
+	writeJson(join(bookDir, 'coverage', 'source-inventory.json'), stored);
+}
+
+export function readSourceInventory(
+	bookDir: string,
+	manifest: CoverageManifest,
+): Evidence<SourceInventoryInput> {
+	const storedManifest = readCoverageManifest(bookDir, manifest);
+	if (storedManifest.status !== 'current') return storedManifest;
+	const result = readJson(
+		join(bookDir, 'coverage', 'source-inventory.json'),
+		StoredSourceInventorySchema,
+	);
+	if (result.status !== 'current') return result;
+	if (result.data.manifestSha256 !== manifestFingerprint(storedManifest.data)) {
+		return { status: 'unverified', reason: 'stale' };
+	}
+	return { status: 'current', data: result.data.inventory };
 }
 
 export function readCoverageManifest(

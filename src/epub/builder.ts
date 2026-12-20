@@ -2,16 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import JSZip from 'jszip';
-import { parsePackagedEpub } from '../coverage/packaging.ts';
 import {
 	inspectWorkspaceCoverage,
 	type WorkspaceCoverageInspection,
 } from '../coverage/provenance.ts';
+import { decideEpubPublication } from '../coverage/publication.ts';
 import {
 	CoveragePolicyError,
 	type CoverageReport,
 	type DraftNoticeEntry,
-	evaluatePublicationPolicy,
 	renderDraftNoticeXhtml,
 	writeCoverageReport,
 } from '../coverage/report.ts';
@@ -658,35 +657,6 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 	const { chapters, stitchedCount } = stitchPagesAndGroupChapters(pages, manifest.title);
 	const coverage = inspectWorkspaceCoverage(options.bookDir);
 
-	const evaluation = evaluatePublicationPolicy({
-		inspection: coverage,
-		pages,
-		chapterCount: chapters.length,
-		allowUnreviewed: Boolean(options.allowUnreviewed),
-		draft: Boolean(options.draft),
-		...(options.fallbackAvailable !== undefined
-			? { fallbackAvailable: options.fallbackAvailable }
-			: {}),
-	});
-
-	if (coverage.status === 'legacy') {
-		const unreviewedPages = pages.filter(p => p.frontmatter.status === 'needs-review');
-		if (unreviewedPages.length > 0 && !options.allowUnreviewed) {
-			const samplePages = unreviewedPages
-				.slice(0, 8)
-				.map(p => p.frontmatter.page)
-				.join(', ');
-			throw new Error(
-				`${unreviewedPages.length} page(s) still have status "needs-review" (e.g. pages ${samplePages}). Review them, run "pdf2epub fix-flagged", or pass --allow-unreviewed to build anyway.`,
-			);
-		}
-	} else if (!evaluation.allowed) {
-		if (options.writeReport !== false) {
-			writeCoverageReport(options.bookDir, evaluation.report);
-		}
-		throw new CoveragePolicyError(evaluation);
-	}
-
 	const hasBookCover =
 		pages
 			.find(page => page.frontmatter.page === 1)
@@ -705,95 +675,112 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		),
 	];
 
-	const noticesByChapter = evaluation.isDraft
-		? assignDraftNoticesToChapters(chapters, evaluation.draftNotices)
-		: new Map<string, Map<number, DraftNoticeEntry[]>>();
+	const renderArchive = async (draftNotices: readonly DraftNoticeEntry[]) => {
+		const noticesByChapter = assignDraftNoticesToChapters(chapters, draftNotices);
+		const zip = new JSZip();
+		const expectedAssets = new Map<string, Uint8Array>();
+		zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+		zip.file('META-INF/container.xml', CONTAINER_XML, { compression: 'DEFLATE' });
+		zip.file('OEBPS/styles.css', options.stylesheet ?? DEFAULT_STYLES_CSS, {
+			compression: 'DEFLATE',
+		});
+		zip.file('OEBPS/nav.xhtml', renderNavXhtml(manifest.title, chapters, manifest.language), {
+			compression: 'DEFLATE',
+		});
+		zip.file('OEBPS/content.opf', renderContentOpf(manifest, chapters, figurePaths, hasBookCover), {
+			compression: 'DEFLATE',
+		});
 
-	const zip = new JSZip();
-	const expectedAssets = new Map<string, Uint8Array>();
-	zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
-	zip.file('META-INF/container.xml', CONTAINER_XML, { compression: 'DEFLATE' });
-	zip.file('OEBPS/styles.css', options.stylesheet ?? DEFAULT_STYLES_CSS, {
-		compression: 'DEFLATE',
-	});
-	zip.file('OEBPS/nav.xhtml', renderNavXhtml(manifest.title, chapters, manifest.language), {
-		compression: 'DEFLATE',
-	});
-	zip.file('OEBPS/content.opf', renderContentOpf(manifest, chapters, figurePaths, hasBookCover), {
-		compression: 'DEFLATE',
-	});
-
-	if (hasBookCover) {
-		zip.file('OEBPS/cover.xhtml', renderCoverXhtml(manifest.language), { compression: 'DEFLATE' });
-		const coverDiskPath = resolveWorkspacePath(options.bookDir, 'pages', BOOK_COVER_ASSET_PATH);
-		if (existsSync(coverDiskPath)) {
-			const coverBytes = readFileSync(coverDiskPath);
-			expectedAssets.set('OEBPS/images/cover.png', coverBytes);
-			zip.file('OEBPS/images/cover.png', coverBytes, { compression: 'STORE' });
-		} else if (coverage.status === 'legacy') {
-			readFileSync(coverDiskPath); // preserve legacy ENOENT error
-		}
-	}
-	for (const figurePath of figurePaths) {
-		const figDiskPath = resolveWorkspacePath(options.bookDir, 'pages', figurePath);
-		if (existsSync(figDiskPath)) {
-			const figBytes = readFileSync(figDiskPath);
-			expectedAssets.set(`OEBPS/${figurePath}`, figBytes);
-			zip.file(`OEBPS/${figurePath}`, figBytes, { compression: 'STORE' });
-		} else if (coverage.status === 'legacy') {
-			readFileSync(figDiskPath); // preserve legacy ENOENT error
-		}
-	}
-
-	for (const chapter of chapters) {
-		zip.file(
-			`OEBPS/${chapter.filename}`,
-			renderChapterXhtml(chapter, manifest.language, noticesByChapter.get(chapter.id)),
-			{
+		if (hasBookCover) {
+			zip.file('OEBPS/cover.xhtml', renderCoverXhtml(manifest.language), {
 				compression: 'DEFLATE',
-			},
-		);
-	}
+			});
+			const coverDiskPath = resolveWorkspacePath(
+				options.bookDir,
+				'pages',
+				BOOK_COVER_ASSET_PATH,
+			);
+			if (existsSync(coverDiskPath)) {
+				const coverBytes = readFileSync(coverDiskPath);
+				expectedAssets.set('OEBPS/images/cover.png', coverBytes);
+				zip.file('OEBPS/images/cover.png', coverBytes, { compression: 'STORE' });
+			} else if (coverage.status === 'legacy') {
+				readFileSync(coverDiskPath);
+			}
+		}
+		for (const figurePath of figurePaths) {
+			const figDiskPath = resolveWorkspacePath(options.bookDir, 'pages', figurePath);
+			if (existsSync(figDiskPath)) {
+				const figBytes = readFileSync(figDiskPath);
+				expectedAssets.set(`OEBPS/${figurePath}`, figBytes);
+				zip.file(`OEBPS/${figurePath}`, figBytes, { compression: 'STORE' });
+			} else if (coverage.status === 'legacy') {
+				readFileSync(figDiskPath);
+			}
+		}
 
-	const buffer = await zip.generateAsync({
-		type: 'nodebuffer',
-		mimeType: 'application/epub+zip',
+		for (const chapter of chapters) {
+			zip.file(
+				`OEBPS/${chapter.filename}`,
+				renderChapterXhtml(chapter, manifest.language, noticesByChapter.get(chapter.id)),
+				{ compression: 'DEFLATE' },
+			);
+		}
+
+		return {
+			buffer: await zip.generateAsync({
+				type: 'nodebuffer',
+				mimeType: 'application/epub+zip',
+			}),
+			expectedAssets,
+		};
+	};
+
+	let archive = await renderArchive([]);
+	let { evaluation } = await decideEpubPublication({
+		epub: archive.buffer,
+		inspection: coverage,
+		pages,
+		chapterCount: chapters.length,
+		expectedAssets: archive.expectedAssets,
+		allowUnreviewed: Boolean(options.allowUnreviewed),
+		draft: Boolean(options.draft),
+		...(options.fallbackAvailable !== undefined
+			? { fallbackAvailable: options.fallbackAvailable }
+			: {}),
+		workspacePages: pages,
+		fallbackTitle: manifest.title,
 	});
 
-	// Never emit an invalid/corrupt EPUB archive (or leave a stale publishable report on disk).
+	if (evaluation.allowed && evaluation.isDraft && evaluation.draftNotices.length > 0) {
+		archive = await renderArchive(evaluation.draftNotices);
+		({ evaluation } = await decideEpubPublication({
+			epub: archive.buffer,
+			inspection: coverage,
+			pages,
+			chapterCount: chapters.length,
+			expectedAssets: archive.expectedAssets,
+			allowUnreviewed: Boolean(options.allowUnreviewed),
+			draft: true,
+			...(options.fallbackAvailable !== undefined
+				? { fallbackAvailable: options.fallbackAvailable }
+				: {}),
+			workspacePages: pages,
+			fallbackTitle: manifest.title,
+		}));
+	}
+
 	let reportPath: string | undefined;
-	if (coverage.status !== 'legacy') {
-		const archiveCheck = await parsePackagedEpub(buffer, { expectedAssets });
-		if (archiveCheck.packageStatus !== 'valid' || !archiveCheck.canPublishDraft) {
-			const failedEval = evaluatePublicationPolicy({
-				inspection: coverage,
-				pages,
-				chapterCount: chapters.length,
-				allowUnreviewed: Boolean(options.allowUnreviewed),
-				draft: Boolean(options.draft),
-				...(options.fallbackAvailable !== undefined
-					? { fallbackAvailable: options.fallbackAvailable }
-					: {}),
-				packagedVerification: {
-					packageStatus: archiveCheck.packageStatus,
-					canPublishDraft: archiveCheck.canPublishDraft,
-					packageErrors: archiveCheck.packageErrors,
-					assets: archiveCheck.assets,
-				},
-			});
-			if (options.writeReport !== false) {
-				writeCoverageReport(options.bookDir, failedEval.report);
-			}
-			throw new CoveragePolicyError(failedEval);
-		}
-		if (options.writeReport !== false) {
-			reportPath = writeCoverageReport(options.bookDir, evaluation.report);
-		}
+	if (coverage.status !== 'legacy' && options.writeReport !== false) {
+		reportPath = writeCoverageReport(options.bookDir, evaluation.report);
+	}
+	if (!evaluation.allowed) {
+		throw new CoveragePolicyError(evaluation);
 	}
 
 	const resolvedOutput = resolve(options.outputPath);
 	mkdirSync(dirname(resolvedOutput), { recursive: true });
-	writeFileSync(resolvedOutput, buffer);
+	writeFileSync(resolvedOutput, archive.buffer);
 
 	return {
 		outputPath: resolvedOutput,

@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join, resolve } from 'node:path';
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
+import { refreshWorkspaceEvidenceFromSource } from '../../src/coverage/evidence.ts';
 import {
 	acknowledgeUserModification,
 	captureOcrBatchProvenance,
@@ -1559,6 +1560,15 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 			} else {
 				expect(link.fromKind).toBe('caption');
 			}
+		}
+
+		const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir);
+		expect(refreshed.ok).toBe(true);
+		const currentInspection = inspectWorkspaceCoverage(bookDir);
+		expect(currentInspection.status).toBe('current');
+		if (currentInspection.status === 'current') {
+			expect(currentInspection.inventory?.selectedPages).toEqual([1, 3, 4]);
+			expect(currentInspection.inventory?.regions.length).toBeGreaterThan(0);
 		}
 
 		// 3) Damaged new store (corrupt manifest OR deleted coverage/) is NEVER treated as legacy!
