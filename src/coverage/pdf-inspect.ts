@@ -128,7 +128,7 @@ function toVisiblePoint(
 	x: number,
 	y: number,
 	box: readonly [number, number, number, number],
-	rotation: 0 | 90 | 180 | 270,
+	rotation: PdfRotation,
 ): { x: number; y: number; pageWidth: number; pageHeight: number } {
 	const [bx0, by0, bx1, by1] = box;
 	const w = bx1 - bx0;
@@ -354,59 +354,53 @@ function decodeStreamBody(objectBody: string): Buffer {
 	return rawBuf;
 }
 
+function decodePdfEscape(raw: string, index: number): { text: string; nextIndex: number } {
+	const next = raw[index];
+	if (next === undefined) return { text: '', nextIndex: raw.length };
+	switch (next) {
+		case 'n':
+			return { text: '\n', nextIndex: index + 1 };
+		case 'r':
+			return { text: '\r', nextIndex: index + 1 };
+		case 't':
+			return { text: '\t', nextIndex: index + 1 };
+		case 'b':
+			return { text: '\b', nextIndex: index + 1 };
+		case 'f':
+			return { text: '\f', nextIndex: index + 1 };
+		case '(':
+		case ')':
+		case '\\':
+			return { text: next, nextIndex: index + 1 };
+		case '\r':
+			return { text: '', nextIndex: raw[index + 1] === '\n' ? index + 2 : index + 1 };
+		case '\n':
+			return { text: '', nextIndex: index + 1 };
+		default: {
+			if (!/[0-7]/.test(next)) return { text: next, nextIndex: index + 1 };
+			let end = index + 1;
+			while (end < index + 3 && /[0-7]/.test(raw[end] ?? '')) end++;
+			return {
+				text: String.fromCodePoint(Number.parseInt(raw.slice(index, end), 8)),
+				nextIndex: end,
+			};
+		}
+	}
+}
+
 export function decodePdfLiteralString(raw: string): string {
 	let out = '';
-	for (let i = 0; i < raw.length; i++) {
-		const ch = raw[i];
+	let cursor = 0;
+	while (cursor < raw.length) {
+		const ch = raw[cursor];
 		if (ch !== '\\') {
 			out += ch ?? '';
+			cursor++;
 			continue;
 		}
-		i++;
-		const next = raw[i];
-		if (next === undefined) break;
-		switch (next) {
-			case 'n':
-				out += '\n';
-				break;
-			case 'r':
-				out += '\r';
-				break;
-			case 't':
-				out += '\t';
-				break;
-			case 'b':
-				out += '\b';
-				break;
-			case 'f':
-				out += '\f';
-				break;
-			case '(':
-			case ')':
-			case '\\':
-				out += next;
-				break;
-			case '\r':
-				if (raw[i + 1] === '\n') i++;
-				break;
-			case '\n':
-				break;
-			default: {
-				if (next >= '0' && next <= '7') {
-					let oct = next;
-					for (let k = 0; k < 2; k++) {
-						const peek = raw[i + 1];
-						if (peek && peek >= '0' && peek <= '7') {
-							oct += peek;
-							i++;
-						} else break;
-					}
-					out += String.fromCodePoint(Number.parseInt(oct, 8));
-				} else {
-					out += next;
-				}
-			}
-		}
+		const decoded = decodePdfEscape(raw, cursor + 1);
+		out += decoded.text;
+		cursor = decoded.nextIndex;
 	}
 	return out;
 }
