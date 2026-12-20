@@ -339,7 +339,7 @@ function matchLocalizedUnconsumed(
 		for (const idx of best.indices) {
 			used[idx] = true;
 		}
-		const lastIdx = best.indices[best.indices.length - 1];
+		const lastIdx = best.indices.at(-1);
 		const nextCursor =
 			lastIdx !== undefined && lastIdx + 1 > preferredCursor ? lastIdx + 1 : preferredCursor;
 		return { matched: true, coverage: best.coverage, nextCursor };
@@ -678,7 +678,7 @@ export function verifyCodeRegion(options: {
 	const findings: KindCheckFinding[] = [];
 	const loc = reconciled?.outputs[0]?.location ?? outputItems[0]?.location;
 
-	const rawOutLines = outputText.replace(/\r\n/g, '\n').split('\n');
+	const rawOutLines = outputText.replaceAll('\r\n', '\n').split('\n');
 	const outNonEmpty = rawOutLines.filter(l => l.trim().length > 0);
 	const srcNative = sourceNativeLines(source);
 
@@ -744,7 +744,7 @@ export function verifyCodeRegion(options: {
 				page: source.page,
 				regionId: source.id,
 				...(loc ? { outputLocation: loc } : {}),
-				reason: `Printed code line numbering (${srcLineNums[0]}..${srcLineNums[srcLineNums.length - 1]}) was lost or altered`,
+				reason: `Printed code line numbering (${srcLineNums[0]}..${srcLineNums.at(-1)}) was lost or altered`,
 			});
 		}
 	}
@@ -849,8 +849,8 @@ export function verifyCodeRegion(options: {
 	}
 	// Also detect synthesized trailing semicolon or `end` line absent from printed source.
 	if (outNonEmpty.length > srcNonEmptyWithMeta.length) {
-		const lastOut = (outNonEmpty[outNonEmpty.length - 1] ?? '').trim();
-		const lastSrc = (srcNonEmptyWithMeta[srcNonEmptyWithMeta.length - 1]?.nativeText ?? '').trim();
+		const lastOut = (outNonEmpty.at(-1) ?? '').trim();
+		const lastSrc = (srcNonEmptyWithMeta.at(-1)?.nativeText ?? '').trim();
 		if (
 			(lastOut === '}' || lastOut === 'end' || lastOut === ');' || lastOut === '};') &&
 			lastSrc !== lastOut
@@ -896,7 +896,7 @@ export type ParsedTableGrid = {
 };
 
 function parsePositiveIntAttr(tag: string, attr: string): number {
-	const m = new RegExp(`\\b${attr}\\s*=\\s*["']?(\\d+)["']?`, 'i').exec(tag);
+	const m = new RegExp(String.raw`\b${attr}\s*=\s*["']?(\d+)["']?`, 'i').exec(tag);
 	const n = m?.[1] ? Number(m[1]) : 1;
 	return Number.isFinite(n) && n >= 1 ? n : 1;
 }
@@ -1642,9 +1642,9 @@ function extractEquationSkeleton(text: string): EquationSkeleton {
 		if (m[0]) {
 			const mapped = m[0]
 				.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/g, ch => SUPERSCRIPT_DIGITS[ch] ?? ch)
-				.replace(/⁺/g, '+')
-				.replace(/⁻/g, '-')
-				.replace(/ⁿ/g, 'n');
+				.replaceAll('⁺', '+')
+				.replaceAll('⁻', '-')
+				.replaceAll('ⁿ', 'n');
 			indices.push(`^${mapped}`);
 		}
 	}
@@ -1670,7 +1670,7 @@ function extractEquationSkeleton(text: string): EquationSkeleton {
 		.replace(/\\[a-zA-Z]+/g, ' ')
 		.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/g, ch => ` ${SUPERSCRIPT_DIGITS[ch] ?? ch} `)
 		.replace(/[₀₁₂₃₄₅₆₇₈₉ᵢⱼₖₙ]/g, ch => ` ${UNICODE_SUBSCRIPTS[ch] ?? ch} `)
-		.replace(/ⁿ/g, ' n ');
+		.replaceAll('ⁿ', ' n ');
 	const operands = cleanedForOperands.match(/[\p{L}\p{N}]+/gu) ?? [];
 
 	return { fractions, operators, indices, groupings, operands };
@@ -1882,7 +1882,7 @@ function parseSvgViewBox(svg: string): SvgViewBox | null {
 }
 
 function parseNumAttr(tag: string, name: string): number | undefined {
-	const m = new RegExp(`\\b${name}\\s*=\\s*["'](-?\\d+(?:\\.\\d+)?)["']`, 'i').exec(tag);
+	const m = new RegExp(String.raw`\b${name}\s*=\s*["'](-?\d+(?:\.\d+)?)["']`, 'i').exec(tag);
 	if (!m?.[1]) return undefined;
 	const n = Number(m[1]);
 	return Number.isFinite(n) ? n : undefined;
@@ -2234,9 +2234,7 @@ export function extractOpeningNumeral(headingText: string): HeadingNumeral | nul
 	const trimmed = headingText.trim();
 	// Chapter 3 / Part IV / Section 2.1 / Appendix B
 	const labeled =
-		/^(chapter|part|section|appendix)\s+([0-9]+(?:\.[0-9]+)*|[ivxlcdm]+|[a-z])\b[\s.:—-]*/i.exec(
-			trimmed,
-		);
+		/^(chapter|part|section|appendix)\s+(\d+(?:\.\d+)*|[ivxlcdm]+|[a-z])\b[\s.:—-]*/i.exec(trimmed);
 	if (labeled?.[1] && labeled?.[2]) {
 		const prefix = labeled[1].toLowerCase();
 		const num = labeled[2].toLowerCase();

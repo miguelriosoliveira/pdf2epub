@@ -6,7 +6,7 @@ const plot = '4 w 100 160 m 135 210 l 175 180 l 220 260 l S';
 const paragraph = 'BT /F1 18 Tf 25 80 Td (The quick brown fox jumps.) Tj ET';
 
 function pdfText(text, x, y, code = false) {
-	const escaped = text.replace(/[\\()]/g, '\\$&');
+	const escaped = text.replace(/[\\()]/g, String.raw`\$&`);
 	return `BT /${code ? 'F2' : 'F1'} 11 Tf ${x} ${y} Td (${escaped}) Tj ET`;
 }
 

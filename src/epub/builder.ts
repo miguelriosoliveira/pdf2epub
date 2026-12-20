@@ -101,7 +101,7 @@ export function stitchPagesAndGroupChapters(
 			}
 
 			const isFirstBlockOnPage = bIdx === 0;
-			const prevItem = mergedItems[mergedItems.length - 1];
+			const prevItem = mergedItems.at(-1);
 			const figureAssetPath = figureAssetPathFromMarkdown(block.text);
 			const itemKind = figureAssetPath ? 'figure' : block.kind;
 

@@ -4,10 +4,13 @@ const COMPLEXITY_HEADING =
 	/\b(?:(?:time|space) complexity|asymptotic (?:time|runtime|notation)|big o)\b/i;
 const COMPLEXITY_EXPLANATION =
 	/\b(?:complexity|asymptotic|runtime|constant (?:time|space)|time is constant|linear(?:ly)?|logarithmic|quadratic)\b/i;
-const ZERO_ARGUMENT = '(?=\\((?:1|[A-Za-z][A-Za-z0-9_]*(?:[ \\t]+[A-Za-z0-9_]+)?)\\))';
-const LABEL_ZERO = new RegExp(`^([-*+•][ \\t]+[^:\\r\\n]{1,72}:[ \\t]+\\$?)0${ZERO_ARGUMENT}`, 'u');
+const ZERO_ARGUMENT = String.raw`(?=\((?:1|[A-Za-z][A-Za-z0-9_]*(?:[ \t]+[A-Za-z0-9_]+)?)\))`;
+const LABEL_ZERO = new RegExp(
+	String.raw`^([-*+•][ \t]+[^:\r\n]{1,72}:[ \t]+\$?)0${ZERO_ARGUMENT}`,
+	'u',
+);
 const RUNTIME_ZERO = new RegExp(
-	`(\\b(?:runtime|time complexity|space complexity) (?:is|of) \\$?)0${ZERO_ARGUMENT}`,
+	String.raw`(\b(?:runtime|time complexity|space complexity) (?:is|of) \$?)0${ZERO_ARGUMENT}`,
 	'giu',
 );
 const PROTECTED_SPAN =

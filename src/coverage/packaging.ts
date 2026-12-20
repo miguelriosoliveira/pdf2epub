@@ -120,13 +120,14 @@ function safeDecodeUriComponent(raw: string): string {
 }
 
 function escapeRegExp(s: string): string {
-	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return s.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
 
 function getAttr(attrs: string, name: string): string | undefined {
-	const m = new RegExp(`(?:^|\\s)${escapeRegExp(name)}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(
-		attrs,
-	);
+	const m = new RegExp(
+		String.raw`(?:^|\s)${escapeRegExp(name)}\s*=\s*(?:"([^"]*)"|'([^']*)')`,
+		'i',
+	).exec(attrs);
 	const raw = m?.[1] ?? m?.[2];
 	return raw !== undefined ? decodeHtmlEntities(raw).trim() : undefined;
 }
@@ -183,7 +184,7 @@ export function validateImageBytes(
 		let sawIend = false;
 		while (offset + 12 <= bytes.byteLength) {
 			const chunkLen = view.getUint32(offset, false);
-			const type = String.fromCharCode(
+			const type = String.fromCodePoint(
 				bytes[offset + 4] ?? 0,
 				bytes[offset + 5] ?? 0,
 				bytes[offset + 6] ?? 0,
@@ -237,7 +238,7 @@ export function validateImageBytes(
 		if (bytes.byteLength < 14) {
 			return { valid: false, reason: `GIF asset "${src}" is truncated` };
 		}
-		const header = String.fromCharCode(...bytes.slice(0, 6));
+		const header = String.fromCodePoint(...bytes.slice(0, 6));
 		if (header !== 'GIF87a' && header !== 'GIF89a') {
 			return { valid: false, reason: `GIF asset "${src}" has invalid header` };
 		}
@@ -251,8 +252,8 @@ export function validateImageBytes(
 		if (bytes.byteLength < 12) {
 			return { valid: false, reason: `WebP asset "${src}" is truncated` };
 		}
-		const riff = String.fromCharCode(...bytes.slice(0, 4));
-		const webp = String.fromCharCode(...bytes.slice(8, 12));
+		const riff = String.fromCodePoint(...bytes.slice(0, 4));
+		const webp = String.fromCodePoint(...bytes.slice(8, 12));
 		if (riff !== 'RIFF' || webp !== 'WEBP') {
 			return { valid: false, reason: `WebP asset "${src}" has invalid RIFF/WEBP header` };
 		}
@@ -479,7 +480,7 @@ function scanBodyBlocks(bodyHtml: string): { blocks: RawXhtmlBlock[]; unclosedTa
 	const findMatchingClose = (tagName: string, startAfterOpen: number): number => {
 		const lower = tagName.toLowerCase();
 		const re = new RegExp(
-			`<!--([\\s\\S]*?)-->|<(\\/?)${escapeRegExp(lower)}\\b[^>]*?(\\/?)>`,
+			String.raw`<!--([\s\S]*?)-->|<(\/?)${escapeRegExp(lower)}\b[^>]*?(\/?)>`,
 			'gi',
 		);
 		re.lastIndex = startAfterOpen;

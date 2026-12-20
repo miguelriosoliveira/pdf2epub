@@ -186,7 +186,7 @@ function deduplicateSorted(values: number[], tol: number): number[] {
 	const sorted = [...values].sort((a, b) => a - b);
 	const out: number[] = [];
 	for (const v of sorted) {
-		const prev = out[out.length - 1];
+		const prev = out.at(-1);
 		if (prev === undefined || v - prev > tol) out.push(v);
 	}
 	return out;
@@ -575,8 +575,7 @@ function groupNativeTextRegions(
 	const pageHasMultipleSizes =
 		documentBodyFontSize !== undefined
 			? physicalLines.some(l => l.fontSize >= documentBodyFontSize * 1.25)
-			: (sortedSizes[sortedSizes.length - 1] ?? pageMedianSize) >=
-				(sortedSizes[0] ?? pageMedianSize) * 1.2;
+			: (sortedSizes.at(-1) ?? pageMedianSize) >= (sortedSizes[0] ?? pageMedianSize) * 1.2;
 
 	const rules: { idx: number; stroke: NativeStroke; bbox: NormalizedBBox }[] = [];
 	raw.strokes.forEach((stroke, idx) => {
@@ -727,7 +726,7 @@ function assignColumnsAndReadingOrder(drafts: readonly DraftRegion[]): {
 	for (const item of sortedY) {
 		const y0 = item.bbox.y;
 		const y1 = item.bbox.y + item.bbox.height;
-		const prev = rawBands[rawBands.length - 1];
+		const prev = rawBands.at(-1);
 		if (prev && y0 < prev.yEnd - 0.005) {
 			if (y1 > prev.yEnd) prev.yEnd = y1;
 			prev.cols.push({ xStart: item.bbox.x, xEnd: item.bbox.x + item.bbox.width, items: [item] });
@@ -764,7 +763,7 @@ function assignColumnsAndReadingOrder(drafts: readonly DraftRegion[]): {
 	// column zone, so L1/L2 precede R1/R2 even with paragraph gaps between them.
 	const zones: RowBand[] = [];
 	for (const band of rawBands) {
-		const prev = zones[zones.length - 1];
+		const prev = zones.at(-1);
 		const canExtendZone =
 			prev &&
 			prev.cols.length > 1 &&
@@ -911,9 +910,8 @@ function attachCrossPageRelationships(pages: InventoryPage[]): void {
 		if (nextPage.page !== prevPage.page + 1) continue;
 
 		const prevMeaningful = prevPage.regions.filter(r => r.kind !== 'noise');
-		const nextMeaningful = nextPage.regions.filter(r => r.kind !== 'noise');
-		const lastPrev = prevMeaningful[prevMeaningful.length - 1];
-		const firstNext = nextMeaningful[0];
+		const lastPrev = prevMeaningful.at(-1);
+		const firstNext = nextPage.regions.find(r => r.kind !== 'noise');
 		if (!lastPrev || !firstNext) continue;
 
 		if (

@@ -234,7 +234,7 @@ function isDotLeaderSegment(line: OcrLine, medianHeight: number): boolean {
 
 function normalizeRomanNumeralPrefix(text: string): string {
 	return text.replace(/^([IVXLCDMixvxlcdml]+)(\.\s+)/, (full, prefix: string, suffix: string) => {
-		const normalized = prefix.replace(/l/g, 'I').toUpperCase();
+		const normalized = prefix.replaceAll('l', 'I').toUpperCase();
 		return /^[IVXLCDM]+$/.test(normalized) ? `${normalized}${suffix}` : full;
 	});
 }
@@ -301,7 +301,7 @@ export function consolidateHorizontalRows(
 
 	const rows: OcrLine[][] = [];
 	for (const line of sortedByBaseline) {
-		const currentRow = rows[rows.length - 1];
+		const currentRow = rows.at(-1);
 		if (!currentRow || !areLinesOnSameHorizontalRow(currentRow, line, medianHeight)) {
 			rows.push([line]);
 		} else {
@@ -362,8 +362,8 @@ export function consolidateHorizontalRows(
 			continue;
 		}
 
-		const lastSeg = meaningfulSegments[meaningfulSegments.length - 1];
-		const prevSeg = meaningfulSegments[meaningfulSegments.length - 2];
+		const lastSeg = meaningfulSegments.at(-1);
+		const prevSeg = meaningfulSegments.at(-2);
 		const rightPageMatch = lastSeg?.text.trim().match(RIGHT_PAGE_TOKEN_REGEX);
 
 		const horizontalGap =
@@ -678,8 +678,8 @@ export function reconstructPageLayout(
 
 	const lineGroups: OcrLine[][] = [];
 	for (const line of contentLines) {
-		const currentGroup = lineGroups[lineGroups.length - 1];
-		const prevLine = currentGroup?.[currentGroup.length - 1];
+		const currentGroup = lineGroups.at(-1);
+		const prevLine = currentGroup?.at(-1);
 
 		if (
 			!currentGroup ||
@@ -713,7 +713,7 @@ export function reconstructPageLayout(
 		page: pageResult.page,
 		blocks,
 		continuesFromPrev: detectContinuesFromPrev(blocks[0]),
-		continuesToNext: detectContinuesToNext(blocks[blocks.length - 1]),
+		continuesToNext: detectContinuesToNext(blocks.at(-1)),
 		strippedHeadersFooters,
 		runningHeaders,
 		runningFooters,

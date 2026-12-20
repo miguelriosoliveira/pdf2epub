@@ -531,7 +531,7 @@ function findSubsequenceWindow(
 		const aligned = alignTokens(sourceTokens, outputTokens, start, end);
 		if (aligned.matchedOutputIndices.length === 0) continue;
 		const firstOut = aligned.matchedOutputIndices[0];
-		const lastOut = aligned.matchedOutputIndices[aligned.matchedOutputIndices.length - 1];
+		const lastOut = aligned.matchedOutputIndices.at(-1);
 		if (firstOut === undefined || lastOut === undefined) continue;
 		const spanLen = lastOut - firstOut + 1;
 		const density = aligned.matchedOutputIndices.length / Math.max(1, spanLen);
@@ -621,7 +621,7 @@ function matchedOutputSliceRange(
 	}
 
 	const firstIdx = matchedOutputIndices[0];
-	const lastIdx = matchedOutputIndices[matchedOutputIndices.length - 1];
+	const lastIdx = matchedOutputIndices.at(-1);
 	let start = firstIdx !== undefined ? (outputTokens[firstIdx]?.start ?? 0) : 0;
 	let end =
 		lastIdx !== undefined ? (outputTokens[lastIdx]?.end ?? outputText.length) : outputText.length;
@@ -691,7 +691,7 @@ type SvgClipAnalysis = {
 };
 
 function parseAttrNumber(tag: string, name: string): number | undefined {
-	const re = new RegExp(`\\b${name}\\s*=\\s*["'](-?\\d+(?:\\.\\d+)?)["']`, 'i');
+	const re = new RegExp(String.raw`\b${name}\s*=\s*["'](-?\d+(?:\.\d+)?)["']`, 'i');
 	const m = re.exec(tag);
 	if (!m?.[1]) return undefined;
 	const n = Number(m[1]);
@@ -1537,7 +1537,7 @@ function mergeCoverageSpans(spans: ItemCoverageSpan[]): Array<{ start: number; e
 	const sorted = [...spans].sort((a, b) => a.start - b.start);
 	const merged: Array<{ start: number; end: number }> = [];
 	for (const s of sorted) {
-		const prev = merged[merged.length - 1];
+		const prev = merged.at(-1);
 		if (!prev || s.start > prev.end) {
 			merged.push({ start: s.start, end: s.end });
 		} else {
@@ -2269,7 +2269,7 @@ export function reconcileCheckpoint(
 			const aligned = alignTokens(srcTokens, outTokens);
 			if (aligned.outputCoverage >= 0.75) {
 				const firstSrc = aligned.matchedSourceIndices[0];
-				const lastSrc = aligned.matchedSourceIndices[aligned.matchedSourceIndices.length - 1];
+				const lastSrc = aligned.matchedSourceIndices.at(-1);
 				const sStart = firstSrc !== undefined ? (srcTokens[firstSrc]?.start ?? 0) : 0;
 				const sEnd =
 					lastSrc !== undefined ? (srcTokens[lastSrc]?.end ?? srcText.length) : srcText.length;
@@ -2339,8 +2339,7 @@ export function reconcileCheckpoint(
 					const firstOutTok = gapTokens[srcInGap.spanStartToken];
 					const lastOutTok = gapTokens[srcInGap.spanEndToken];
 					const firstSrcRel = srcInGap.matchedSourceIndices[0];
-					const lastSrcRel =
-						srcInGap.matchedSourceIndices[srcInGap.matchedSourceIndices.length - 1];
+					const lastSrcRel = srcInGap.matchedSourceIndices.at(-1);
 					if (firstOutTok && lastOutTok && firstSrcRel !== undefined && lastSrcRel !== undefined) {
 						const outputRange = extendMatchedOutputRange(
 							src.kind,
@@ -2374,8 +2373,7 @@ export function reconcileCheckpoint(
 					const firstSrcRel = gapInSrc.spanStartToken;
 					const lastSrcRel = gapInSrc.spanEndToken;
 					const firstOutRel = gapInSrc.matchedSourceIndices[0];
-					const lastOutRel =
-						gapInSrc.matchedSourceIndices[gapInSrc.matchedSourceIndices.length - 1];
+					const lastOutRel = gapInSrc.matchedSourceIndices.at(-1);
 					if (firstOutRel !== undefined && lastOutRel !== undefined) {
 						const outputRange = extendMatchedOutputRange(
 							src.kind,
@@ -2698,7 +2696,7 @@ export function reconcileCheckpoint(
 					continue;
 				}
 				if (checkpoint === 'transformation' || checkpoint === 'packaging') {
-					const srcLastItem = srcAssign.outputItems[srcAssign.outputItems.length - 1];
+					const srcLastItem = srcAssign.outputItems.at(-1);
 					const tgtFirstItem = targetAssign.outputItems[0];
 					const sameOutputBlock =
 						srcLastItem !== undefined &&
@@ -3170,7 +3168,7 @@ export function parseTransformationMarkdown(
 ): CheckpointInput {
 	const artifact = options?.artifactName ?? 'markdown';
 	const items: CheckpointOutputItem[] = [];
-	const rawLines = markdown.replace(/\r\n/g, '\n').split('\n');
+	const rawLines = markdown.replaceAll('\r\n', '\n').split('\n');
 
 	let i = 0;
 	let order = 0;
@@ -3233,7 +3231,7 @@ export function parseTransformationMarkdown(
 		if (fenceMatch?.[1]) {
 			const fenceChar = fenceMatch[1][0] ?? '`';
 			const fenceLen = fenceMatch[1].length;
-			const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+			const closeRe = new RegExp(String.raw`^${fenceChar}{${fenceLen},}\s*$`);
 			i++;
 			const codeLines: string[] = [];
 			while (i < rawLines.length && !closeRe.test((rawLines[i] ?? '').trim())) {

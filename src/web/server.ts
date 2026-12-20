@@ -52,7 +52,7 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 	return raw ? JSON.parse(raw) : {};
 }
 
-const REVIEW_APP_HTML = `<!DOCTYPE html>
+const REVIEW_APP_HTML = String.raw`<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
@@ -458,7 +458,7 @@ const REVIEW_APP_HTML = `<!DOCTYPE html>
 			const data = await res.json();
 			const engine = data.engine === 'glm-ocr' ? 'GLM-OCR' : 'Tesseract';
 			output.textContent = res.ok
-				? engine + ' alternative (verify against the source):\\n' + (data.text || '[No text recognized]')
+				? engine + ' alternative (verify against the source):\n' + (data.text || '[No text recognized]')
 				: 'Alternative OCR unavailable: ' + (data.error || 'Unknown error');
 		} catch {
 			output.textContent = 'Alternative OCR unavailable. Check the review server logs.';
