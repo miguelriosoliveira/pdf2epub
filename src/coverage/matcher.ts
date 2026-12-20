@@ -3178,7 +3178,7 @@ function parseMarkdownImage(line: string): { alt: string; source: string } | und
 	const separator = line.indexOf('](', 2);
 	if (separator === -1 || line.indexOf(']', 2) !== separator) return undefined;
 	const source = line.slice(separator + 2, -1);
-	if (!source) return undefined;
+	if (!source || source.includes(')')) return undefined;
 	return { alt: line.slice(2, separator), source };
 }
 

@@ -100,6 +100,18 @@ it('marks program identifiers in prose and preserves code, links, and ordinary p
 	expect(serializePageDocument(ordinary)).toContain('macOS, iPhone, and a screen name user_name.');
 });
 
+it('preserves unmatched and nested Markdown delimiters in protected spans', () => {
+	const ticks = '`'.repeat(50_000);
+	const markdown = [
+		'The variable ``first_name ` last_name`` stays unchanged.',
+		'Read [manual](a(b)/some_name) before continuing.',
+		`Literal run: ${ticks}`,
+	].join('\n\n');
+	const doc = page(1, markdown);
+	formatInlineIdentifiers([doc]);
+	expect(serializePageDocument(doc)).toContain(markdown);
+});
+
 it('keeps formulas intact and formats related identifiers and paired example values', () => {
 	const doc = page(
 		2,

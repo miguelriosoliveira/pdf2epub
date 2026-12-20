@@ -72,6 +72,10 @@ it('unwraps complete backtick fences before comparing code readings', () => {
 	const shorterCloser = code('const value = 1;');
 	applyGlmReading(shorterCloser, '````ts\nconst value = 1;\n```');
 	expect(shorterCloser.confidence.reasons).toEqual(['glm-ocr:disagreement']);
+
+	const spacedCloser = code('const value = 1;');
+	applyGlmReading(spacedCloser, '```ts\nconst value = 1;\n  ``` \t');
+	expect(spacedCloser.confidence.flagged).toBe(false);
 });
 
 it('accepts alignment of comment stars but keeps executable indentation significant', () => {

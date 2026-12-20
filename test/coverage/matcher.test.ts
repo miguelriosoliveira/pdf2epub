@@ -140,6 +140,19 @@ function transformationInputFromRun(run: Awaited<ReturnType<typeof controlRun>>)
 }
 
 describe('Bidirectional source/output reconciliation (01.06)', () => {
+	it('keeps multiple images on one Markdown line as prose', () => {
+		const parsed = parseTransformationMarkdown('![one](one.png) ![two](two.png)', {
+			assets: {
+				'one.png': { src: 'one.png', present: true },
+				'two.png': { src: 'two.png', present: true },
+			},
+		});
+		expect(parsed.items).toHaveLength(1);
+		expect(parsed.items[0]).toMatchObject({
+			kind: 'prose',
+			text: '![one](one.png) ![two](two.png)',
+		});
+	});
 	it('passes intact controls, legal reflow, side-by-side sequential flow, and identical passages at distinct locations', async () => {
 		for (const variant of ['notes', 'signals', 'reflowed-notes'] as const) {
 			const book: Book = variant === 'signals' ? 'signals' : 'notes';
