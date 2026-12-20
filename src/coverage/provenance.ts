@@ -26,6 +26,7 @@ import type {
 	PageDocument,
 	TextBlock,
 } from '../types/domain.ts';
+import { resolveWorkspacePath } from '../workspace-path.ts';
 import { analyzeBookLayout } from './layout-context.ts';
 import {
 	type CoverageDisposition,
@@ -393,7 +394,7 @@ const WorkspaceStateSchema = z.strictObject({
 type WorkspaceState = z.infer<typeof WorkspaceStateSchema>;
 
 function workspaceStatePath(bookDir: string): string {
-	return join(bookDir, 'coverage', 'workspace-state.json');
+	return resolveWorkspacePath(bookDir, 'coverage', 'workspace-state.json');
 }
 
 function readWorkspaceState(
@@ -415,7 +416,7 @@ function readWorkspaceState(
 function writeWorkspaceState(bookDir: string, state: WorkspaceState): void {
 	const path = workspaceStatePath(bookDir);
 	mkdirSync(dirname(path), { recursive: true });
-	const tmp = join(dirname(path), `.${randomUUID()}.tmp`);
+	const tmp = resolveWorkspacePath(dirname(path), `.${randomUUID()}.tmp`);
 	try {
 		writeFileSync(tmp, `${JSON.stringify(state, null, '\t')}\n`, { flag: 'wx' });
 		renameSync(tmp, path);
@@ -447,7 +448,7 @@ function blockAssetPath(blockText: string): string | undefined {
 function computeBlockAssetSha256(bookDir: string, blockText: string): string | null {
 	const assetPath = blockAssetPath(blockText);
 	if (!assetPath) return null;
-	const fullPath = join(bookDir, 'pages', assetPath);
+	const fullPath = resolveWorkspacePath(bookDir, 'pages', assetPath);
 	if (!existsSync(fullPath)) return 'missing';
 	return fingerprint(readFileSync(fullPath));
 }
@@ -457,7 +458,7 @@ function computeBlockAssetSha256(bookDir: string, blockText: string): string | n
  * local figure or cover assets it references. External stylesheets and EPUB CSS are excluded.
  */
 export function computePageContentDigest(bookDir: string, page: number): string {
-	const mdPath = join(bookDir, 'pages', formatPageFilename(page));
+	const mdPath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(page));
 	const rawMarkdown = readFileSync(mdPath, 'utf8');
 	let assetPaths: string[] = [];
 	try {
@@ -469,13 +470,13 @@ export function computePageContentDigest(bookDir: string, page: number): string 
 					return path ? [path] : [];
 				}),
 			),
-		].sort();
+		].sort((a, b) => a.localeCompare(b));
 	} catch {
 		// Temporarily malformed Markdown still hashes deterministically from raw bytes.
 	}
 	const parts: Uint8Array[] = [Buffer.from(rawMarkdown, 'utf8')];
 	for (const assetPath of assetPaths) {
-		const fullPath = join(bookDir, 'pages', assetPath);
+		const fullPath = resolveWorkspacePath(bookDir, 'pages', assetPath);
 		parts.push(Buffer.from(`\0asset:${assetPath}\0`, 'utf8'));
 		if (existsSync(fullPath)) {
 			parts.push(readFileSync(fullPath));
@@ -492,7 +493,7 @@ export function computeWorkspaceContentDigests(
 ): Map<number, string> {
 	const map = new Map<number, string>();
 	for (const page of pages) {
-		const mdPath = join(bookDir, 'pages', formatPageFilename(page));
+		const mdPath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(page));
 		if (existsSync(mdPath)) {
 			map.set(page, computePageContentDigest(bookDir, page));
 		}
@@ -559,7 +560,7 @@ export async function persistOcrProvenance(
 	let priorState: WorkspaceState | undefined;
 
 	if (options.preserveExistingPages) {
-		const existingManifestPath = join(options.bookDir, 'coverage', 'manifest.json');
+		const existingManifestPath = resolveWorkspacePath(options.bookDir, 'coverage', 'manifest.json');
 		if (existsSync(existingManifestPath)) {
 			const rawManifest: unknown = JSON.parse(readFileSync(existingManifestPath, 'utf8'));
 			const parsedExisting = CoverageManifestSchema.safeParse(rawManifest);
@@ -1000,7 +1001,11 @@ function readRawCoveragePage(
 	bookDir: string,
 	page: number,
 ): { ok: true; data: CoveragePage } | { ok: false; reason: 'missing' | 'invalid' } {
-	const path = join(bookDir, 'coverage', `page-${String(page).padStart(4, '0')}.json`);
+	const path = resolveWorkspacePath(
+		bookDir,
+		'coverage',
+		`page-${String(page).padStart(4, '0')}.json`,
+	);
 	if (!existsSync(path)) return { ok: false, reason: 'missing' };
 	try {
 		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
@@ -1123,7 +1128,7 @@ export function reconcileWorkspaceEdits(
 	for (const page of changedPages) {
 		const record = updatedPageMap.get(page);
 		if (!record) continue;
-		const mdPath = join(bookDir, 'pages', formatPageFilename(page));
+		const mdPath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(page));
 		const doc = existsSync(mdPath) ? readPageFile(bookDir, page) : undefined;
 		const blocks = doc?.blocks ?? [];
 		const prevPageState = priorState.pages[String(page)];
@@ -1473,10 +1478,10 @@ export function reconcileWorkspaceEdits(
  * if a valid coverage manifest exists on disk, reconcile edits against it without failing on legacy workspaces.
  */
 export function syncWorkspaceCoverageAfterEdit(bookDir: string): ReconcileWorkspaceEditsResult {
-	const manifestPath = join(bookDir, 'coverage', 'manifest.json');
-	const markerPath = join(bookDir, '.coverage-enabled');
+	const manifestPath = resolveWorkspacePath(bookDir, 'coverage', 'manifest.json');
+	const markerPath = resolveWorkspacePath(bookDir, '.coverage-enabled');
 	if (!existsSync(manifestPath)) {
-		if (!existsSync(join(bookDir, 'coverage')) && !existsSync(markerPath)) {
+		if (!existsSync(resolveWorkspacePath(bookDir, 'coverage')) && !existsSync(markerPath)) {
 			return { status: 'legacy', invalidatedRegions: [], insertedOutputs: [], updatedPages: [] };
 		}
 		return { status: 'damaged', invalidatedRegions: [], insertedOutputs: [], updatedPages: [] };
@@ -1652,10 +1657,10 @@ export function inspectWorkspaceCoverage(
 	bookDir: string,
 	expectedManifest?: CoverageManifest | undefined,
 ): WorkspaceCoverageInspection {
-	const coverageDir = join(bookDir, 'coverage');
-	const markerPath = join(bookDir, '.coverage-enabled');
-	const manifestPath = join(coverageDir, 'manifest.json');
-	const bookManifestPath = join(bookDir, 'book.json');
+	const coverageDir = resolveWorkspacePath(bookDir, 'coverage');
+	const markerPath = resolveWorkspacePath(bookDir, '.coverage-enabled');
+	const manifestPath = resolveWorkspacePath(coverageDir, 'manifest.json');
+	const bookManifestPath = resolveWorkspacePath(bookDir, 'book.json');
 	const bookManifest: BookManifest | undefined = existsSync(bookManifestPath)
 		? readBookManifest(bookDir)
 		: undefined;

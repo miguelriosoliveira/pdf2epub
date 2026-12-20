@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { createWorker } from 'tesseract.js';
 import type { OcrBatchOutput, OcrLine, OcrPageResult } from '../types/domain.ts';
+import { resolveFilePath } from '../workspace-path.ts';
 import type { OcrProvider, OcrRecognizeOptions, RenderPageImageOptions } from './provider.ts';
 import { VisionOcrProvider } from './vision-provider.ts';
 
@@ -63,8 +64,8 @@ export class TesseractOcrProvider implements OcrProvider {
 		if (this.macHelper) {
 			return this.macHelper.renderPageImage(options);
 		}
-		const resolvedPdf = resolve(options.pdfPath);
-		const resolvedOut = resolve(options.outputPath);
+		const resolvedPdf = resolveFilePath(options.pdfPath);
+		const resolvedOut = resolveFilePath(options.outputPath);
 		mkdirSync(dirname(resolvedOut), { recursive: true });
 		const prefix = resolvedOut.replace(/\.png$/i, '');
 		await execFileAsync('pdftoppm', [

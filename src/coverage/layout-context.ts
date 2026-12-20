@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import type { NormalizedBBox } from '../types/domain.ts';
+import { resolveFilePath } from '../workspace-path.ts';
 import {
 	buildSourceInventoryFromDocument,
 	type InventoryDocument,
@@ -1109,7 +1110,7 @@ export async function analyzeBookLayout(
 	pdfInput: string | Buffer,
 	options: BookLayoutOptions = {},
 ): Promise<BookLayoutResult> {
-	const pdf = typeof pdfInput === 'string' ? readFileSync(pdfInput) : pdfInput;
+	const pdf = typeof pdfInput === 'string' ? readFileSync(resolveFilePath(pdfInput)) : pdfInput;
 	const pdfSha256 = fingerprint(pdf);
 	const doc = openPdfDocument(pdf);
 	const totalPages = doc.pages.length;

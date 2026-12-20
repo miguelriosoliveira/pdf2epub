@@ -8,8 +8,9 @@ import {
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import type { z } from 'zod';
+import { resolveFilePath, resolveWorkspacePath } from '../workspace-path.ts';
 import {
 	type CoverageManifest,
 	CoverageManifestSchema,
@@ -41,17 +42,18 @@ export function manifestFingerprint(manifest: CoverageManifest): string {
 }
 
 function pagePath(bookDir: string, page: number): string {
-	return join(bookDir, 'coverage', `page-${String(page).padStart(4, '0')}.json`);
+	return resolveWorkspacePath(bookDir, 'coverage', `page-${String(page).padStart(4, '0')}.json`);
 }
 
 function writeJson(
 	path: string,
 	data: CoverageManifest | CoveragePage | StoredSourceInventory,
 ): void {
-	const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
+	const target = resolveFilePath(path);
+	const temporary = resolveWorkspacePath(dirname(target), `.${randomUUID()}.tmp`);
 	try {
 		writeFileSync(temporary, `${JSON.stringify(data, null, '\t')}\n`, { flag: 'wx' });
-		renameSync(temporary, path);
+		renameSync(temporary, target);
 	} finally {
 		rmSync(temporary, { force: true });
 	}
@@ -59,7 +61,7 @@ function writeJson(
 
 function readJson<T>(path: string, schema: z.ZodType<T>): Evidence<T> {
 	try {
-		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
+		const raw: unknown = JSON.parse(readFileSync(resolveFilePath(path), 'utf8'));
 		const result = schema.safeParse(raw);
 		return result.success
 			? { status: 'current', data: result.data }
@@ -81,14 +83,14 @@ const MARKER = '.coverage-enabled';
 
 export function initializeCoverage(bookDir: string, manifest: CoverageManifest): void {
 	const parsed = CoverageManifestSchema.parse(manifest);
-	const directory = join(bookDir, 'coverage');
-	const path = join(directory, 'manifest.json');
+	const directory = resolveWorkspacePath(bookDir, 'coverage');
+	const path = resolveWorkspacePath(directory, 'manifest.json');
 	const existing = readJson(path, CoverageManifestSchema);
 	if (existing.status === 'unverified' && existing.reason === 'invalid') {
 		throw new Error('Cannot replace an invalid or unsupported coverage manifest');
 	}
 	mkdirSync(directory, { recursive: true });
-	writeFileSync(join(bookDir, MARKER), '', { flag: 'a' });
+	writeFileSync(resolveWorkspacePath(bookDir, MARKER), '', { flag: 'a' });
 	writeJson(path, parsed);
 }
 
@@ -106,7 +108,7 @@ export function writeSourceInventory(
 		manifestSha256: manifestFingerprint(storedManifest.data),
 		inventory,
 	});
-	writeJson(join(bookDir, 'coverage', 'source-inventory.json'), stored);
+	writeJson(resolveWorkspacePath(bookDir, 'coverage', 'source-inventory.json'), stored);
 }
 
 export function readSourceInventory(
@@ -116,7 +118,7 @@ export function readSourceInventory(
 	const storedManifest = readCoverageManifest(bookDir, manifest);
 	if (storedManifest.status !== 'current') return storedManifest;
 	const result = readJson(
-		join(bookDir, 'coverage', 'source-inventory.json'),
+		resolveWorkspacePath(bookDir, 'coverage', 'source-inventory.json'),
 		StoredSourceInventorySchema,
 	);
 	if (result.status !== 'current') return result;
@@ -130,13 +132,13 @@ export function readCoverageManifest(
 	bookDir: string,
 	expected: CoverageManifest,
 ): Evidence<CoverageManifest> {
-	const directory = join(bookDir, 'coverage');
-	const result = readJson(join(directory, 'manifest.json'), CoverageManifestSchema);
+	const directory = resolveWorkspacePath(bookDir, 'coverage');
+	const result = readJson(resolveWorkspacePath(directory, 'manifest.json'), CoverageManifestSchema);
 	if (result.status === 'unverified') {
 		if (
 			result.reason === 'missing' &&
 			!existsSync(directory) &&
-			!existsSync(join(bookDir, MARKER))
+			!existsSync(resolveWorkspacePath(bookDir, MARKER))
 		) {
 			return { status: 'unverified', reason: 'legacy' };
 		}

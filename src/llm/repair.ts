@@ -1,5 +1,4 @@
 import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { z } from 'zod';
 import { syncWorkspaceCoverageAfterEdit } from '../coverage/provenance.ts';
 import {
@@ -11,6 +10,7 @@ import {
 import { hasDamagedTechnicalNotation } from '../nlp/confidence-scorer.ts';
 import { createOcrProvider } from '../ocr/index.ts';
 import type { PageDocument, TextBlock } from '../types/domain.ts';
+import { resolveWorkspacePath } from '../workspace-path.ts';
 
 export interface FlaggedBlockCandidate {
 	page: number;
@@ -301,7 +301,7 @@ export async function repairFlaggedBlocks(options: LlmRepairOptions): Promise<Ll
 	const model = options.model ?? process.env.PDF2EPUB_LLM_MODEL ?? defaultModel;
 
 	const ocrProvider = createOcrProvider(manifest.ocrEngine);
-	const cropsDir = join(options.bookDir, '.cache/crops');
+	const cropsDir = resolveWorkspacePath(options.bookDir, '.cache', 'crops');
 	mkdirSync(cropsDir, { recursive: true });
 
 	const selected = candidates.slice(0, maxBlocks);
@@ -311,7 +311,7 @@ export async function repairFlaggedBlocks(options: LlmRepairOptions): Promise<Ll
 	let rejectedBlocks = 0;
 
 	for (const candidate of selected) {
-		const cropPath = join(cropsDir, `${candidate.block.id}.png`);
+		const cropPath = resolveWorkspacePath(cropsDir, `${candidate.block.id}.png`);
 		await ocrProvider.renderPageImage({
 			pdfPath: manifest.sourcePdf,
 			page: candidate.page,
