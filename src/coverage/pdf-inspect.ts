@@ -2,6 +2,7 @@ import { inflateSync } from 'node:zlib';
 import type { NormalizedBBox } from '../types/domain.ts';
 
 export type Matrix = readonly [number, number, number, number, number, number];
+export type PdfRotation = 0 | 90 | 180 | 270;
 
 export type NativeTextRun = {
 	text: string;
@@ -53,7 +54,7 @@ export type RawPdfPage = {
 	page: number;
 	widthPt: number;
 	heightPt: number;
-	rotation: 0 | 90 | 180 | 270;
+	rotation: PdfRotation;
 	visibleTexts: NativeTextRun[];
 	invisibleTextCount: number;
 	strokes: NativeStroke[];
@@ -68,7 +69,7 @@ type PageRef = {
 	objectId: number;
 	mediaBox: readonly [number, number, number, number];
 	cropBox: readonly [number, number, number, number] | undefined;
-	rotate: 0 | 90 | 180 | 270;
+	rotate: PdfRotation;
 	resources: string;
 };
 
@@ -111,8 +112,6 @@ function applyMatrix(m: Matrix, x: number, y: number): { x: number; y: number } 
 function clamp01(value: number): number {
 	return Math.min(1, Math.max(0, value));
 }
-
-type PdfRotation = 0 | 90 | 180 | 270;
 
 function normalizeRotation(raw: number): PdfRotation {
 	const normalized = (((Math.round(raw / 90) * 90) % 360) + 360) % 360;
@@ -355,7 +354,7 @@ function decodeStreamBody(objectBody: string): Buffer {
 	return rawBuf;
 }
 
-function decodePdfLiteralString(raw: string): string {
+export function decodePdfLiteralString(raw: string): string {
 	let out = '';
 	for (let i = 0; i < raw.length; i++) {
 		const ch = raw[i];
@@ -410,6 +409,15 @@ function decodePdfLiteralString(raw: string): string {
 		}
 	}
 	return out;
+}
+
+export function decodePdfHexString(hex: string): string {
+	const padded = hex.length % 2 === 1 ? `${hex}0` : hex;
+	let decoded = '';
+	for (let offset = 0; offset < padded.length; offset += 2) {
+		decoded += String.fromCodePoint(Number.parseInt(padded.slice(offset, offset + 2), 16));
+	}
+	return decoded;
 }
 
 type Token =
@@ -476,12 +484,7 @@ function tokenizeContentStream(stream: string): Token[] {
 				i++;
 			}
 			if (stream[i] === '>') i++;
-			if (hex.length % 2 === 1) hex += '0';
-			let decoded = '';
-			for (let h = 0; h < hex.length; h += 2) {
-				decoded += String.fromCodePoint(Number.parseInt(hex.slice(h, h + 2), 16));
-			}
-			return { type: 'string', value: decoded };
+			return { type: 'string', value: decodePdfHexString(hex) };
 		}
 
 		if (ch === '[') {
