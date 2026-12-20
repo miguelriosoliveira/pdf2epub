@@ -12,6 +12,11 @@ import { createTempDir } from '../support/temporary-directory.ts';
 
 vi.mock('../../src/ocr/local-runner.ts', () => ({ runLocalOcr: vi.fn() }));
 
+const VALID_JPEG_BYTES = Buffer.from([
+	0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+	0x00, 0x01, 0x00, 0x00, 0xff, 0xd9,
+]);
+
 it('scans with MinerU by default, records GLM disagreements, and builds a structured EPUB', async () => {
 	const bookDir = createTempDir();
 	const pdf = join(bookDir, 'source.pdf');
@@ -50,7 +55,7 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 			],
 		}),
 	);
-	zip.file('images/figure.jpg', 'figure bytes');
+	zip.file('images/figure.jpg', VALID_JPEG_BYTES);
 	const contextZip = new JSZip();
 	contextZip.file(
 		'middle_json.json',
@@ -206,9 +211,11 @@ it('scans with MinerU by default, records GLM disagreements, and builds a struct
 	expect(chapter).toContain(expectedTable);
 	expect(renderMarkdownPreview(table)).toContain(expectedTable);
 	expect(chapter).toContain('figures/page-0002-figure-01.jpg');
-	expect(await epub.file('OEBPS/figures/page-0002-figure-01.jpg')?.async('string')).toBe(
-		'figure bytes',
-	);
+	expect(
+		Buffer.from(
+			(await epub.file('OEBPS/figures/page-0002-figure-01.jpg')?.async('uint8array')) ?? [],
+		),
+	).toEqual(VALID_JPEG_BYTES);
 	expect(await epub.file('OEBPS/content.opf')?.async('string')).toContain(
 		'media-type="image/jpeg"',
 	);

@@ -378,9 +378,13 @@ describe('EPUB 3 stitching and archive builder', () => {
 		const now = new Date().toISOString();
 		const imagePath = 'figures/page-0051-figure-01.png';
 		const coverImagePath = 'figures/book-cover.png';
+		const validPng = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+			'base64',
+		);
 		mkdirSync(join(workspaceDir, 'pages', 'figures'), { recursive: true });
-		writeFileSync(join(workspaceDir, 'pages', imagePath), Buffer.from('test figure image'));
-		writeFileSync(join(workspaceDir, 'pages', coverImagePath), Buffer.from('test cover image'));
+		writeFileSync(join(workspaceDir, 'pages', imagePath), validPng);
+		writeFileSync(join(workspaceDir, 'pages', coverImagePath), validPng);
 		writePageFile(workspaceDir, {
 			frontmatter: {
 				page: 1,
@@ -544,7 +548,11 @@ describe('EPUB 3 stitching and archive builder', () => {
 			'href="images/cover.png" media-type="image/png" properties="cover-image"',
 		);
 		expect(packageXml).toContain('href="figures/page-0051-figure-01.png" media-type="image/png"');
-		expect(await zip.file(`OEBPS/${imagePath}`)?.async('string')).toBe('test figure image');
-		expect(await zip.file('OEBPS/images/cover.png')?.async('string')).toBe('test cover image');
+		expect(Buffer.from((await zip.file(`OEBPS/${imagePath}`)?.async('uint8array')) ?? [])).toEqual(
+			validPng,
+		);
+		expect(
+			Buffer.from((await zip.file('OEBPS/images/cover.png')?.async('uint8array')) ?? []),
+		).toEqual(validPng);
 	});
 });

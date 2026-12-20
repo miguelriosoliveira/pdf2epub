@@ -2,12 +2,12 @@
 import { existsSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { Command } from 'commander';
+import { refreshWorkspaceEvidenceFromSource } from '../coverage/evidence.ts';
 import {
 	captureOcrBatchProvenance,
 	computeRecognitionConfigSha256,
 	inspectWorkspaceCoverage,
 	persistOcrProvenance,
-	verifyLegacyWorkspaceFromSource,
 } from '../coverage/provenance.ts';
 import { formatCoverageCliSummary, generateWorkspaceCoverageReport } from '../coverage/report.ts';
 import { buildEpubFromWorkspace, stitchPagesAndGroupChapters } from '../epub/builder.ts';
@@ -245,6 +245,10 @@ export function createCliProgram(): Command {
 					provenance: capturedProvenance,
 					preserveExistingPages: true,
 				});
+				const refreshed = await refreshWorkspaceEvidenceFromSource(outDir, { dpi });
+				if (!refreshed.ok) {
+					throw new Error(`Could not establish current coverage evidence: ${refreshed.details}`);
+				}
 			}
 
 			const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
@@ -411,24 +415,15 @@ export function createCliProgram(): Command {
 		.option('--pdf <path>', 'Override source PDF path when verifying a legacy workspace')
 		.action(async (bookDirArg: string, opts: { pdf?: string }) => {
 			const bookDir = resolve(bookDirArg);
+			const result = await refreshWorkspaceEvidenceFromSource(bookDir, {
+				...(opts.pdf ? { sourcePdfOverride: resolve(opts.pdf) } : {}),
+			});
+			if (!result.ok) {
+				throw new Error(result.details);
+			}
 			const inspection = inspectWorkspaceCoverage(bookDir);
-			if (inspection.status === 'legacy') {
-				const result = await verifyLegacyWorkspaceFromSource(bookDir, {
-					...(opts.pdf ? { sourcePdfOverride: resolve(opts.pdf) } : {}),
-				});
-				if (!result.ok) {
-					throw new Error(result.details);
-				}
-				console.log(
-					`[pdf2epub] Initialized non-destructive source coverage for ${result.pages.length} page(s) in ${bookDir}.`,
-				);
-				return;
-			}
-			if (inspection.status === 'damaged') {
-				throw new Error(`Coverage store is damaged (${inspection.details})`);
-			}
 			console.log(
-				`[pdf2epub] Workspace coverage status: ${inspection.status}${inspection.unverified ? ' (unverified)' : ''}.`,
+				`[pdf2epub] Refreshed source coverage for ${result.pages.length} page(s) in ${bookDir}; workspace status: ${inspection.status}${inspection.status === 'current' && inspection.unverified ? ' (unverified)' : ''}.`,
 			);
 		});
 

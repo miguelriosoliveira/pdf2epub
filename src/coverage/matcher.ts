@@ -14,15 +14,27 @@ import {
 	type CoveragePage,
 	CoveragePageSchema,
 	type CoverageRegion,
+	type SourceInventoryInput,
+	type SourceRegionInput,
+	type SourceRelationship,
+	type TableCellSpan,
 } from './model.ts';
 import {
 	computePageContentDigest,
 	isValidMeasuredBBox,
 	MARKDOWN_PLACEHOLDER_BBOX,
+	type WorkspaceCoverageInspection,
 } from './provenance.ts';
 import { manifestFingerprint, writeCoveragePage } from './store.ts';
 
 export type CoverageCheckpoint = CoveragePage['checkpoint'];
+export type {
+	SourceInventoryInput,
+	SourceLineEvidence,
+	SourceRegionInput,
+	SourceRelationship,
+	TableCellSpan,
+} from './model.ts';
 
 export type FindingCategory =
 	| 'missing'
@@ -39,56 +51,10 @@ export type FindingCategory =
 export type GeneratedRole =
 	'navigation' | 'accessibility' | 'draft-notice' | 'cover' | 'title-page';
 
-export type TableCellSpan = {
-	row: number;
-	col: number;
-	rowSpan: number;
-	colSpan: number;
-};
-
 export type NavigationTarget = {
 	label: string;
 	href: string;
 	level?: number;
-};
-
-export type SourceLineEvidence = {
-	bbox?: NormalizedBBox;
-	nativeText?: string;
-	leadingSpaces?: number;
-	fontSize?: number;
-};
-
-export type SourceRelationship = {
-	relation: 'precedes' | 'footnote' | 'caption' | 'continues';
-	targetPage: number;
-	targetRegionId: string;
-};
-
-export type SourceRegionInput = {
-	id: string;
-	page: number;
-	order: number;
-	kind: CoverageRegion['kind'];
-	bbox: NormalizedBBox;
-	column?: number;
-	lines: SourceLineEvidence[];
-	expectedLineCount?: number;
-	marks?: Array<{ kind: string; bbox: NormalizedBBox }>;
-	relationships: SourceRelationship[];
-	ambiguous?: boolean;
-	excluded?: { category?: string; reason: string };
-	headingLevel?: number;
-	expectInNavigation?: boolean;
-	expectedSectionHref?: string;
-	tableSpans?: TableCellSpan[];
-	uncertainClassification?: boolean;
-};
-
-export type SourceInventoryInput = {
-	selectedPages: number[];
-	printedLabels?: Record<number, string>;
-	regions: SourceRegionInput[];
 };
 
 export type OutputAssetEvidence = {
@@ -2435,6 +2401,22 @@ export function reconcileCheckpoint(
 	// ── Step 5: Independent Verification of Every Meaningful Source Region ──
 	const findings: ReconciliationFinding[] = [];
 	const outputFindings: CoveragePage['outputFindings'] = [];
+	for (const failure of inventory.pageFailures ?? []) {
+		const reason = `Source inventory is unavailable for page ${failure.page}: ${failure.reason}`;
+		findings.push({
+			checkpoint,
+			category: 'uncertain',
+			page: failure.page,
+			regionId: null,
+			reason,
+		});
+		outputFindings.push({
+			location: `pdf:page-${failure.page}`,
+			candidatePage: failure.page,
+			checkpoint,
+			reason,
+		});
+	}
 	const reconciledById = new Map<string, ReconciledRegion>();
 
 	const exclusionClaims = input.exclusions ?? [];
@@ -2986,9 +2968,16 @@ export function reconcileCheckpoints(
 export function sourceInventoryFromBookLayout(layout: BookLayoutResult): SourceInventoryInput {
 	const regions: SourceRegionInput[] = [];
 	const printedLabels: Record<number, string> = {};
+	const pageFailures: Array<{ page: number; reason: string }> = [];
 
 	for (const pageResult of layout.pages) {
-		if (pageResult.status !== 'ok') continue;
+		if (pageResult.status !== 'ok') {
+			pageFailures.push({
+				page: pageResult.page,
+				reason: pageResult.error,
+			});
+			continue;
+		}
 		if (pageResult.printedLabel) {
 			printedLabels[pageResult.page] = pageResult.printedLabel;
 		}
@@ -3038,6 +3027,72 @@ export function sourceInventoryFromBookLayout(layout: BookLayoutResult): SourceI
 
 	return {
 		selectedPages: [...layout.selectedPages],
+		...(Object.keys(printedLabels).length > 0 ? { printedLabels } : {}),
+		regions,
+		...(pageFailures.length > 0 ? { pageFailures } : {}),
+	};
+}
+
+/**
+ * Compatibility adapter for coverage stores created before the canonical source inventory was
+ * persisted separately. New verification paths should prefer the canonical inventory.
+ */
+export function sourceInventoryFromCoverageInspection(
+	inspection: Extract<WorkspaceCoverageInspection, { status: 'current' }>,
+): SourceInventoryInput {
+	const printedLabels: Record<number, string> = {};
+	const regions: SourceRegionInput[] = [];
+
+	for (const page of inspection.pages) {
+		if (page.printedLabel) {
+			printedLabels[page.page] = page.printedLabel;
+		}
+		for (const region of page.regions) {
+			const observation =
+				region.observations.find(item => item.source === 'independent-inventory') ??
+				region.observations[0];
+			const nativeLines = (observation?.text ?? '').split('\n');
+			const relationships: SourceRelationship[] = [];
+			for (const relationship of region.relationships) {
+				const relation = relationship.relation.includes('continues')
+					? 'continues'
+					: relationship.relation.includes('caption')
+						? 'caption'
+						: relationship.relation.includes('footnote')
+							? 'footnote'
+							: relationship.relation === 'precedes'
+								? 'precedes'
+								: undefined;
+				if (relation) {
+					relationships.push({
+						relation,
+						targetPage: relationship.page,
+						targetRegionId: relationship.regionId,
+					});
+				}
+			}
+
+			regions.push({
+				id: region.id,
+				page: page.page,
+				order: region.order,
+				kind: region.kind,
+				bbox: region.bbox,
+				lines: nativeLines.map(nativeText => ({
+					bbox: region.bbox,
+					nativeText,
+				})),
+				...(nativeLines.length > 0 ? { expectedLineCount: nativeLines.length } : {}),
+				relationships,
+				...(region.disposition.state === 'excluded'
+					? { excluded: { reason: region.disposition.reason } }
+					: {}),
+			});
+		}
+	}
+
+	return {
+		selectedPages: [...inspection.manifest.selectedPages],
 		...(Object.keys(printedLabels).length > 0 ? { printedLabels } : {}),
 		regions,
 	};

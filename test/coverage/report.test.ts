@@ -420,7 +420,9 @@ describe('evaluatePublicationPolicy — every disposition, unmatched output, and
 				fallbackAvailable: false,
 			});
 			expect(draftRes.isDraft).toBe(true);
-			expect(draftRes.report.draftNotices[0]?.reason).toMatch(/image fallback disabled/i);
+			expect(
+				draftRes.report.draftNotices.some(notice => /image fallback disabled/i.test(notice.reason)),
+			).toBe(true);
 		} finally {
 			ws.cleanup();
 		}
@@ -550,6 +552,47 @@ describe('computeSelectableProseReport — 80% & 95% boundaries, visual exclusio
 });
 
 describe('buildEpubFromWorkspace & report — legacy export, complete books, packaged draft notices, and CLI summary', () => {
+	it('blocks a normal build when the finished EPUB diverges from publishable source evidence', async () => {
+		const pages = [
+			makePage(1, [makeBlock('p1-b1', 'paragraph', 'Packaged text diverged from source.')]),
+		];
+		const ws = setupCoverageWorkspace({
+			pages,
+			coveragePages: [
+				{
+					page: 1,
+					regions: [
+						makeRegion(
+							'r1',
+							'prose',
+							{ state: 'verified', evidence: 'matched' },
+							{
+								text: 'Expected source text.',
+							},
+						),
+					],
+				},
+			],
+		});
+		try {
+			const outputPath = join(ws.bookDir, 'diverged.epub');
+			await expect(
+				buildEpubFromWorkspace({ bookDir: ws.bookDir, outputPath }),
+			).rejects.toMatchObject({
+				name: 'CoveragePolicyError',
+				evaluation: {
+					report: {
+						blockingReasons: expect.arrayContaining([
+							expect.stringMatching(/packaging coverage finding/i),
+						]),
+					},
+				},
+			});
+			expect(existsSync(outputPath)).toBe(false);
+		} finally {
+			ws.cleanup();
+		}
+	});
 	it('exports legacy workspaces as clearly unverified without failure notices or coverage/report.json', async () => {
 		const pages = [
 			makePage(1, [

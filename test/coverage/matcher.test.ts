@@ -509,6 +509,33 @@ describe('Bidirectional source/output reconciliation (01.06)', () => {
 		expect(res.findings[0]?.regionId).toBe('body-1');
 	});
 
+	it('keeps failed inventory pages explicit instead of treating them as empty pages', () => {
+		const result = reconcileCheckpoint(
+			'transformation',
+			{
+				selectedPages: [2],
+				regions: [],
+				pageFailures: [{ page: 2, reason: 'render failed' }],
+			},
+			{ items: [] },
+		);
+
+		expect(result.findings).toContainEqual(
+			expect.objectContaining({
+				category: 'uncertain',
+				page: 2,
+				regionId: null,
+				reason: expect.stringContaining('render failed'),
+			}),
+		);
+		expect(result.outputFindings).toContainEqual(
+			expect.objectContaining({
+				candidatePage: 2,
+				location: 'pdf:page-2',
+			}),
+		);
+	});
+
 	it('persists reconciliation outcomes stably through coverage store and integrates with 01.04 layout and workspace Markdown', async () => {
 		const bookDir = createTempDir();
 		const layout = await analyzeBookLayout(NOTES_PDF, { pages: [1, 2] });

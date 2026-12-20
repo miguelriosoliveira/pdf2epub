@@ -6,6 +6,22 @@ const Page = z.number().int().positive();
 const Sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const Label = z.string().regex(/\S/);
 const Checkpoint = z.enum(['extraction', 'transformation', 'packaging']);
+export const CoverageRegionKindSchema = z.enum([
+	'prose',
+	'heading',
+	'code',
+	'table',
+	'equation',
+	'figure',
+	'caption',
+	'footnote',
+	'annotation',
+	'running-matter',
+	'folio',
+	'decoration',
+	'noise',
+	'unknown',
+]);
 
 export const CoverageManifestSchema = z.strictObject({
 	version: Version,
@@ -71,22 +87,7 @@ const Region = z
 		id: Label,
 		bbox: Bounds,
 		order: z.number().int().nonnegative(),
-		kind: z.enum([
-			'prose',
-			'heading',
-			'code',
-			'table',
-			'equation',
-			'figure',
-			'caption',
-			'footnote',
-			'annotation',
-			'running-matter',
-			'folio',
-			'decoration',
-			'noise',
-			'unknown',
-		]),
+		kind: CoverageRegionKindSchema,
 		relationships: z.array(z.strictObject({ relation: Label, page: Page, regionId: Label })),
 		outputs: z.array(
 			z.strictObject({
@@ -138,3 +139,83 @@ export const CoveragePageSchema = z
 		);
 	}, 'Expected one fingerprint per contributing page, including linked pages');
 export type CoveragePage = z.infer<typeof CoveragePageSchema>;
+
+export const TableCellSpanSchema = z.strictObject({
+	row: z.number().int().nonnegative(),
+	col: z.number().int().nonnegative(),
+	rowSpan: z.number().int().positive(),
+	colSpan: z.number().int().positive(),
+});
+export type TableCellSpan = z.infer<typeof TableCellSpanSchema>;
+
+export const SourceLineEvidenceSchema = z.strictObject({
+	bbox: NormalizedBBoxSchema.optional(),
+	nativeText: z.string().optional(),
+	leadingSpaces: z.number().int().nonnegative().optional(),
+	fontSize: z.number().positive().optional(),
+});
+export type SourceLineEvidence = z.infer<typeof SourceLineEvidenceSchema>;
+
+export const SourceRelationshipSchema = z.strictObject({
+	relation: z.enum(['precedes', 'footnote', 'caption', 'continues']),
+	targetPage: Page,
+	targetRegionId: Label,
+});
+export type SourceRelationship = z.infer<typeof SourceRelationshipSchema>;
+
+export const SourceRegionInputSchema = z
+	.strictObject({
+		id: Label,
+		page: Page,
+		order: z.number().int().nonnegative(),
+		kind: CoverageRegionKindSchema,
+		bbox: NormalizedBBoxSchema.strict(),
+		column: z.number().int().nonnegative().optional(),
+		lines: z.array(SourceLineEvidenceSchema),
+		expectedLineCount: z.number().int().positive().optional(),
+		marks: z
+			.array(
+				z.strictObject({
+					kind: z.string(),
+					bbox: NormalizedBBoxSchema.strict(),
+				}),
+			)
+			.optional(),
+		relationships: z.array(SourceRelationshipSchema),
+		ambiguous: z.boolean().optional(),
+		excluded: z
+			.strictObject({
+				category: z.string().optional(),
+				reason: Label,
+			})
+			.optional(),
+		headingLevel: z.number().int().min(1).max(6).optional(),
+		expectInNavigation: z.boolean().optional(),
+		expectedSectionHref: z.string().optional(),
+		tableSpans: z.array(TableCellSpanSchema).optional(),
+		uncertainClassification: z.boolean().optional(),
+	})
+	.refine(
+		region =>
+			region.bbox.width > 0 &&
+			region.bbox.height > 0 &&
+			region.bbox.x + region.bbox.width <= 1 &&
+			region.bbox.y + region.bbox.height <= 1,
+		'Expected a nonempty source region inside the visible page',
+	);
+export type SourceRegionInput = z.infer<typeof SourceRegionInputSchema>;
+
+export const SourceInventorySchema = z.strictObject({
+	selectedPages: z.array(Page).min(1),
+	printedLabels: z.record(z.string(), Label).optional(),
+	regions: z.array(SourceRegionInputSchema),
+	pageFailures: z.array(z.strictObject({ page: Page, reason: Label })).optional(),
+});
+export type SourceInventoryInput = z.infer<typeof SourceInventorySchema>;
+
+export const StoredSourceInventorySchema = z.strictObject({
+	version: Version,
+	manifestSha256: Sha256,
+	inventory: SourceInventorySchema,
+});
+export type StoredSourceInventory = z.infer<typeof StoredSourceInventorySchema>;
