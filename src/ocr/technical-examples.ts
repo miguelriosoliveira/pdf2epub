@@ -22,7 +22,7 @@ function signedInteger(text: string, index: number): number | undefined {
 	return current > start ? current : undefined;
 }
 
-function numericFlowRow(line: string): ColumnRow | undefined {
+function numericFlowLabelEnd(line: string): number | undefined {
 	const first = String.fromCodePoint(line.codePointAt(0) ?? 0);
 	if (!/\p{L}/u.test(first)) return undefined;
 	let current = first.length;
@@ -33,47 +33,53 @@ function numericFlowRow(line: string): ColumnRow | undefined {
 		current += character.length;
 		labelLength += 1;
 	}
-	if (line[current] !== ':') return undefined;
-	const label = line.slice(0, current + 1);
-	current += 1;
-	const gapStart = current;
-	while (horizontalSpace(line[current] ?? '')) current += 1;
-	if (current === gapStart) return undefined;
-	const contentStart = current;
-	const initial = signedInteger(line, current);
-	if (initial === undefined) return undefined;
-	current = initial;
+	return line[current] === ':' ? current + 1 : undefined;
+}
+
+function numericTransitionsEnd(line: string, initial: number): number | undefined {
+	let current = initial;
 	let transitions = 0;
 	while (true) {
-		const spaceStart = current;
-		while (horizontalSpace(line[current] ?? '')) current += 1;
-		if (current === spaceStart || !line.startsWith('->', current)) {
-			current = spaceStart;
-			break;
-		}
-		current += 2;
-		const valueSpace = current;
-		while (horizontalSpace(line[current] ?? '')) current += 1;
-		if (current === valueSpace) return undefined;
-		const value = signedInteger(line, current);
-		if (value === undefined) return undefined;
-		current = value;
+		const spaceEnd = skipHorizontalSpace(line, current);
+		if (spaceEnd === current || !line.startsWith('->', spaceEnd)) break;
+		const valueStart = skipHorizontalSpace(line, spaceEnd + 2);
+		if (valueStart === spaceEnd + 2) return undefined;
+		const valueEnd = signedInteger(line, valueStart);
+		if (valueEnd === undefined) return undefined;
+		current = valueEnd;
 		transitions += 1;
 	}
-	if (!transitions) return undefined;
-	if (current < line.length) {
-		const bracketSpace = current;
-		while (horizontalSpace(line[current] ?? '')) current += 1;
-		if (current === bracketSpace || line[current] !== '[') return undefined;
-		const close = line.indexOf(']', current + 1);
-		if (close <= current + 1 || close !== line.length - 1) return undefined;
-		current = line.length;
-	}
-	return {
-		label,
-		gap: line.slice(gapStart, contentStart),
-		content: line.slice(contentStart, current),
-	};
+	return transitions ? current : undefined;
+}
+
+function skipHorizontalSpace(text: string, index: number): number {
+	let end = index;
+	while (horizontalSpace(text[end] ?? '')) end += 1;
+	return end;
+}
+
+function numericFlowContentEnd(line: string, index: number): number | undefined {
+	if (index === line.length) return index;
+	const bracket = skipHorizontalSpace(line, index);
+	if (bracket === index || line[bracket] !== '[') return undefined;
+	const close = line.indexOf(']', bracket + 1);
+	return close > bracket + 1 && close === line.length - 1 ? line.length : undefined;
+}
+
+function numericFlowRow(line: string): ColumnRow | undefined {
+	const labelEnd = numericFlowLabelEnd(line);
+	if (labelEnd === undefined) return undefined;
+	const label = line.slice(0, labelEnd);
+	const gapStart = labelEnd;
+	const contentStart = skipHorizontalSpace(line, gapStart);
+	if (contentStart === gapStart) return undefined;
+	const initial = signedInteger(line, contentStart);
+	if (initial === undefined) return undefined;
+	const transitionsEnd = numericTransitionsEnd(line, initial);
+	if (transitionsEnd === undefined) return undefined;
+	const end = numericFlowContentEnd(line, transitionsEnd);
+	if (end === undefined) return undefined;
+	return { label, gap: line.slice(gapStart, contentStart), content: line.slice(contentStart, end) };
 }
 
 export function numericFlow(text: string): string | undefined {

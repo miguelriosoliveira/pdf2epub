@@ -18,30 +18,34 @@ function skipWhitespace(text: string, index: number): number {
 }
 
 function isAmbiguousBigO(text: string, index: number): boolean {
-	let current = skipWhitespace(text, index);
-	if (text[current] !== '(') return false;
-	current = skipWhitespace(text, current + 1);
-	const first = String.fromCodePoint(text.codePointAt(current) ?? 0);
-	if (first === '1') current += 1;
-	else if (/\p{L}/u.test(first)) {
-		current += first.length;
-		if (text[current] === '!') current += 1;
-	} else if (first === '2') {
-		current = skipWhitespace(text, current + 1);
-		if (text[current] === '^') current = skipWhitespace(text, current + 1);
-		const exponent = String.fromCodePoint(text.codePointAt(current) ?? 0);
-		if (!/\p{L}/u.test(exponent)) return false;
-		current += exponent.length;
-	} else return false;
-
+	const current = bigOBodyStart(text, index);
+	if (current === undefined) return false;
 	let close = false;
-	while (current < text.length) {
-		const character = String.fromCodePoint(text.codePointAt(current) ?? 0);
+	let end = current;
+	while (end < text.length) {
+		const character = String.fromCodePoint(text.codePointAt(end) ?? 0);
 		if (!BIG_O_ALLOWED.test(character)) break;
 		if (character === ')') close = true;
-		current += character.length;
+		end += character.length;
 	}
 	return close;
+}
+
+function bigOBodyStart(text: string, index: number): number | undefined {
+	const opening = skipWhitespace(text, index);
+	if (text[opening] !== '(') return undefined;
+	let current = skipWhitespace(text, opening + 1);
+	const first = String.fromCodePoint(text.codePointAt(current) ?? 0);
+	if (first === '1') return current + 1;
+	if (/\p{L}/u.test(first)) {
+		current += first.length;
+		return text[current] === '!' ? current + 1 : current;
+	}
+	if (first !== '2') return undefined;
+	current = skipWhitespace(text, current + 1);
+	if (text[current] === '^') current = skipWhitespace(text, current + 1);
+	const exponent = String.fromCodePoint(text.codePointAt(current) ?? 0);
+	return /\p{L}/u.test(exponent) ? current + exponent.length : undefined;
 }
 
 function notationCandidate(text: string): string {
@@ -97,43 +101,19 @@ function plainComparison(text: string): string {
 function codeComparison(text: string): string {
 	let normalized = '';
 	for (let index = 0; index < text.length; ) {
-		const character = text[index];
-		const delimiter =
-			character === '"' || character === "'" || character === '`' ? character : undefined;
-		if (delimiter) {
-			let end = index + 1;
-			while (end < text.length) {
-				if (text[end] === '\\') {
-					end += Math.min(2, text.length - end);
-					continue;
-				}
-				if (text[end] === delimiter) {
-					end += 1;
-					normalized += text.slice(index, end);
-					index = end;
-					break;
-				}
-				end += 1;
-			}
-			if (index === end) continue;
-		}
-		if (text.startsWith('//', index)) {
-			let end = index + 2;
-			while (end < text.length && text[end] !== '\r' && text[end] !== '\n') end += 1;
-			normalized += normalizeCommentApostrophes(text.slice(index, end));
-			index = end;
+		const quoteEnd = quotedCodeEnd(text, index);
+		if (quoteEnd !== undefined) {
+			normalized += text.slice(index, quoteEnd);
+			index = quoteEnd;
 			continue;
 		}
-		if (text.startsWith('/*', index)) {
-			const close = text.indexOf('*/', index + 2);
-			if (close !== -1) {
-				const end = close + 2;
-				normalized += normalizeCommentApostrophes(text.slice(index, end));
-				index = end;
-				continue;
-			}
+		const commentEnd = commentEndAt(text, index);
+		if (commentEnd !== undefined) {
+			normalized += normalizeCommentApostrophes(text.slice(index, commentEnd));
+			index = commentEnd;
+			continue;
 		}
-		normalized += character;
+		normalized += text[index];
 		index += 1;
 	}
 	return normalized
@@ -141,6 +121,32 @@ function codeComparison(text: string): string {
 		.map(line => line.trimEnd())
 		.join('\n')
 		.trimEnd();
+}
+
+function quotedCodeEnd(text: string, index: number): number | undefined {
+	const delimiter = text[index];
+	if (delimiter !== '"' && delimiter !== "'" && delimiter !== '`') return undefined;
+	let end = index + 1;
+	while (end < text.length) {
+		if (text[end] === '\\') {
+			end += Math.min(2, text.length - end);
+			continue;
+		}
+		if (text[end] === delimiter) return end + 1;
+		end += 1;
+	}
+	return undefined;
+}
+
+function commentEndAt(text: string, index: number): number | undefined {
+	if (text.startsWith('//', index)) {
+		let end = index + 2;
+		while (end < text.length && text[end] !== '\r' && text[end] !== '\n') end += 1;
+		return end;
+	}
+	if (!text.startsWith('/*', index)) return undefined;
+	const close = text.indexOf('*/', index + 2);
+	return close === -1 ? undefined : close + 2;
 }
 
 function normalizeCommentApostrophes(comment: string): string {

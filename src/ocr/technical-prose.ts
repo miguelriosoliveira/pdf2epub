@@ -107,12 +107,12 @@ function indexedTerms(text: string) {
 }
 
 function isAsciiLetter(character: string): boolean {
-	const code = character.charCodeAt(0);
+	const code = character.codePointAt(0) ?? -1;
 	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
 function isAsciiDigit(character: string): boolean {
-	const code = character.charCodeAt(0);
+	const code = character.codePointAt(0) ?? -1;
 	return code >= 48 && code <= 57;
 }
 
@@ -126,57 +126,67 @@ function isUnicodeIdentifier(character: string): boolean {
 
 function previousCharacter(text: string, index: number): string {
 	let start = index - 1;
-	const code = text.charCodeAt(start);
+	const code = text.codePointAt(start) ?? -1;
 	if (code >= 0xdc00 && code <= 0xdfff && start > 0) start -= 1;
 	return text.slice(start, index);
 }
 
-function protectedSpanEnd(text: string, index: number): number | undefined {
-	const character = text[index];
-	if (character === '`') {
-		let openingEnd = index;
-		while (text[openingEnd] === '`') openingEnd += 1;
-		const delimiterLength = openingEnd - index;
-		let end = openingEnd;
-		while (end < text.length && text[end] !== '\r' && text[end] !== '\n') {
-			if (text[end] !== '`') {
-				end += 1;
-				continue;
-			}
-			let runEnd = end;
-			while (text[runEnd] === '`') runEnd += 1;
-			if (runEnd - end === delimiterLength) return runEnd;
-			end = runEnd;
+function codeSpanEnd(text: string, index: number): number {
+	let openingEnd = index;
+	while (text[openingEnd] === '`') openingEnd += 1;
+	const delimiterLength = openingEnd - index;
+	let end = openingEnd;
+	while (end < text.length && text[end] !== '\r' && text[end] !== '\n') {
+		if (text[end] !== '`') {
+			end += 1;
+			continue;
 		}
-		return openingEnd;
+		let runEnd = end;
+		while (text[runEnd] === '`') runEnd += 1;
+		if (runEnd - end === delimiterLength) return runEnd;
+		end = runEnd;
 	}
-	if (character === '$') {
-		const end = text.slice(index + 1).search(/[$\r\n]/);
-		return end > 0 && text[index + 1 + end] === '$' ? index + 2 + end : undefined;
+	return openingEnd;
+}
+
+function inlineMathEnd(text: string, index: number): number | undefined {
+	for (let end = index + 1; end < text.length; end += 1) {
+		if (text[end] === '$') return end > index + 1 ? end + 1 : undefined;
+		if (text[end] === '\r' || text[end] === '\n') return undefined;
 	}
-	const linkStart =
-		character === '[' ? index : character === '!' && text[index + 1] === '[' ? index + 1 : -1;
-	if (linkStart !== -1) {
-		const labelEnd = text.indexOf(']', linkStart + 1);
-		if (
-			labelEnd !== -1 &&
-			!text.slice(linkStart, labelEnd).includes('\n') &&
-			!text.slice(linkStart, labelEnd).includes('\r') &&
-			text[labelEnd + 1] === '('
-		) {
-			let depth = 1;
-			for (let end = labelEnd + 2; end < text.length; end++) {
-				const target = text[end];
-				if (target === '\n' || target === '\r') break;
-				if (target === '\\') {
-					end++;
-					continue;
-				}
-				if (target === '(') depth++;
-				else if (target === ')' && --depth === 0) return end + 1;
-			}
+	return undefined;
+}
+
+function markdownLinkEnd(text: string, index: number): number | undefined {
+	let linkStart = index;
+	if (text[index] === '!') {
+		if (text[index + 1] !== '[') return undefined;
+		linkStart += 1;
+	}
+	if (text[linkStart] !== '[') return undefined;
+	const labelEnd = text.indexOf(']', linkStart + 1);
+	if (
+		labelEnd === -1 ||
+		text.slice(linkStart, labelEnd).includes('\n') ||
+		text.slice(linkStart, labelEnd).includes('\r') ||
+		text[labelEnd + 1] !== '('
+	)
+		return undefined;
+	let depth = 1;
+	for (let end = labelEnd + 2; end < text.length; end += 1) {
+		const target = text[end];
+		if (target === '\n' || target === '\r') return undefined;
+		if (target === '\\') {
+			end += 1;
+			continue;
 		}
+		if (target === '(') depth += 1;
+		else if (target === ')' && --depth === 0) return end + 1;
 	}
+	return undefined;
+}
+
+function urlEnd(text: string, index: number): number | undefined {
 	for (const prefix of ['https://', 'http://', 'www.']) {
 		if (!text.startsWith(prefix, index)) continue;
 		let end = index + prefix.length;
@@ -187,6 +197,29 @@ function protectedSpanEnd(text: string, index: number): number | undefined {
 	return undefined;
 }
 
+function protectedSpanEnd(text: string, index: number): number | undefined {
+	const character = text[index];
+	if (character === '`') return codeSpanEnd(text, index);
+	if (character === '$') return inlineMathEnd(text, index);
+	return markdownLinkEnd(text, index) ?? urlEnd(text, index);
+}
+
+function subscriptedProseWord(
+	text: string,
+	index: number,
+): { word: string; end: number } | undefined {
+	if (text[index + 1] !== '_' || text[index + 2] !== '{') return undefined;
+	const letter = text[index + 3] ?? '';
+	const sign = text[index + 4] ?? '';
+	if (!isAsciiLetter(letter) || !['+', '−', '-'].includes(sign)) return undefined;
+	let end = index + 5;
+	while (isAsciiDigit(text[end] ?? '')) end += 1;
+	if (end === index + 5 || text[end] !== '}') return undefined;
+	end += 1;
+	const following = String.fromCodePoint(text.codePointAt(end) ?? 0);
+	return isUnicodeIdentifier(following) ? undefined : { word: text.slice(index, end), end };
+}
+
 function proseWordAt(text: string, index: number): { word: string; end: number } | undefined {
 	const character = text[index] ?? '';
 	if (
@@ -194,19 +227,8 @@ function proseWordAt(text: string, index: number): { word: string; end: number }
 		(index > 0 && isUnicodeIdentifier(previousCharacter(text, index)))
 	)
 		return undefined;
-	if (text[index + 1] === '_' && text[index + 2] === '{') {
-		const letter = text[index + 3] ?? '';
-		const sign = text[index + 4] ?? '';
-		let end = index + 5;
-		if (isAsciiLetter(letter) && (sign === '+' || sign === '−' || sign === '-')) {
-			while (isAsciiDigit(text[end] ?? '')) end += 1;
-			if (end > index + 5 && text[end] === '}') {
-				end += 1;
-				const following = String.fromCodePoint(text.codePointAt(end) ?? 0);
-				if (!isUnicodeIdentifier(following)) return { word: text.slice(index, end), end };
-			}
-		}
-	}
+	const subscripted = subscriptedProseWord(text, index);
+	if (subscripted) return subscripted;
 
 	let end = index + 1;
 	while (isAsciiWord(text[end] ?? '')) end += 1;
@@ -245,8 +267,7 @@ function hasProgrammingContext(text: string): boolean {
 }
 
 function hasIdentifierStyle(word: string): boolean {
-	if (word.length < 3 || !isAsciiLetter(word[0] ?? '') || word[0] !== word[0]?.toLowerCase())
-		return false;
+	if (word.length < 3 || !isAsciiLetter(word[0] ?? '') || !/^[a-z]/.test(word)) return false;
 	let index = 1;
 	while (isAsciiDigit(word[index] ?? '') || /^[a-z]$/.test(word[index] ?? '')) index += 1;
 	if (
@@ -255,23 +276,24 @@ function hasIdentifierStyle(word: string): boolean {
 			(isAsciiLetter(word[index + 1] ?? '') && word[index + 1] === word[index + 1]?.toLowerCase()))
 	) {
 		const rest = word.slice(index + 2);
-		return [...rest].every(isAsciiWord);
+		for (const character of rest) if (!isAsciiWord(character)) return false;
+		return true;
 	}
-	index = 1;
 	while (
 		isAsciiDigit(word[index] ?? '') ||
 		(isAsciiLetter(word[index] ?? '') && word[index] === word[index]?.toLowerCase())
 	)
 		index += 1;
 	const capital = word[index] ?? '';
-	return (
+	const camelCase =
 		index >= 2 &&
 		isAsciiLetter(capital) &&
 		capital === capital.toUpperCase() &&
 		isAsciiLetter(word[index + 1] ?? '') &&
-		word[index + 1] === word[index + 1]?.toLowerCase() &&
-		[...word.slice(index + 2)].every(isAsciiWord)
-	);
+		word[index + 1] === word[index + 1]?.toLowerCase();
+	if (!camelCase) return false;
+	for (const character of word.slice(index + 2)) if (!isAsciiWord(character)) return false;
+	return true;
 }
 
 function skipSpaces(text: string, index: number): number {

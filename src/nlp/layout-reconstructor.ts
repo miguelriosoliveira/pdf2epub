@@ -108,36 +108,74 @@ function isTocPageToken(value: string): boolean {
 	return isBoundedDecimal(value, 4) || isRomanNumeralToken(value, 8);
 }
 
-function isExplicitHeading(text: string): boolean {
+function isHeadingKeyword(text: string): boolean {
 	let cursor = 0;
 	while (isAsciiLetter(text[cursor] ?? '')) cursor += 1;
-	if (
+	return (
 		cursor > 0 &&
 		EXPLICIT_HEADING_WORDS.has(text.slice(0, cursor).toLowerCase()) &&
 		!isAsciiWordCharacter(text[cursor] ?? '')
-	)
-		return true;
+	);
+}
 
-	cursor = 0;
+function headingNumberEnd(text: string): number | undefined {
+	let cursor = 0;
 	while (cursor < 6 && 'ivxlcdmIVXLCDM'.includes(text[cursor] ?? '')) cursor += 1;
-	let numbering: string;
-	if (cursor > 0) {
-		numbering = text.slice(0, cursor);
-	} else {
+	if (cursor === 0) {
 		while (cursor < 2 && /\d/.test(text[cursor] ?? '')) cursor += 1;
-		numbering = text.slice(0, cursor);
 	}
-	if (
-		numbering.length === 0 ||
-		(!isRomanNumeralToken(numbering, 6) && !isBoundedDecimal(numbering, 2))
-	)
-		return false;
+	const numbering = text.slice(0, cursor);
+	return isRomanNumeralToken(numbering, 6) || isBoundedDecimal(numbering, 2) ? cursor : undefined;
+}
+
+function skipWhitespace(text: string, cursor: number): number {
 	while (text[cursor] !== undefined && (text[cursor] ?? '').trim() === '') cursor += 1;
+	return cursor;
+}
+
+function isExplicitHeading(text: string): boolean {
+	if (isHeadingKeyword(text)) return true;
+	let cursor = headingNumberEnd(text);
+	if (cursor === undefined) return false;
+	cursor = skipWhitespace(text, cursor);
 	if (!'.|•—-'.includes(text[cursor] ?? '')) return false;
 	cursor += 1;
-	const whitespaceStart = cursor;
-	while (cursor < text.length && (text[cursor] ?? '').trim() === '') cursor += 1;
-	return cursor > whitespaceStart && isAsciiLetter(text[cursor] ?? '');
+	const whitespaceEnd = skipWhitespace(text, cursor);
+	return whitespaceEnd > cursor && isAsciiLetter(text[whitespaceEnd] ?? '');
+}
+
+function scanBackward(
+	text: string,
+	start: number,
+	matches: (character: string) => boolean,
+): number {
+	let cursor = start;
+	while (cursor > 0 && matches(text[cursor - 1] ?? '')) cursor -= 1;
+	return cursor;
+}
+
+function isTocTrailer(character: string): boolean {
+	return character.trim() === '' || '.•·…'.includes(character);
+}
+
+function isTocSeparator(character: string): boolean {
+	return character.trim() === '' || ':-.•·…'.includes(character);
+}
+
+function findInlineDotLeader(
+	text: string,
+	separatorStart: number,
+	pageStart: number,
+	page: string,
+): TocEntry | undefined {
+	for (let cursor = separatorStart; cursor < pageStart; cursor += 1) {
+		const leaderStart = cursor;
+		while (cursor < pageStart && '.•·…'.includes(text[cursor] ?? '')) cursor += 1;
+		if (cursor - leaderStart < 2) continue;
+		const label = text.slice(0, leaderStart).trimEnd();
+		return label ? { label, page } : undefined;
+	}
+	return undefined;
 }
 
 function hasRunningHeaderPageNumber(text: string): boolean {
@@ -174,31 +212,12 @@ export function parseTocEntryLine(text: string): TocEntry | undefined {
 }
 
 function parseInlineTocEntry(text: string): TocEntry | undefined {
-	let end = text.length;
-	while (end > 0) {
-		const char = text[end - 1] ?? '';
-		if (char.trim() !== '' && !'.•·…'.includes(char)) break;
-		end -= 1;
-	}
-	let pageStart = end;
-	while (pageStart > 0 && /[A-Za-z\d]/u.test(text[pageStart - 1] ?? '')) pageStart -= 1;
+	const end = scanBackward(text, text.length, isTocTrailer);
+	const pageStart = scanBackward(text, end, character => /[A-Za-z\d]/u.test(character));
 	const page = text.slice(pageStart, end);
 	if (!isTocPageToken(page)) return undefined;
-	let separatorStart = pageStart;
-	while (separatorStart > 0) {
-		const char = text[separatorStart - 1] ?? '';
-		if (char.trim() !== '' && !':-.•·…'.includes(char)) break;
-		separatorStart -= 1;
-	}
-	for (let cursor = separatorStart; cursor < pageStart; cursor += 1) {
-		const leaderStart = cursor;
-		while (cursor < pageStart && '.•·…'.includes(text[cursor] ?? '')) cursor += 1;
-		if (cursor - leaderStart >= 2) {
-			const label = text.slice(0, leaderStart).trimEnd();
-			return label ? { label, page } : undefined;
-		}
-	}
-	return undefined;
+	const separatorStart = scanBackward(text, pageStart, isTocSeparator);
+	return findInlineDotLeader(text, separatorStart, pageStart, page);
 }
 
 function trailingDotLeaderStart(text: string): number | undefined {

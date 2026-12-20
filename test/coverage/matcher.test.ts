@@ -140,6 +140,39 @@ function transformationInputFromRun(run: Awaited<ReturnType<typeof controlRun>>)
 }
 
 describe('Bidirectional source/output reconciliation (01.06)', () => {
+	it('counts sentence boundaries around quotes, citations, and malformed citations', async () => {
+		const inventory: SourceInventoryInput = {
+			selectedPages: [1],
+			regions: [
+				{
+					id: 'punctuation',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.1 },
+					lines: [{ nativeText: 'Alpha."[2] Beta.[x] Gamma.' }],
+					relationships: [],
+				},
+			],
+		};
+		const output: CheckpointInput = {
+			items: [
+				{
+					location: 'block-0',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.1 },
+					lines: ['Alpha."[2] Beta.[x] Gamma.'],
+					text: 'Alpha."[2] Beta.[x] Gamma.',
+				},
+			],
+		};
+
+		const result = reconcileCheckpoints(inventory, { extraction: output });
+		expect(result.earliestFindings).toEqual([]);
+	});
+
 	it('keeps multiple images on one Markdown line as prose', () => {
 		const parsed = parseTransformationMarkdown('![one](one.png) ![two](two.png)', {
 			assets: {

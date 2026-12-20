@@ -20,11 +20,14 @@ export function fencedBody(text: string, allowLeadingWhitespace = false): string
 	while (markerStart < leadingSpaceEnd && closingLine[markerStart] === ' ') markerStart++;
 	let markerEnd = markerStart;
 	while (closingLine[markerEnd] === '`') markerEnd++;
-	if (
-		markerEnd - markerStart < openingEnd ||
-		[...closingLine.slice(markerEnd)].some(character => character !== ' ' && character !== '\t')
-	)
-		return undefined;
+	let trailingWhitespace = true;
+	for (const character of closingLine.slice(markerEnd)) {
+		if (character !== ' ' && character !== '\t') {
+			trailingWhitespace = false;
+			break;
+		}
+	}
+	if (markerEnd - markerStart < openingEnd || !trailingWhitespace) return undefined;
 	const bodyEnd = content[closingLineBreak - 1] === '\r' ? closingLineBreak - 1 : closingLineBreak;
 	return content.slice(bodyStart, bodyEnd);
 }

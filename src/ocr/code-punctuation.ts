@@ -28,7 +28,7 @@ function horizontalSpace(character: string): boolean {
 }
 
 function asciiWord(character: string): boolean {
-	const code = character.charCodeAt(0);
+	const code = character.codePointAt(0) ?? -1;
 	return (
 		(code >= 48 && code <= 57) ||
 		(code >= 65 && code <= 90) ||
@@ -43,48 +43,58 @@ function shiftAssignment(text: string): { index: number; value: string } | undef
 			index += 1;
 			continue;
 		}
-		let end = index;
-		while (text[end] === '>') end += 1;
-		if (end - index >= 2 && end - index <= 3 && text[end] === '=') {
-			let previous = index - 1;
-			while (previous >= 0 && horizontalSpace(text[previous] ?? '')) previous -= 1;
-			let following = end + 1;
-			while (horizontalSpace(text[following] ?? '')) following += 1;
-			if (
-				previous >= 0 &&
-				(asciiWord(text[previous] ?? '') || text[previous] === ')' || text[previous] === ']') &&
-				(asciiWord(text[following] ?? '') || text[following] === '(')
-			)
-				return { index, value: text.slice(index, end + 1) };
-		}
-		index = end;
+		const end = shiftOperatorEnd(text, index);
+		if (end !== undefined) return { index, value: text.slice(index, end) };
+		while (text[index] === '>') index += 1;
 	}
 	return undefined;
 }
 
+function shiftOperatorEnd(text: string, index: number): number | undefined {
+	let end = index;
+	while (text[end] === '>') end += 1;
+	if (end - index < 2 || end - index > 3 || text[end] !== '=') return undefined;
+	let previous = index - 1;
+	while (previous >= 0 && horizontalSpace(text[previous] ?? '')) previous -= 1;
+	let following = end + 1;
+	while (horizontalSpace(text[following] ?? '')) following += 1;
+	if (
+		previous < 0 ||
+		(!asciiWord(text[previous] ?? '') && text[previous] !== ')' && text[previous] !== ']') ||
+		(!asciiWord(text[following] ?? '') && text[following] !== '(')
+	)
+		return undefined;
+	return end + 1;
+}
+
 function separatorQuote(text: string): SeparatorQuoteMatch | null {
 	for (let index = text.indexOf('""'); index !== -1; index = text.indexOf('""', index + 1)) {
-		let previous = index - 1;
-		while (previous >= 0 && horizontalSpace(text[previous] ?? '')) previous -= 1;
-		if (text[previous] !== '+') continue;
-		let comma = index + 2;
-		while (horizontalSpace(text[comma] ?? '')) comma += 1;
-		if (text[comma] !== ',') continue;
-		let quote = comma + 1;
-		while (horizontalSpace(text[quote] ?? '')) quote += 1;
-		if (text[quote] !== '"') continue;
-		let following = quote + 1;
-		while (horizontalSpace(text[following] ?? '')) following += 1;
-		if (text[following] !== '+') continue;
-		const match = [
-			text.slice(index, quote + 1),
-			text.slice(index + 2, quote + 1),
-		] as SeparatorQuoteMatch;
-		match.index = index;
-		match.input = text;
-		return match;
+		const match = separatorQuoteAt(text, index);
+		if (match) return match;
 	}
 	return null;
+}
+
+function separatorQuoteAt(text: string, index: number): SeparatorQuoteMatch | undefined {
+	let previous = index - 1;
+	while (previous >= 0 && horizontalSpace(text[previous] ?? '')) previous -= 1;
+	if (text[previous] !== '+') return undefined;
+	let comma = index + 2;
+	while (horizontalSpace(text[comma] ?? '')) comma += 1;
+	if (text[comma] !== ',') return undefined;
+	let quote = comma + 1;
+	while (horizontalSpace(text[quote] ?? '')) quote += 1;
+	if (text[quote] !== '"') return undefined;
+	let following = quote + 1;
+	while (horizontalSpace(text[following] ?? '')) following += 1;
+	if (text[following] !== '+') return undefined;
+	const match = [
+		text.slice(index, quote + 1),
+		text.slice(index + 2, quote + 1),
+	] as SeparatorQuoteMatch;
+	match.index = index;
+	match.input = text;
+	return match;
 }
 
 function repeatedBinary(line: string) {

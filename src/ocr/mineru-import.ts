@@ -119,7 +119,7 @@ function indexedIdentifier(value: string): boolean {
 function trailingAlphanumeric(text: string): string | undefined {
 	let start = text.length;
 	while (start > 0) {
-		const code = text.charCodeAt(start - 1);
+		const code = text.codePointAt(start - 1) ?? -1;
 		const previous = code >= 0xdc00 && code <= 0xdfff ? start - 2 : start - 1;
 		if (!alphanumeric(text.slice(previous, start))) break;
 		start = previous;

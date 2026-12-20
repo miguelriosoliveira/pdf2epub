@@ -110,7 +110,7 @@ function isCodeStructure(text: string): boolean {
 			DECLARATION_KEYWORDS.has(word) &&
 			next > cursor &&
 			(text[next] ?? '').length > 0 &&
-			/[A-Za-z0-9_]/.test(text[next] ?? '')
+			/\w/.test(text[next] ?? '')
 		)
 			return true;
 	}

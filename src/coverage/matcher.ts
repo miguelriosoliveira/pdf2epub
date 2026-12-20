@@ -676,38 +676,45 @@ function countSentences(text: string): number {
 	if (normalized.length === 0) return 0;
 	let sentences = 0;
 	let start = 0;
-	for (let index = 0; index < normalized.length; index++) {
-		if (!'!.?'.includes(normalized[index] ?? '')) continue;
-		let next = index + 1;
-		while (next < normalized.length) {
-			const ch = normalized[next] ?? '';
-			if (`"'”’)]`.includes(ch)) {
-				next++;
-				continue;
-			}
-			if (ch === '[') {
-				let citationEnd = next + 1;
-				while (citationEnd < normalized.length && /\d/.test(normalized[citationEnd] ?? ''))
-					citationEnd++;
-				if (citationEnd > next + 1 && normalized[citationEnd] === ']') {
-					next = citationEnd + 1;
-					continue;
-				}
-			}
-			break;
-		}
-		let separatorEnd = next;
-		while (separatorEnd < normalized.length && /\s/.test(normalized[separatorEnd] ?? ''))
-			separatorEnd++;
-		if (separatorEnd === next) continue;
+	for (const match of normalized.matchAll(/[!.?]/g)) {
+		const separatorEnd = sentenceSeparatorEnd(normalized, match.index + 1);
+		if (separatorEnd === undefined) continue;
 		const candidate = normalized.slice(start, separatorEnd).trim();
 		if (/[\p{L}\p{N}]/u.test(candidate)) sentences++;
 		start = separatorEnd;
-		index = separatorEnd - 1;
 	}
 	const remainder = normalized.slice(start).trim();
 	if (remainder && /[\p{L}\p{N}]/u.test(remainder)) sentences++;
 	return sentences;
+}
+
+function sentenceSeparatorEnd(text: string, afterTerminator: number): number | undefined {
+	const cursor = skipSentenceClosers(text, afterTerminator);
+	let separatorEnd = cursor;
+	while (separatorEnd < text.length && /\s/.test(text[separatorEnd] ?? '')) separatorEnd++;
+	return separatorEnd === cursor ? undefined : separatorEnd;
+}
+
+function skipSentenceClosers(text: string, from: number): number {
+	let cursor = from;
+	while (cursor < text.length) {
+		const ch = text[cursor] ?? '';
+		if (`"'”’)]`.includes(ch)) {
+			cursor++;
+			continue;
+		}
+		if (ch !== '[') break;
+		const citationEnd = skipDigits(text, cursor + 1);
+		if (citationEnd === cursor + 1 || text[citationEnd] !== ']') break;
+		cursor = citationEnd + 1;
+	}
+	return cursor;
+}
+
+function skipDigits(text: string, from: number): number {
+	let cursor = from;
+	while (cursor < text.length && /\d/.test(text[cursor] ?? '')) cursor++;
+	return cursor;
 }
 
 // ─── SVG & Figure Clipping Checks ────────────────────────────────────────────

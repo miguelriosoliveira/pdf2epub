@@ -86,23 +86,7 @@ export function parsePagesOption(raw?: string): number[] | 'all' {
 
 export function inferBookMetadataFromFilename(pdfPath: string): { title: string; author: string } {
 	const name = basename(pdfPath, extname(pdfPath));
-	const parts: string[] = [];
-	let partStart = 0;
-	for (let cursor = 0; cursor < name.length; cursor += 1) {
-		if (name[cursor] !== '-') continue;
-		let separatorStart = cursor;
-		while (separatorStart > partStart && (name[separatorStart - 1] ?? '').trim() === '')
-			separatorStart -= 1;
-		if (separatorStart === cursor) continue;
-		let separatorEnd = cursor + 1;
-		while (separatorEnd < name.length && (name[separatorEnd] ?? '').trim() === '')
-			separatorEnd += 1;
-		if (separatorEnd === cursor + 1) continue;
-		parts.push(name.slice(partStart, separatorStart));
-		partStart = separatorEnd;
-		cursor = separatorEnd - 1;
-	}
-	parts.push(name.slice(partStart));
+	const parts = name.split(/\s+-\s+/);
 	if (parts.length >= 2) {
 		const author = parts.at(-1)?.trim() || 'Unknown Author';
 		const title = parts.slice(0, -1).join(' - ').trim() || name;

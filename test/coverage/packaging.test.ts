@@ -1121,6 +1121,15 @@ describe('verifyPackagedEpub — hardening edge cases', () => {
 			expect(brokenNavRes.packageErrors.some(e => e.code === 'INVALID_XHTML')).toBe(true);
 			expect(brokenNavRes.packageErrors.some(e => e.code === 'MISSING_NAV')).toBe(true);
 
+			const malformedTokenEpub = await mutateZip(baseBytes, async zip => {
+				const chapter = await zip.file('OEBPS/chapter-001.xhtml')?.async('string');
+				zip.file(
+					'OEBPS/chapter-001.xhtml',
+					(chapter ?? '').replace('</body>', '<p  >Token</p>< 1 <unfinished</body>'),
+				);
+			});
+			expect((await parsePackagedEpub(malformedTokenEpub)).packageStatus).toBe('valid');
+
 			// DP trace alignment: dropping a short block (`See Figure 1.`) must not steal a later block
 			const dpPages: PageDocument[] = [
 				makePage(1, [

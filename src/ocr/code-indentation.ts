@@ -29,30 +29,56 @@ type IndentationFinding = z.infer<typeof CodeIndentationFindingSchema>;
 const FLATTENED_TAIL = /\n}\n\w[^;\n]*;\n}$/;
 
 function declarationPrefix(text: string): number | undefined {
-	let current = 0;
-	while (current < 4 && (text[current] ?? '') >= '0' && (text[current] ?? '') <= '9') current += 1;
-	if (!current || current === text.length || (text[current] !== ' ' && text[current] !== '\t'))
+	const lineNumberEnd = declarationLineNumberEnd(text);
+	if (
+		lineNumberEnd === 0 ||
+		lineNumberEnd === text.length ||
+		!horizontalSpace(text[lineNumberEnd] ?? '')
+	)
 		return undefined;
-	while (text[current] === ' ' || text[current] === '\t') current += 1;
+	let current = skipHorizontalSpace(text, lineNumberEnd);
 	const prefixEnd = current;
 	let words = 0;
 	while (true) {
-		const start = current;
-		while (declarationWord(text[current] ?? '')) current += 1;
-		if (current === start) return undefined;
+		const wordEnd = declarationWordEnd(text, current);
+		if (wordEnd === current) return undefined;
+		current = wordEnd;
 		words += 1;
-		let spaces = 0;
-		while (text[current] === ' ' || text[current] === '\t') {
-			spaces += 1;
-			current += 1;
-		}
-		if ((text[current] === '(' || text[current] === '{') && words >= 2) return prefixEnd;
-		if (!spaces) return undefined;
+		const spaceEnd = skipHorizontalSpace(text, current);
+		if ((text[spaceEnd] === '(' || text[spaceEnd] === '{') && words >= 2) return prefixEnd;
+		if (spaceEnd === current) return undefined;
+		current = spaceEnd;
 	}
 }
 
+function horizontalSpace(character: string): boolean {
+	return character === ' ' || character === '\t';
+}
+
+function declarationLineNumberEnd(text: string): number {
+	let end = 0;
+	while (end < 4 && digit(text[end] ?? '')) end += 1;
+	return end;
+}
+
+function digit(character: string): boolean {
+	return character >= '0' && character <= '9';
+}
+
+function skipHorizontalSpace(text: string, index: number): number {
+	let end = index;
+	while (horizontalSpace(text[end] ?? '')) end += 1;
+	return end;
+}
+
+function declarationWordEnd(text: string, index: number): number {
+	let end = index;
+	while (declarationWord(text[end] ?? '')) end += 1;
+	return end;
+}
+
 function declarationWord(character: string): boolean {
-	const code = character.charCodeAt(0);
+	const code = character.codePointAt(0) ?? -1;
 	return (
 		(code >= 48 && code <= 57) ||
 		(code >= 65 && code <= 90) ||
