@@ -1053,8 +1053,6 @@ type PersistPageCoverageOptions = {
 	collectedObservationsByRegion: ReadonlyMap<string, OutputObservationInput[]>;
 	userModifiedRegionIds: ReadonlySet<string>;
 	preservedFallbacks: ReadonlyMap<string, PreservedFallbackMeta>;
-	priorOutputFindingsByPage: ReadonlyMap<number, CoveragePage['outputFindings']>;
-	priorDispositionsByRegion: ReadonlyMap<string, CoverageRegion['disposition']>;
 	priorPrintedLabelsByPage: ReadonlyMap<number, string>;
 };
 
@@ -1069,8 +1067,6 @@ function persistPageCoverage(options: PersistPageCoverageOptions): void {
 		collectedObservationsByRegion,
 		userModifiedRegionIds,
 		preservedFallbacks,
-		priorOutputFindingsByPage,
-		priorDispositionsByRegion,
 		priorPrintedLabelsByPage,
 	} = options;
 
@@ -1099,28 +1095,9 @@ function persistPageCoverage(options: PersistPageCoverageOptions): void {
 			collectedObservations: collectedObservationsByRegion.get(region.id) ?? [],
 			isUserModified: userModifiedRegionIds.has(region.id),
 			preservedFallback: preservedFallbacks.get(region.id),
-			priorDisposition: priorDispositionsByRegion.get(region.id),
 		}),
 	);
-	const freshOutputFindings = persistedOutputFindings(
-		verified,
-		page,
-		firstSelectedPage,
-		selectedPages,
-	);
-	const outputFindings = [
-		...freshOutputFindings,
-		...(priorOutputFindingsByPage.get(page) ?? []),
-	].filter(
-		(finding, index, all) =>
-			all.findIndex(
-				other =>
-					other.location === finding.location &&
-					other.checkpoint === finding.checkpoint &&
-					other.reason === finding.reason &&
-					other.candidatePage === finding.candidatePage,
-			) === index,
-	);
+	const outputFindings = persistedOutputFindings(verified, page, firstSelectedPage, selectedPages);
 
 	const coveragePage: CoveragePage = {
 		version: 1,
@@ -1228,7 +1205,6 @@ function toPersistedCoverageRegion(options: {
 	collectedObservations: readonly OutputObservationInput[];
 	isUserModified: boolean;
 	preservedFallback: PreservedFallbackMeta | undefined;
-	priorDisposition: CoverageRegion['disposition'] | undefined;
 }): CoverageRegion {
 	const { region, inventory } = options;
 	const sourceRegion = inventory.regions.find(candidate => candidate.id === region.id);
@@ -1236,12 +1212,7 @@ function toPersistedCoverageRegion(options: {
 		? region.bbox
 		: (sourceRegion?.bbox ?? { x: 0, y: 0, width: 1, height: 1 });
 	const outputs = persistedOutputs(region, options.preservedFallback);
-	const disposition = persistedDisposition(
-		region,
-		outputs,
-		options.isUserModified,
-		options.priorDisposition,
-	);
+	const disposition = persistedDisposition(region, outputs, options.isUserModified);
 	return {
 		id: region.id,
 		bbox,
@@ -1278,7 +1249,6 @@ function persistedDisposition(
 	region: ReconciledRegion,
 	outputs: CoverageRegion['outputs'],
 	isUserModified: boolean,
-	priorDisposition: CoverageRegion['disposition'] | undefined,
 ): CoverageRegion['disposition'] {
 	if (isUserModified) {
 		return {
@@ -1286,16 +1256,6 @@ function persistedDisposition(
 			acknowledged: true,
 			reason: 'Preserved explicit user edit',
 		};
-	}
-	const unresolvedStates = ['uncertain', 'unverified', 'missing', 'conflicting'] as const;
-	if (
-		priorDisposition &&
-		((['verified', 'preserved', 'excluded', 'user-modified'].includes(priorDisposition.state) &&
-			(region.disposition.state === 'uncertain' || region.disposition.state === 'unverified')) ||
-			(unresolvedStates.includes(priorDisposition.state as (typeof unresolvedStates)[number]) &&
-				unresolvedStates.includes(region.disposition.state as (typeof unresolvedStates)[number])))
-	) {
-		return priorDisposition;
 	}
 	const represented =
 		region.disposition.state === 'verified' || region.disposition.state === 'preserved';
@@ -1407,8 +1367,6 @@ class LocalRecoveryCoordinator {
 	private readonly userModifiedRegionIds: Set<string>;
 	private readonly userModifiedLocations: Set<string>;
 	private readonly persistedAttemptsByRegion = new Map<string, CoverageRegion['recovery']>();
-	private readonly priorOutputFindingsByPage = new Map<number, CoveragePage['outputFindings']>();
-	private readonly priorDispositionsByRegion = new Map<string, CoverageRegion['disposition']>();
 	private readonly priorPrintedLabelsByPage = new Map<number, string>();
 	private readonly priorObservationsByRegion = new Map<string, OutputObservationInput[]>();
 	private readonly preservedFallbacks = new Map<string, PreservedFallbackMeta>();
@@ -1514,7 +1472,6 @@ class LocalRecoveryCoordinator {
 			);
 			if (stored.status === 'current') {
 				for (const region of stored.data.regions) this.hydrateStoredRegion(region);
-				this.priorOutputFindingsByPage.set(page, stored.data.outputFindings);
 				if (stored.data.printedLabel) {
 					this.priorPrintedLabelsByPage.set(page, stored.data.printedLabel);
 				}
@@ -1528,7 +1485,6 @@ class LocalRecoveryCoordinator {
 	}
 
 	private hydrateStoredRegion(region: CoverageRegion): void {
-		this.priorDispositionsByRegion.set(region.id, region.disposition);
 		if (region.recovery.length > 0 && !this.persistedAttemptsByRegion.has(region.id)) {
 			this.persistedAttemptsByRegion.set(region.id, [...region.recovery]);
 		}
@@ -1584,19 +1540,6 @@ class LocalRecoveryCoordinator {
 			this.currentInput,
 			this.preservedFallbacks,
 		);
-		if (this.priorDispositionsByRegion.size > 0) {
-			this.currentVerified = {
-				...this.currentVerified,
-				regions: this.currentVerified.regions.map(region => {
-					const prior = this.priorDispositionsByRegion.get(region.id);
-					return prior &&
-						['uncertain', 'unverified', 'missing', 'conflicting'].includes(prior.state) &&
-						(region.disposition.state === 'verified' || region.disposition.state === 'preserved')
-						? { ...region, disposition: prior }
-						: region;
-				}),
-			};
-		}
 		this.protectUserModifiedItems();
 	}
 
@@ -1774,15 +1717,18 @@ class LocalRecoveryCoordinator {
 		const validResult = { ...strategyResult, observations: validObservations };
 		const hasNewEvidence = this.recordStrategyEvidence(context, validResult);
 		if (!hasNewEvidence) {
+			let nextAction: string;
+			if (discardedInvalidCount > 0) {
+				nextAction = 'discarded-invalid-unmeasured-observations';
+			} else if (this.fallback) {
+				nextAction = 'handoff-fallback';
+			} else {
+				nextAction = 'leave-unresolved';
+			}
 			attempts.push(
 				this.attempt(context, strategy, area, validObservations, {
 					outcome: discardedInvalidCount > 0 ? 'verification-failed' : 'no-new-evidence',
-					nextAction:
-						discardedInvalidCount > 0
-							? 'discarded-invalid-unmeasured-observations'
-							: this.fallback
-								? 'handoff-fallback'
-								: 'leave-unresolved',
+					nextAction,
 				}),
 			);
 			return { status: 'no-new-evidence' };
@@ -2141,8 +2087,6 @@ class LocalRecoveryCoordinator {
 			collectedObservationsByRegion: this.collectedObservationsByRegion,
 			userModifiedRegionIds: this.userModifiedRegionIds,
 			preservedFallbacks: this.preservedFallbacks,
-			priorOutputFindingsByPage: this.priorOutputFindingsByPage,
-			priorDispositionsByRegion: this.priorDispositionsByRegion,
 			priorPrintedLabelsByPage: this.priorPrintedLabelsByPage,
 		});
 	}

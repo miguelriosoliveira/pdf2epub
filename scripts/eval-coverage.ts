@@ -1,5 +1,13 @@
 #!/usr/bin/env node
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildSourceInventory, type ReferenceAnnotation } from '../src/coverage/inventory.ts';
@@ -275,6 +283,7 @@ export async function runOfflineQualification(options?: {
 	const brokenTrans = transformationInputFromRun(brokenRun);
 
 	const measureScratchDiskBytes = (dir: string): number => {
+		if (!existsSync(dir)) return 0;
 		const persistentTopLevel = new Set([
 			'book.json',
 			'pages',
@@ -406,7 +415,7 @@ export async function runOfflineQualification(options?: {
 		const benchMarkdown = benchPages
 			.flatMap(p => p.blocks.map(b => (b.kind === 'code' ? `\`\`\`\n${b.text}\n\`\`\`` : b.text)))
 			.join('\n\n')
-			.replace(/\n```\n\n```\n/g, '\n');
+			.replaceAll('\n```\n\n```\n', '\n');
 		const benchTrans = parseTransformationMarkdown(benchMarkdown);
 
 		const writeWorkspacePages = (dir: string): void => {
@@ -438,6 +447,8 @@ export async function runOfflineQualification(options?: {
 			iterations: options?.iterations ?? 3,
 			warmupIterations: 1,
 			verificationIncludesBaseline: true,
+			sampleBaselineTempDiskBytes: () => measureScratchDiskBytes(join(benchDir, 'off')),
+			sampleVerificationTempDiskBytes: () => measureScratchDiskBytes(join(benchDir, 'on')),
 			runBaseline: async () => {
 				const offDir = join(benchDir, 'off');
 				writeWorkspacePages(offDir);

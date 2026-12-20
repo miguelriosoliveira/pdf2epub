@@ -5,6 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { buildEpubFromWorkspace } from '../epub/builder.ts';
 import { writeBookManifest, writePageFile } from '../markdown/page-serializer.ts';
 import type { PageDocument, TextBlock } from '../types/domain.ts';
+import { resolveWorkspacePath } from '../workspace-path.ts';
 import {
 	buildSourceInventory,
 	compareInventoryToReference,
@@ -19,6 +20,7 @@ import type {
 	CoverageCheckpoint,
 	FindingCategory,
 	SourceInventoryInput,
+	SourceRegionInput,
 } from './matcher.ts';
 import type { CoverageManifest, CoverageRegion } from './model.ts';
 import { verifyPackagedEpub } from './packaging.ts';
@@ -246,46 +248,14 @@ export async function evaluateInjectedFailureScenarios(
 	const outcomes: InjectedFailureCaseOutcome[] = [];
 
 	for (const c of cases) {
+		const outcome = await evaluateInjectedFailureCase(c);
 		const cpBucket = byCheckpoint[c.checkpoint];
 		cpBucket.total += 1;
 		const catBucket = byCategory[c.expected.category] ?? { total: 0, detected: 0, misses: 0 };
 		catBucket.total += 1;
 		byCategory[c.expected.category] = catBucket;
 
-		const pkgCheck = await verifyPackagedEpub({
-			epub: c.packagingEpub,
-			inventory: c.inventory,
-			upstreamCheckpoints: {
-				extraction: c.extraction,
-				transformation: c.transformation,
-			},
-			...(c.packagingExclusions ? { exclusions: c.packagingExclusions } : {}),
-		});
-
-		const multi = pkgCheck.multiCheckpoint;
-		const allEarliest = [...(multi?.earliestFindings ?? [])];
-		const matchingAtExpectedStage = allEarliest.filter(
-			f => f.earliestCheckpoint === c.checkpoint && matchesExpectedFinding(f, c.expected),
-		);
-
-		// For packaging-stage missing asset faults (e.g. `delete-asset`), `parsePackagedEpub`
-		// may also flag `MISSING_ASSET` in `packageErrors` while `verified.findings` flags the region.
-		const pkgMissingAssetMatch =
-			c.checkpoint === 'packaging' &&
-			pkgCheck.verified !== undefined &&
-			(multi?.earliestFailingCheckpoint ?? null) === null &&
-			pkgCheck.verified.findings.some(f => matchesExpectedFinding(f, c.expected));
-
-		const matchedCount = matchingAtExpectedStage.length + (pkgMissingAssetMatch ? 1 : 0);
-		const actualEarliest =
-			multi?.earliestFailingCheckpoint ??
-			(pkgCheck.packageStatus === 'invalid' || (pkgCheck.verified?.findings.length ?? 0) > 0
-				? 'packaging'
-				: null);
-		const earliestMatched = actualEarliest === c.checkpoint;
-		const detected = matchedCount > 0 && earliestMatched;
-
-		if (detected) {
+		if (outcome.detected) {
 			cpBucket.detected += 1;
 			catBucket.detected += 1;
 		} else {
@@ -293,26 +263,7 @@ export async function evaluateInjectedFailureScenarios(
 			catBucket.misses += 1;
 		}
 
-		outcomes.push({
-			fault: c.fault,
-			book: c.book,
-			expectedCheckpoint: c.checkpoint,
-			expectedPage: c.expected.page,
-			expectedRegion: c.expected.region,
-			expectedCategory: c.expected.category,
-			detected,
-			earliestCheckpointMatched: earliestMatched,
-			actualEarliestCheckpoint: actualEarliest,
-			matchedFindingsCount: matchedCount,
-			...(!detected
-				? {
-						failureReason:
-							matchedCount === 0
-								? `Expected ${c.expected.category} at ${c.checkpoint} page ${c.expected.page} region=${String(c.expected.region)} not found`
-								: `Detected at wrong earliest checkpoint: expected ${c.checkpoint}, got ${String(actualEarliest)}`,
-					}
-				: {}),
-		});
+		outcomes.push(outcome);
 	}
 
 	const missedScenarios = outcomes.filter(o => !o.detected);
@@ -329,6 +280,66 @@ export async function evaluateInjectedFailureScenarios(
 			'Deterministic offline fixtures do not replace real-model OCR evaluations or multi-book holdout testing.',
 		],
 	};
+}
+
+async function evaluateInjectedFailureCase(
+	testCase: InjectedFailureCase,
+): Promise<InjectedFailureCaseOutcome> {
+	const pkgCheck = await verifyPackagedEpub({
+		epub: testCase.packagingEpub,
+		inventory: testCase.inventory,
+		upstreamCheckpoints: {
+			extraction: testCase.extraction,
+			transformation: testCase.transformation,
+		},
+		...(testCase.packagingExclusions ? { exclusions: testCase.packagingExclusions } : {}),
+	});
+	const multi = pkgCheck.multiCheckpoint;
+	const matchingAtExpectedStage = (multi?.earliestFindings ?? []).filter(
+		f =>
+			f.earliestCheckpoint === testCase.checkpoint && matchesExpectedFinding(f, testCase.expected),
+	);
+	const pkgMissingAssetMatch =
+		testCase.checkpoint === 'packaging' &&
+		pkgCheck.verified !== undefined &&
+		(multi?.earliestFailingCheckpoint ?? null) === null &&
+		pkgCheck.verified.findings.some(f => matchesExpectedFinding(f, testCase.expected));
+	const matchedCount = matchingAtExpectedStage.length + Number(pkgMissingAssetMatch);
+	const actualEarliest =
+		multi?.earliestFailingCheckpoint ??
+		(pkgCheck.packageStatus === 'invalid' || (pkgCheck.verified?.findings.length ?? 0) > 0
+			? 'packaging'
+			: null);
+	const earliestMatched = actualEarliest === testCase.checkpoint;
+	const detected = matchedCount > 0 && earliestMatched;
+	return {
+		fault: testCase.fault,
+		book: testCase.book,
+		expectedCheckpoint: testCase.checkpoint,
+		expectedPage: testCase.expected.page,
+		expectedRegion: testCase.expected.region,
+		expectedCategory: testCase.expected.category,
+		detected,
+		earliestCheckpointMatched: earliestMatched,
+		actualEarliestCheckpoint: actualEarliest,
+		matchedFindingsCount: matchedCount,
+		...(detected
+			? {}
+			: {
+					failureReason: injectedFailureReason(testCase, matchedCount, actualEarliest),
+				}),
+	};
+}
+
+function injectedFailureReason(
+	testCase: InjectedFailureCase,
+	matchedCount: number,
+	actualEarliest: CoverageCheckpoint | null,
+): string {
+	if (matchedCount === 0) {
+		return `Expected ${testCase.expected.category} at ${testCase.checkpoint} page ${testCase.expected.page} region=${String(testCase.expected.region)} not found`;
+	}
+	return `Detected at wrong earliest checkpoint: expected ${testCase.checkpoint}, got ${String(actualEarliest)}`;
 }
 
 // ─── 3) Per-Kind False-Alarm Rates & Zero Unnecessary Human Intervention ─────
@@ -400,14 +411,7 @@ function makeCleanWorkspacePagesForControl(inventory: SourceInventoryInput): Pag
 			.sort((a, b) => a.order - b.order);
 		const blocks: TextBlock[] = pageRegions.map((r, idx) => ({
 			id: `p${pageNum}-b${idx + 1}`,
-			kind:
-				r.kind === 'heading'
-					? 'heading'
-					: r.kind === 'code'
-						? 'code'
-						: r.kind === 'table'
-							? 'table'
-							: 'paragraph',
+			kind: controlBlockKind(r.kind),
 			text: r.lines.map(l => l.nativeText ?? '').join('\n') || 'placeholder',
 			bbox: r.bbox,
 			confidence: {
@@ -432,6 +436,328 @@ function makeCleanWorkspacePagesForControl(inventory: SourceInventoryInput): Pag
 		});
 	}
 	return pages;
+}
+
+function controlBlockKind(kind: CoverageRegion['kind']): TextBlock['kind'] {
+	switch (kind) {
+		case 'heading':
+		case 'code':
+		case 'table':
+			return kind;
+		default:
+			return 'paragraph';
+	}
+}
+
+type FalseAlarmCounts = { ref: number; investigated: number; unresolved: number };
+type PackagedVerificationResult = Awaited<ReturnType<typeof verifyPackagedEpub>>;
+type RecoveryCoordinationResult = Awaited<ReturnType<typeof coordinateLocalRecovery>>;
+
+function collectMeaningfulRegionKinds(
+	inventory: SourceInventoryInput,
+	countsByKind: Map<CoverageRegion['kind'], FalseAlarmCounts>,
+): {
+	meaningfulRegions: SourceRegionInput[];
+	regionKindById: Map<string, CoverageRegion['kind']>;
+} {
+	const meaningfulRegions = inventory.regions.filter(r => r.excluded === undefined);
+	const regionKindById = new Map<string, CoverageRegion['kind']>();
+	for (const region of meaningfulRegions) {
+		regionKindById.set(region.id, region.kind);
+		const bucket = countsByKind.get(region.kind);
+		if (bucket) bucket.ref += 1;
+	}
+	return { meaningfulRegions, regionKindById };
+}
+
+function collectRecoveredTransformationRegions(
+	recovery: RecoveryCoordinationResult,
+	regionKindById: ReadonlyMap<string, CoverageRegion['kind']>,
+): Set<string> {
+	const recovered = new Set<string>();
+	for (const report of recovery.regionReports) {
+		if (
+			regionKindById.has(report.regionId) &&
+			(report.finalState === 'verified' || report.finalState === 'preserved')
+		) {
+			recovered.add(report.regionId);
+		}
+	}
+	return recovered;
+}
+
+function collectInvestigatedRegionIds(
+	pkgVerify: PackagedVerificationResult,
+	recovery: RecoveryCoordinationResult,
+	regionKindById: ReadonlyMap<string, CoverageRegion['kind']>,
+): Set<string> {
+	const investigated = new Set<string>();
+	for (const finding of pkgVerify.multiCheckpoint?.earliestFindings ?? []) {
+		if (finding.regionId !== null && regionKindById.has(finding.regionId)) {
+			investigated.add(finding.regionId);
+		}
+	}
+	for (const report of recovery.regionReports) {
+		if (
+			(report.attempts.length > 0 || report.fallback.status !== 'not-needed') &&
+			regionKindById.has(report.regionId)
+		) {
+			investigated.add(report.regionId);
+		}
+	}
+	return investigated;
+}
+
+function collectUnresolvedRegionIds(
+	recovery: RecoveryCoordinationResult,
+	regionKindById: ReadonlyMap<string, CoverageRegion['kind']>,
+): Set<string> {
+	const unresolved = new Set<string>();
+	const resolvedStates = new Set(['verified', 'preserved', 'excluded', 'user-modified']);
+	for (const region of recovery.verified.regions) {
+		if (regionKindById.has(region.id) && !resolvedStates.has(region.disposition.state)) {
+			unresolved.add(region.id);
+		}
+	}
+	return unresolved;
+}
+
+function collectUpstreamResolvedFindingKeys(
+	pkgVerify: PackagedVerificationResult,
+	recoveredAtTransformation: ReadonlySet<string>,
+): Set<string> {
+	const nonTransformationFaultRegions = new Set<string>();
+	const earliestFindings = pkgVerify.multiCheckpoint?.earliestFindings ?? [];
+	for (const finding of earliestFindings) {
+		if (finding.regionId !== null && finding.earliestCheckpoint !== 'transformation') {
+			nonTransformationFaultRegions.add(finding.regionId);
+		}
+	}
+
+	const resolvedKeys = new Set<string>();
+	for (const finding of earliestFindings) {
+		if (
+			finding.regionId !== null &&
+			finding.earliestCheckpoint === 'transformation' &&
+			!nonTransformationFaultRegions.has(finding.regionId) &&
+			recoveredAtTransformation.has(finding.regionId)
+		) {
+			resolvedKeys.add(`${finding.regionId}:${finding.category}`);
+		}
+	}
+	return resolvedKeys;
+}
+
+function removeResolvedPackagingFindings(
+	pkgVerify: PackagedVerificationResult,
+	resolvedFindingKeys: ReadonlySet<string>,
+): PackagedVerificationResult {
+	if (!pkgVerify.verified || resolvedFindingKeys.size === 0) return pkgVerify;
+	return {
+		...pkgVerify,
+		verified: {
+			...pkgVerify.verified,
+			findings: pkgVerify.verified.findings.filter(
+				finding =>
+					finding.regionId === null ||
+					!resolvedFindingKeys.has(`${finding.regionId}:${finding.category}`),
+			),
+		},
+	};
+}
+
+function addRemainingPackagingFindings(
+	findings: NonNullable<PackagedVerificationResult['verified']>['findings'],
+	regionKindById: ReadonlyMap<string, CoverageRegion['kind']>,
+	investigated: Set<string>,
+	unresolved: Set<string>,
+): void {
+	for (const finding of findings) {
+		if (finding.regionId === null || !regionKindById.has(finding.regionId)) continue;
+		investigated.add(finding.regionId);
+		unresolved.add(finding.regionId);
+	}
+}
+
+function incrementFalseAlarmCounts(
+	countsByKind: Map<CoverageRegion['kind'], FalseAlarmCounts>,
+	regionKindById: ReadonlyMap<string, CoverageRegion['kind']>,
+	ids: ReadonlySet<string>,
+	field: 'investigated' | 'unresolved',
+): void {
+	for (const id of ids) {
+		const kind = regionKindById.get(id);
+		const bucket = kind ? countsByKind.get(kind) : undefined;
+		if (bucket) bucket[field] += 1;
+	}
+}
+
+function publicationDecision(
+	decision: ReturnType<typeof evaluatePublicationPolicy>['decision'],
+): ControlOutcome['publicationDecision'] {
+	if (decision === 'publishable') return 'publishable';
+	if (decision === 'draft-only') return 'draft-only';
+	return 'blocked';
+}
+
+function evaluateControlPublication(
+	ctrl: ControlEvaluationInput,
+	recovery: RecoveryCoordinationResult,
+	pkgVerify: PackagedVerificationResult,
+): Pick<ControlOutcome, 'publicationDecision' | 'requiredHumanIntervention'> {
+	const tempDir = mkdtempSync(join(tmpdir(), 'pdf2epub-metrics-ctrl-'));
+	try {
+		const pages = ctrl.workspacePages ?? makeCleanWorkspacePagesForControl(ctrl.inventory);
+		writeControlCoverageWorkspace(tempDir, ctrl, pages, recovery);
+		const evaluation = evaluatePublicationPolicy({
+			inspection: inspectWorkspaceCoverage(tempDir),
+			pages,
+			packagedVerification: pkgVerify,
+		});
+		return {
+			publicationDecision: publicationDecision(evaluation.decision),
+			requiredHumanIntervention: !(
+				evaluation.allowed &&
+				evaluation.decision === 'publishable' &&
+				evaluation.draftNotices.length === 0
+			),
+		};
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+}
+
+function writeControlCoverageWorkspace(
+	tempDir: string,
+	ctrl: ControlEvaluationInput,
+	pages: readonly PageDocument[],
+	recovery: RecoveryCoordinationResult,
+): void {
+	mkdirSync(resolveWorkspacePath(tempDir, 'pages'), { recursive: true });
+	const pageNums = pages.map(p => p.frontmatter.page).sort((a, b) => a - b);
+	writeBookManifest(tempDir, {
+		title: `Control ${ctrl.name}`,
+		author: 'Fixture',
+		language: 'en',
+		sourcePdf: resolveWorkspacePath(tempDir, 'control.pdf'),
+		totalPages: pageNums.length,
+		scannedPages: pageNums,
+		threshold: 0.8,
+		ocrEngine: 'mineru',
+		createdAt: '2026-01-01T00:00:00Z',
+		updatedAt: '2026-01-01T00:00:00Z',
+		stats: {
+			cleanPages: pageNums.length,
+			flaggedPages: 0,
+			reviewedPages: pageNums.length,
+			totalFlaggedBlocks: 0,
+		},
+	});
+	for (const doc of pages) writePageFile(tempDir, doc);
+
+	const manifest: CoverageManifest = {
+		version: 1,
+		pdfSha256: fingerprint(`control-${ctrl.name}`),
+		selectedPages: pageNums,
+		engine: 'mineru',
+		engineVersion: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
+		configSha256: fingerprint('control-config'),
+		verifierVersion: COVERAGE_VERIFIER_VERSION,
+	};
+	initializeCoverage(tempDir, manifest);
+	writeSourceInventory(tempDir, manifest, ctrl.inventory);
+	const manifestSha = manifestFingerprint(manifest);
+	const firstPage = pageNums[0];
+	const selectedPageSet = new Set(pageNums);
+	for (const pageNum of pageNums) {
+		const pageRegions = recovery.verified.regions
+			.filter(r => r.page === pageNum)
+			.map((region, index) => ({
+				id: region.id,
+				order: index,
+				kind: region.kind,
+				bbox: region.bbox,
+				relationships: [],
+				observations: [
+					{
+						source: 'mineru' as const,
+						version: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
+						bbox: region.bbox,
+						text: region.observations[0]?.text ?? '',
+					},
+				],
+				outputs: region.outputs.map(o => ({ location: o.location })),
+				recovery: [],
+				disposition: region.disposition,
+			}));
+		writeCoveragePage(tempDir, manifest, {
+			version: 1,
+			manifestSha256: manifestSha,
+			page: pageNum,
+			checkpoint: 'transformation',
+			contributors: [{ page: pageNum, contentSha256: computePageContentDigest(tempDir, pageNum) }],
+			regions: pageRegions,
+			outputFindings: recovery.verified.outputFindings.filter(finding => {
+				const ownerPage =
+					finding.candidatePage !== undefined && selectedPageSet.has(finding.candidatePage)
+						? finding.candidatePage
+						: firstPage;
+				return ownerPage === pageNum;
+			}),
+		});
+	}
+}
+
+async function evaluateFalseAlarmControl(
+	ctrl: ControlEvaluationInput,
+	noopExecutor: LocalStrategyExecutor,
+	countsByKind: Map<CoverageRegion['kind'], FalseAlarmCounts>,
+): Promise<ControlOutcome> {
+	const { meaningfulRegions, regionKindById } = collectMeaningfulRegionKinds(
+		ctrl.inventory,
+		countsByKind,
+	);
+	const pkgVerify = await verifyPackagedEpub({
+		epub: ctrl.packagingEpub,
+		inventory: ctrl.inventory,
+		upstreamCheckpoints: {
+			extraction: ctrl.extraction,
+			transformation: ctrl.transformation,
+		},
+		...(ctrl.packagingExclusions ? { exclusions: ctrl.packagingExclusions } : {}),
+	});
+	const activeFallback = ctrl.fallback ?? undefined;
+	const recovery = await coordinateLocalRecovery({
+		inventory: ctrl.inventory,
+		checkpoint: 'transformation',
+		input: ctrl.transformation,
+		executor: ctrl.executor ?? noopExecutor,
+		...(activeFallback ? { fallback: activeFallback } : {}),
+	});
+	const recoveredAtTransformation = collectRecoveredTransformationRegions(recovery, regionKindById);
+	const investigatedIds = collectInvestigatedRegionIds(pkgVerify, recovery, regionKindById);
+	const unresolvedIds = collectUnresolvedRegionIds(recovery, regionKindById);
+	const resolvedFindingKeys = collectUpstreamResolvedFindingKeys(
+		pkgVerify,
+		recoveredAtTransformation,
+	);
+	const effectivePkgVerify = removeResolvedPackagingFindings(pkgVerify, resolvedFindingKeys);
+	addRemainingPackagingFindings(
+		effectivePkgVerify.verified?.findings ?? [],
+		regionKindById,
+		investigatedIds,
+		unresolvedIds,
+	);
+	incrementFalseAlarmCounts(countsByKind, regionKindById, investigatedIds, 'investigated');
+	incrementFalseAlarmCounts(countsByKind, regionKindById, unresolvedIds, 'unresolved');
+	const publication = evaluateControlPublication(ctrl, recovery, effectivePkgVerify);
+	return {
+		name: ctrl.name,
+		referenceRegions: meaningfulRegions.length,
+		investigatedRegions: investigatedIds.size,
+		unresolvedRegions: unresolvedIds.size,
+		...publication,
+	};
 }
 
 export async function measureFalseAlarmRates(
@@ -466,245 +792,9 @@ export async function measureFalseAlarmRates(
 	};
 
 	for (const ctrl of controls) {
-		const meaningfulRegions = ctrl.inventory.regions.filter(r => r.excluded === undefined);
-		const regionKindById = new Map<string, CoverageRegion['kind']>();
-		for (const r of meaningfulRegions) {
-			regionKindById.set(r.id, r.kind);
-			const bucket = countsByKind.get(r.kind);
-			if (bucket) bucket.ref += 1;
-		}
-
-		// 1) Run extraction + transformation + packaging verification together
-		const pkgVerify = await verifyPackagedEpub({
-			epub: ctrl.packagingEpub,
-			inventory: ctrl.inventory,
-			upstreamCheckpoints: {
-				extraction: ctrl.extraction,
-				transformation: ctrl.transformation,
-			},
-			...(ctrl.packagingExclusions ? { exclusions: ctrl.packagingExclusions } : {}),
-		});
-
-		// 2) Run recovery coordinator on transformation checkpoint.
-		//    Do NOT inject a synthetic fallback handler by default — callers simulating fallback
-		//    integration pass `ctrl.fallback` explicitly so real unresolved false alarms are never masked.
-		const activeFallback = ctrl.fallback ?? undefined;
-		const recoveryRes = await coordinateLocalRecovery({
-			inventory: ctrl.inventory,
-			checkpoint: 'transformation',
-			input: ctrl.transformation,
-			executor: ctrl.executor ?? noopExecutor,
-			...(activeFallback ? { fallback: activeFallback } : {}),
-		});
-
-		// Regions that were ACTUALLY recovered (via local retry or explicit fallback) at transformation
-		const recoveredAtTransformation = new Set<string>();
-		for (const rep of recoveryRes.regionReports) {
-			if (
-				regionKindById.has(rep.regionId) &&
-				(rep.finalState === 'verified' || rep.finalState === 'preserved')
-			) {
-				recoveredAtTransformation.add(rep.regionId);
-			}
-		}
-
-		// Count REGIONS (never attempts!) unnecessarily investigated or still unresolved after recovery
-		const investigatedIds = new Set<string>();
-		for (const f of pkgVerify.multiCheckpoint?.earliestFindings ?? []) {
-			if (f.regionId !== null && regionKindById.has(f.regionId)) {
-				investigatedIds.add(f.regionId);
-			}
-		}
-		for (const rep of recoveryRes.regionReports) {
-			if (
-				(rep.attempts.length > 0 || rep.fallback.status !== 'not-needed') &&
-				regionKindById.has(rep.regionId)
-			) {
-				investigatedIds.add(rep.regionId);
-			}
-		}
-
-		const unresolvedIds = new Set<string>();
-		for (const reg of recoveryRes.verified.regions) {
-			if (
-				regionKindById.has(reg.id) &&
-				reg.disposition.state !== 'verified' &&
-				reg.disposition.state !== 'preserved' &&
-				reg.disposition.state !== 'excluded' &&
-				reg.disposition.state !== 'user-modified'
-			) {
-				unresolvedIds.add(reg.id);
-			}
-		}
-
-		// Only filter pre-recovery packaging findings for `(regionId, category)` pairs whose earliest
-		// failure was strictly at `transformation` (with NO extraction/packaging failure on that region)
-		// AND that were actually recovered at `transformation`.
-		const nonTransformationFaultRegions = new Set<string>();
-		for (const f of pkgVerify.multiCheckpoint?.earliestFindings ?? []) {
-			if (f.regionId !== null && f.earliestCheckpoint !== 'transformation') {
-				nonTransformationFaultRegions.add(f.regionId);
-			}
-		}
-		const upstreamResolvedFindingKeys = new Set<string>();
-		for (const f of pkgVerify.multiCheckpoint?.earliestFindings ?? []) {
-			if (
-				f.regionId !== null &&
-				f.earliestCheckpoint === 'transformation' &&
-				!nonTransformationFaultRegions.has(f.regionId) &&
-				recoveredAtTransformation.has(f.regionId)
-			) {
-				upstreamResolvedFindingKeys.add(`${f.regionId}:${f.category}`);
-			}
-		}
-		const remainingPkgFindings = (pkgVerify.verified?.findings ?? []).filter(
-			f => f.regionId === null || !upstreamResolvedFindingKeys.has(`${f.regionId}:${f.category}`),
-		);
-		for (const f of remainingPkgFindings) {
-			if (f.regionId !== null && regionKindById.has(f.regionId)) {
-				investigatedIds.add(f.regionId);
-				unresolvedIds.add(f.regionId);
-			}
-		}
-
-		const effectivePkgVerify =
-			pkgVerify.verified && upstreamResolvedFindingKeys.size > 0
-				? {
-						...pkgVerify,
-						verified: {
-							...pkgVerify.verified,
-							findings: remainingPkgFindings,
-						},
-					}
-				: pkgVerify;
-
-		for (const id of investigatedIds) {
-			const kind = regionKindById.get(id);
-			if (kind) {
-				const b = countsByKind.get(kind);
-				if (b) b.investigated += 1;
-			}
-		}
-		for (const id of unresolvedIds) {
-			const kind = regionKindById.get(id);
-			if (kind) {
-				const b = countsByKind.get(kind);
-				if (b) b.unresolved += 1;
-			}
-		}
-
-		// 4) Run end-to-end publication policy evaluation on a temporary coverage workspace
-		const tempDir = mkdtempSync(join(tmpdir(), 'pdf2epub-metrics-ctrl-'));
-		let decision: 'publishable' | 'draft-only' | 'blocked' = 'blocked';
-		let needsHuman = true;
-		try {
-			mkdirSync(join(tempDir, 'pages'), { recursive: true });
-			const pages = ctrl.workspacePages ?? makeCleanWorkspacePagesForControl(ctrl.inventory);
-			const pageNums = pages.map(p => p.frontmatter.page).sort((a, b) => a - b);
-			writeBookManifest(tempDir, {
-				title: `Control ${ctrl.name}`,
-				author: 'Fixture',
-				language: 'en',
-				sourcePdf: '/tmp/control.pdf',
-				totalPages: pageNums.length,
-				scannedPages: pageNums,
-				threshold: 0.8,
-				ocrEngine: 'mineru',
-				createdAt: '2026-01-01T00:00:00Z',
-				updatedAt: '2026-01-01T00:00:00Z',
-				stats: {
-					cleanPages: pageNums.length,
-					flaggedPages: 0,
-					reviewedPages: pageNums.length,
-					totalFlaggedBlocks: 0,
-				},
-			});
-			for (const doc of pages) writePageFile(tempDir, doc);
-
-			const manifest: CoverageManifest = {
-				version: 1,
-				pdfSha256: fingerprint(`control-${ctrl.name}`),
-				selectedPages: pageNums,
-				engine: 'mineru',
-				engineVersion: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
-				configSha256: fingerprint('control-config'),
-				verifierVersion: COVERAGE_VERIFIER_VERSION,
-			};
-			initializeCoverage(tempDir, manifest);
-			writeSourceInventory(tempDir, manifest, ctrl.inventory);
-			const manifestSha = manifestFingerprint(manifest);
-
-			const firstPage = pageNums[0];
-			const selectedPageSet = new Set(pageNums);
-			for (const pageNum of pageNums) {
-				const pageRegions = recoveryRes.verified.regions
-					.filter(r => r.page === pageNum)
-					.map((r, idx) => ({
-						id: r.id,
-						order: idx,
-						kind: r.kind,
-						bbox: r.bbox,
-						relationships: [],
-						observations: [
-							{
-								source: 'mineru' as const,
-								version: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
-								bbox: r.bbox,
-								text: r.observations[0]?.text ?? '',
-							},
-						],
-						outputs: r.outputs.map(o => ({ location: o.location })),
-						recovery: [],
-						disposition: r.disposition,
-					}));
-				writeCoveragePage(tempDir, manifest, {
-					version: 1,
-					manifestSha256: manifestSha,
-					page: pageNum,
-					checkpoint: 'transformation',
-					contributors: [
-						{ page: pageNum, contentSha256: computePageContentDigest(tempDir, pageNum) },
-					],
-					regions: pageRegions,
-					outputFindings: recoveryRes.verified.outputFindings.filter(f => {
-						const ownerPage =
-							f.candidatePage !== undefined && selectedPageSet.has(f.candidatePage)
-								? f.candidatePage
-								: firstPage;
-						return ownerPage === pageNum;
-					}),
-				});
-			}
-
-			const evalRes = evaluatePublicationPolicy({
-				inspection: inspectWorkspaceCoverage(tempDir),
-				pages,
-				packagedVerification: effectivePkgVerify,
-			});
-			decision =
-				evalRes.decision === 'publishable'
-					? 'publishable'
-					: evalRes.decision === 'draft-only'
-						? 'draft-only'
-						: 'blocked';
-			needsHuman = !(
-				evalRes.allowed &&
-				evalRes.decision === 'publishable' &&
-				evalRes.draftNotices.length === 0
-			);
-		} finally {
-			rmSync(tempDir, { recursive: true, force: true });
-		}
-
-		if (needsHuman) unnecessaryHumanInterventions += 1;
-		controlOutcomes.push({
-			name: ctrl.name,
-			referenceRegions: meaningfulRegions.length,
-			investigatedRegions: investigatedIds.size,
-			unresolvedRegions: unresolvedIds.size,
-			publicationDecision: decision,
-			requiredHumanIntervention: needsHuman,
-		});
+		const outcome = await evaluateFalseAlarmControl(ctrl, noopExecutor, countsByKind);
+		if (outcome.requiredHumanIntervention) unnecessaryHumanInterventions += 1;
+		controlOutcomes.push(outcome);
 	}
 
 	const perKind: PerKindFalseAlarmMetric[] = [];
@@ -888,6 +978,12 @@ export type OverheadBenchmarkOptions = {
 	verificationIncludesBaseline?: boolean;
 	/** Optional exceptional recovery workload timed separately from ordinary checks. */
 	runRecovery?: () => Promise<void> | void;
+	/** Optional active probes for temporary disk use while each phase is running. */
+	sampleBaselineTempDiskBytes?: () => number;
+	sampleVerificationTempDiskBytes?: () => number;
+	sampleRecoveryTempDiskBytes?: () => number;
+	/** Interval for active memory and temporary-disk sampling; defaults to 10ms. */
+	resourceSamplingIntervalMs?: number;
 	maxBufferBytes?: number;
 };
 
@@ -919,6 +1015,195 @@ export type OverheadBenchmarkReport = {
 	unmetTargets: string[];
 };
 
+type PhaseMemoryTracker = {
+	sample: () => void;
+	metrics: PhaseMemoryMetrics;
+};
+
+type BenchmarkTotals = {
+	baselineTotalMs: number;
+	verificationOnTotalMs: number;
+	checkTotalMs: number;
+	peakRenderBufferBytes: number | null;
+	baselineTempDiskBytes: number;
+	tempDiskBytes: number;
+	coverageStoreBytes: number;
+};
+
+function trackPhaseMemory(): PhaseMemoryTracker {
+	const metrics: PhaseMemoryMetrics = { peakRssBytes: 0, peakHeapUsedBytes: 0 };
+	return {
+		metrics,
+		sample: () => {
+			const memory = process.memoryUsage();
+			metrics.peakRssBytes = Math.max(metrics.peakRssBytes, memory.rss);
+			metrics.peakHeapUsedBytes = Math.max(metrics.peakHeapUsedBytes, memory.heapUsed);
+		},
+	};
+}
+
+async function warmUpBenchmark(
+	options: OverheadBenchmarkOptions,
+	iterations: number,
+): Promise<void> {
+	for (let i = 0; i < iterations; i++) {
+		await options.runBaseline();
+		await options.runOrdinaryChecks();
+		await options.runRecovery?.();
+	}
+}
+
+function initialBenchmarkTotals(): BenchmarkTotals {
+	return {
+		baselineTotalMs: 0,
+		verificationOnTotalMs: 0,
+		checkTotalMs: 0,
+		peakRenderBufferBytes: null,
+		baselineTempDiskBytes: 0,
+		tempDiskBytes: 0,
+		coverageStoreBytes: 0,
+	};
+}
+
+async function measureBenchmarkIteration(
+	options: OverheadBenchmarkOptions,
+	includesBaseline: boolean,
+	baseMemory: PhaseMemoryTracker,
+	verificationMemory: PhaseMemoryTracker,
+	totals: BenchmarkTotals,
+): Promise<void> {
+	const samplingIntervalMs = Math.max(1, options.resourceSamplingIntervalMs ?? 10);
+	const baselineStart = performance.now();
+	const baselineMeasurement = await sampleBenchmarkOperation(
+		options.runBaseline,
+		baseMemory,
+		options.sampleBaselineTempDiskBytes,
+		samplingIntervalMs,
+	);
+	const baselineMs = performance.now() - baselineStart;
+	totals.baselineTotalMs += baselineMs;
+	totals.baselineTempDiskBytes = Math.max(
+		totals.baselineTempDiskBytes,
+		baselineMeasurement.peakTempDiskBytes,
+		baselineMeasurement.result?.tempDiskBytes ?? 0,
+	);
+
+	const verificationStart = performance.now();
+	let checkStart = 0;
+	const verificationMeasurement = await sampleBenchmarkOperation(
+		async () => {
+			if (!includesBaseline) await options.runBaseline();
+			checkStart = performance.now();
+			return options.runOrdinaryChecks();
+		},
+		verificationMemory,
+		options.sampleVerificationTempDiskBytes,
+		samplingIntervalMs,
+	);
+	const verificationMs = performance.now() - verificationStart;
+	totals.verificationOnTotalMs += verificationMs;
+	totals.checkTotalMs +=
+		verificationMeasurement.result.checkTimeMs ??
+		(includesBaseline ? Math.max(0, verificationMs - baselineMs) : performance.now() - checkStart);
+	updateBenchmarkResourceTotals(
+		totals,
+		verificationMeasurement.result,
+		verificationMeasurement.peakTempDiskBytes,
+	);
+}
+
+function updateBenchmarkResourceTotals(
+	totals: BenchmarkTotals,
+	result: Awaited<ReturnType<OverheadBenchmarkOptions['runOrdinaryChecks']>>,
+	peakTempDiskBytes: number,
+): void {
+	if (result.peakBufferBytes !== undefined) {
+		totals.peakRenderBufferBytes =
+			totals.peakRenderBufferBytes === null
+				? result.peakBufferBytes
+				: Math.max(totals.peakRenderBufferBytes, result.peakBufferBytes);
+	}
+	totals.tempDiskBytes = Math.max(
+		totals.tempDiskBytes,
+		peakTempDiskBytes,
+		result.tempDiskBytes ?? 0,
+	);
+	if (result.coverageStoreBytes !== undefined) {
+		totals.coverageStoreBytes = Math.max(totals.coverageStoreBytes, result.coverageStoreBytes);
+	}
+}
+
+async function measureBenchmarkRecovery(
+	runRecovery: OverheadBenchmarkOptions['runRecovery'],
+	iterations: number,
+	recoveryMemory: PhaseMemoryTracker,
+	tempDiskSampler: OverheadBenchmarkOptions['sampleRecoveryTempDiskBytes'],
+	samplingIntervalMs: number,
+	totals: BenchmarkTotals,
+): Promise<number> {
+	if (!runRecovery) return 0;
+	const start = performance.now();
+	for (let i = 0; i < iterations; i++) {
+		const measurement = await sampleBenchmarkOperation(
+			runRecovery,
+			recoveryMemory,
+			tempDiskSampler,
+			samplingIntervalMs,
+		);
+		totals.tempDiskBytes = Math.max(totals.tempDiskBytes, measurement.peakTempDiskBytes);
+	}
+	return (performance.now() - start) / iterations;
+}
+
+async function sampleBenchmarkOperation<Result>(
+	operation: () => Promise<Result> | Result,
+	memory: PhaseMemoryTracker,
+	tempDiskSampler: (() => number) | undefined,
+	intervalMs: number,
+): Promise<{ result: Result; peakTempDiskBytes: number }> {
+	let peakTempDiskBytes = 0;
+	const sample = () => {
+		memory.sample();
+		if (tempDiskSampler) {
+			peakTempDiskBytes = Math.max(peakTempDiskBytes, tempDiskSampler());
+		}
+	};
+	sample();
+	const timer = setInterval(sample, intervalMs);
+	timer.unref();
+	try {
+		const result = await operation();
+		sample();
+		return { result, peakTempDiskBytes };
+	} finally {
+		clearInterval(timer);
+	}
+}
+
+function benchmarkUnmetTargets(
+	options: OverheadBenchmarkOptions,
+	wallTimeTargetMet: boolean,
+	addedWallRatio: number | null,
+	renderBuffersBounded: boolean | null,
+	peakRenderBufferBytes: number | null,
+	maxRenderBufferBytes: number,
+	targetAddedWallRatio: number,
+): string[] {
+	const unmetTargets: string[] = [];
+	if (!wallTimeTargetMet) {
+		const percentage = addedWallRatio === null ? 'N/A' : `${(addedWallRatio * 100).toFixed(1)}%`;
+		unmetTargets.push(
+			`Added wall time (${percentage}) exceeded ${(targetAddedWallRatio * 100).toFixed(0)}% target on workload "${options.workloadName}" (reported honestly without relaxing fidelity checks).`,
+		);
+	}
+	if (renderBuffersBounded === false) {
+		unmetTargets.push(
+			`Peak render buffer (${peakRenderBufferBytes} bytes) exceeded cap (${maxRenderBufferBytes} bytes).`,
+		);
+	}
+	return unmetTargets;
+}
+
 /**
  * Compare identical workloads on the same machine: verification off vs on.
  * Interleaves baseline and verification-ON iterations to reduce JIT/cache bias,
@@ -935,123 +1220,50 @@ export async function benchmarkCoverageOverhead(
 	const maxRenderBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
 	const includesBaseline = Boolean(options.verificationIncludesBaseline);
 
-	for (let i = 0; i < warmupIterations; i++) {
-		await options.runBaseline();
-		await options.runOrdinaryChecks();
-		if (options.runRecovery) await options.runRecovery();
-	}
-
-	const trackPhaseMemory = (): { sample: () => void; metrics: PhaseMemoryMetrics } => {
-		const metrics: PhaseMemoryMetrics = { peakRssBytes: 0, peakHeapUsedBytes: 0 };
-		return {
-			metrics,
-			sample: () => {
-				const m = process.memoryUsage();
-				if (m.rss > metrics.peakRssBytes) metrics.peakRssBytes = m.rss;
-				if (m.heapUsed > metrics.peakHeapUsedBytes) metrics.peakHeapUsedBytes = m.heapUsed;
-			},
-		};
-	};
-
-	const baseMem = trackPhaseMemory();
-	const onMem = trackPhaseMemory();
-	const recMem = trackPhaseMemory();
-
-	let baselineTotalMs = 0;
-	let verificationOnTotalMs = 0;
-	let checkTotalMs = 0;
-	let peakRenderBufferBytes: number | null = null;
-	let baselineTempDiskBytes = 0;
-	let tempDiskBytes = 0;
-	let coverageStoreBytes = 0;
-
-	// Interleave OFF and ON iterations so JIT/cache effects are balanced across both arms
+	await warmUpBenchmark(options, warmupIterations);
+	const baseMemory = trackPhaseMemory();
+	const verificationMemory = trackPhaseMemory();
+	const recoveryMemory = trackPhaseMemory();
+	const totals = initialBenchmarkTotals();
 	for (let i = 0; i < iterations; i++) {
-		// Arm A: verification OFF
-		baseMem.sample();
-		const baseStart = performance.now();
-		const baseRes = await options.runBaseline();
-		const iterBaseMs = performance.now() - baseStart;
-		baselineTotalMs += iterBaseMs;
-		baseMem.sample();
-		if (
-			baseRes &&
-			baseRes.tempDiskBytes !== undefined &&
-			baseRes.tempDiskBytes > baselineTempDiskBytes
-		) {
-			baselineTempDiskBytes = baseRes.tempDiskBytes;
-		}
-
-		// Arm B: verification ON
-		onMem.sample();
-		const onStart = performance.now();
-		if (!includesBaseline) {
-			await options.runBaseline();
-		}
-		const checkStart = performance.now();
-		const checkResult = await options.runOrdinaryChecks();
-		const iterOnMs = performance.now() - onStart;
-		const measuredCheckMs =
-			checkResult.checkTimeMs ??
-			(includesBaseline ? Math.max(0, iterOnMs - iterBaseMs) : performance.now() - checkStart);
-		verificationOnTotalMs += iterOnMs;
-		checkTotalMs += measuredCheckMs;
-		onMem.sample();
-
-		if (checkResult.peakBufferBytes !== undefined) {
-			peakRenderBufferBytes =
-				peakRenderBufferBytes === null
-					? checkResult.peakBufferBytes
-					: Math.max(peakRenderBufferBytes, checkResult.peakBufferBytes);
-		}
-		if (checkResult.tempDiskBytes !== undefined && checkResult.tempDiskBytes > tempDiskBytes) {
-			tempDiskBytes = checkResult.tempDiskBytes;
-		}
-		if (
-			checkResult.coverageStoreBytes !== undefined &&
-			checkResult.coverageStoreBytes > coverageStoreBytes
-		) {
-			coverageStoreBytes = checkResult.coverageStoreBytes;
-		}
+		await measureBenchmarkIteration(
+			options,
+			includesBaseline,
+			baseMemory,
+			verificationMemory,
+			totals,
+		);
 	}
+	const baselineWallMs = totals.baselineTotalMs / iterations;
+	const verificationOnWallMs = totals.verificationOnTotalMs / iterations;
+	const checkTimeMs = totals.checkTotalMs / iterations;
+	const recoveryTimeMs = await measureBenchmarkRecovery(
+		options.runRecovery,
+		iterations,
+		recoveryMemory,
+		options.sampleRecoveryTempDiskBytes,
+		Math.max(1, options.resourceSamplingIntervalMs ?? 10),
+		totals,
+	);
+	const verificationIncludingRecoveryMs = verificationOnWallMs + recoveryTimeMs;
 
-	const baselineWallMs = baselineTotalMs / iterations;
-	const verificationOnWallMs = verificationOnTotalMs / iterations;
-	const checkTimeMs = checkTotalMs / iterations;
-
-	// Exceptional recovery timed separately (never mixed into ordinary check time)
-	let recoveryTimeMs = 0;
-	if (options.runRecovery) {
-		recMem.sample();
-		const recStart = performance.now();
-		for (let i = 0; i < iterations; i++) {
-			await options.runRecovery();
-			recMem.sample();
-		}
-		recoveryTimeMs = (performance.now() - recStart) / iterations;
-	}
-
-	const netWallDeltaMs = verificationOnWallMs - baselineWallMs;
-	// Never mask positive ordinary check time behind baseline noise/drift
-	const addedWallMs = Math.max(checkTimeMs, netWallDeltaMs);
+	const netWallDeltaMs = verificationIncludingRecoveryMs - baselineWallMs;
+	const addedWallMs = Math.max(checkTimeMs + recoveryTimeMs, netWallDeltaMs);
 	const addedWallRatio = baselineWallMs > 0 ? addedWallMs / baselineWallMs : null;
-	const wallTimeTargetMet =
-		addedWallRatio !== null ? addedWallRatio <= targetAddedWallRatio : false;
+	const wallTimeTargetMet = addedWallRatio !== null && addedWallRatio <= targetAddedWallRatio;
 	const renderBuffersBounded =
-		peakRenderBufferBytes === null ? null : peakRenderBufferBytes <= maxRenderBufferBytes;
-
-	const unmetTargets: string[] = [];
-	if (!wallTimeTargetMet) {
-		const pct = addedWallRatio !== null ? `${(addedWallRatio * 100).toFixed(1)}%` : 'N/A';
-		unmetTargets.push(
-			`Added wall time (${pct}) exceeded ${(targetAddedWallRatio * 100).toFixed(0)}% target on workload "${options.workloadName}" (reported honestly without relaxing fidelity checks).`,
-		);
-	}
-	if (renderBuffersBounded === false) {
-		unmetTargets.push(
-			`Peak render buffer (${peakRenderBufferBytes} bytes) exceeded cap (${maxRenderBufferBytes} bytes).`,
-		);
-	}
+		totals.peakRenderBufferBytes === null
+			? null
+			: totals.peakRenderBufferBytes <= maxRenderBufferBytes;
+	const unmetTargets = benchmarkUnmetTargets(
+		options,
+		wallTimeTargetMet,
+		addedWallRatio,
+		renderBuffersBounded,
+		totals.peakRenderBufferBytes,
+		maxRenderBufferBytes,
+		targetAddedWallRatio,
+	);
 
 	return {
 		workloadName: options.workloadName,
@@ -1059,24 +1271,30 @@ export async function benchmarkCoverageOverhead(
 		baselineWallMs,
 		checkTimeMs,
 		recoveryTimeMs,
-		verificationOnWallMs,
+		verificationOnWallMs: verificationIncludingRecoveryMs,
 		netWallDeltaMs,
 		addedWallMs,
 		addedWallRatio,
 		targetAddedWallRatio,
 		wallTimeTargetMet,
 		memoryByPhase: {
-			baseline: baseMem.metrics,
-			verificationOn: onMem.metrics,
-			recovery: recMem.metrics,
+			baseline: baseMemory.metrics,
+			verificationOn: verificationMemory.metrics,
+			recovery: recoveryMemory.metrics,
 		},
-		peakRssBytes: onMem.metrics.peakRssBytes,
-		peakHeapUsedBytes: onMem.metrics.peakHeapUsedBytes,
-		baselineTempDiskBytes,
-		tempDiskBytes,
-		coverageStoreBytes,
+		peakRssBytes: Math.max(
+			verificationMemory.metrics.peakRssBytes,
+			recoveryMemory.metrics.peakRssBytes,
+		),
+		peakHeapUsedBytes: Math.max(
+			verificationMemory.metrics.peakHeapUsedBytes,
+			recoveryMemory.metrics.peakHeapUsedBytes,
+		),
+		baselineTempDiskBytes: totals.baselineTempDiskBytes,
+		tempDiskBytes: totals.tempDiskBytes,
+		coverageStoreBytes: totals.coverageStoreBytes,
 		maxRenderBufferBytes,
-		peakRenderBufferBytes,
+		peakRenderBufferBytes: totals.peakRenderBufferBytes,
 		renderBuffersBounded,
 		unmetTargets,
 	};
@@ -1105,7 +1323,7 @@ export async function verifyEnforcementEnabled(): Promise<EnforcementCheckReport
 	let rejectsMissingFallbackExemption = false;
 
 	try {
-		mkdirSync(join(tempDir, 'pages'), { recursive: true });
+		mkdirSync(resolveWorkspacePath(tempDir, 'pages'), { recursive: true });
 		const makeProbePage = (status: PageDocument['frontmatter']['status']): PageDocument => ({
 			frontmatter: {
 				page: 1,
@@ -1138,7 +1356,7 @@ export async function verifyEnforcementEnabled(): Promise<EnforcementCheckReport
 			title: 'Enforcement Probe',
 			author: 'Probe',
 			language: 'en',
-			sourcePdf: '/tmp/probe.pdf',
+			sourcePdf: resolveWorkspacePath(tempDir, 'probe.pdf'),
 			totalPages: 1,
 			scannedPages: [1],
 			threshold: 0.8,
@@ -1348,94 +1566,104 @@ export function collectQualificationEnvironment(options?: {
 	};
 }
 
+function formatInventoryAuditSection(report: CoverageQualificationReport): string[] {
+	const inventory = report.inventoryAudit;
+	const annotated = inventory.referenceMeaningfulRegions + inventory.excludedNoiseRegions;
+	return [
+		`[2] Independent inventory audit: ${inventory.matchedRegions}/${annotated} annotated regions matched (${inventory.referenceMeaningfulRegions} meaningful, ${inventory.excludedNoiseRegions} noise), ${inventory.observedCriticalMisses} observed critical miss(es), ${inventory.extraRegions} extra across ${inventory.booksAudited} book(s) / ${inventory.pagesAudited} page(s)`,
+	];
+}
+
+function formatInjectedFailureSection(report: CoverageQualificationReport): string[] {
+	const injected = report.injectedFailures;
+	const checkpointLines = (['extraction', 'transformation', 'packaging'] as const)
+		.map(checkpoint => {
+			const counts = injected.byCheckpoint[checkpoint];
+			if (!counts) return '';
+			return `    - ${checkpoint}: ${counts.detected}/${counts.total} detected (${counts.misses} miss(es))`;
+		})
+		.filter(Boolean);
+	return [
+		`[3] Injected critical failures: ${injected.detectedCount}/${injected.totalScenarios} detected (${injected.observedCriticalMisses} observed critical miss(es))`,
+		...checkpointLines,
+	];
+}
+
+function formatFalseAlarmSection(report: CoverageQualificationReport): string[] {
+	const falseAlarms = report.falseAlarms;
+	const investigationCeiling = (falseAlarms.ceilings.investigation * 100).toFixed(0);
+	const unresolvedCeiling = (falseAlarms.ceilings.unresolved * 100).toFixed(0);
+	const kindLines = falseAlarms.perKind.map(row => {
+		if (row.absent) return `    - ${row.kind.padEnd(11)}: absent (0/0)`;
+		const investigation = ((row.investigationRate ?? 0) * 100).toFixed(1);
+		const unresolved = ((row.unresolvedRate ?? 0) * 100).toFixed(1);
+		return `    - ${row.kind.padEnd(11)}: investigated=${row.unnecessarilyInvestigated}/${row.referenceCount} (${investigation}%), unresolved=${row.incorrectlyUnresolved}/${row.referenceCount} (${unresolved}%)`;
+	});
+	return [
+		`[4] Per-kind false alarms (ceilings: investigation <= ${investigationCeiling}%, unresolved <= ${unresolvedCeiling}%; unnecessary human interventions=${falseAlarms.unnecessaryHumanInterventions}):`,
+		...kindLines,
+		`    Absent categories: ${falseAlarms.absentKinds.join(', ') || 'none'}`,
+	];
+}
+
+function formatRenderBufferSection(report: CoverageQualificationReport): string[] {
+	const render = report.renderBufferBound;
+	const status = render.bounded && render.allPagesOk ? 'BOUNDED (PASS)' : 'UNBOUNDED (FAIL)';
+	return [
+		`[5] Render buffer bound: peak=${render.peakBufferBytes} bytes <= cap=${render.maxBufferBytes} bytes (unbounded book=${render.unboundedBookBytes} bytes across ${render.pagesSimulated} page(s)) -> ${status}`,
+	];
+}
+
+function formatOverheadSection(report: CoverageQualificationReport): string[] {
+	const overhead = report.overhead;
+	const addedPercentage =
+		overhead.addedWallRatio === null ? 'N/A' : `${(overhead.addedWallRatio * 100).toFixed(1)}%`;
+	return [
+		`[6] Resource overhead (${overhead.workloadName}, ${overhead.iterations} iter): baseline=${overhead.baselineWallMs.toFixed(2)}ms, on=${overhead.verificationOnWallMs.toFixed(2)}ms, check=${overhead.checkTimeMs.toFixed(2)}ms, recovery=${overhead.recoveryTimeMs.toFixed(2)}ms, added=${addedPercentage} (target <= ${(overhead.targetAddedWallRatio * 100).toFixed(0)}%: ${overhead.wallTimeTargetMet ? 'MET' : 'UNMET'})`,
+		`    Memory: baselineRSS=${(overhead.memoryByPhase.baseline.peakRssBytes / (1024 * 1024)).toFixed(1)} MiB, onRSS=${(overhead.memoryByPhase.verificationOn.peakRssBytes / (1024 * 1024)).toFixed(1)} MiB, peakHeap=${(overhead.peakHeapUsedBytes / (1024 * 1024)).toFixed(1)} MiB | Temp disk: ${overhead.tempDiskBytes} bytes (baseline=${overhead.baselineTempDiskBytes} bytes) | Coverage store: ${overhead.coverageStoreBytes} bytes | Peak render buffer: ${overhead.peakRenderBufferBytes ?? 'unmeasured'} bytes`,
+	];
+}
+
+function formatUnmetTargetSection(report: CoverageQualificationReport): string[] {
+	return report.unmetTargets.length === 0
+		? []
+		: [
+				'',
+				'[!] Tracked unmet targets (fidelity checks NOT relaxed):',
+				...report.unmetTargets.map(target => `    - ${target}`),
+			];
+}
+
 export function formatQualificationReport(report: CoverageQualificationReport): string {
-	const lines: string[] = [];
 	const env = report.environment;
-	lines.push('=== pdf2epub Coverage Qualification & Overhead Report ===');
-	lines.push(
+	const modelVersions = Object.entries(env.modelVersions)
+		.map(([key, value]) => `${key}=${value}`)
+		.join(', ');
+	return [
+		'=== pdf2epub Coverage Qualification & Overhead Report ===',
 		`Scope: ${report.scope} | pdf2epub=${env.pdf2epubVersion} | node=${env.nodeVersion} (${env.platform}/${env.arch}) | inventory=${env.inventoryVersion} | verifier=${env.verifierVersion}`,
-	);
-	lines.push(
-		`Models: ${Object.entries(env.modelVersions)
-			.map(([k, v]) => `${k}=${v}`)
-			.join(', ')}`,
-	);
-	lines.push('');
-
-	lines.push(
+		`Models: ${modelVersions}`,
+		'',
 		`[1] Mandatory enforcement: ${report.enforcement.enforcementEnabled ? 'ENABLED (PASS)' : 'DISABLED (FAIL)'}`,
-	);
-	for (const d of report.enforcement.details) {
-		lines.push(`    - ${d}`);
-	}
-	lines.push('');
-
-	const inv = report.inventoryAudit;
-	const invTotalAnnotated = inv.referenceMeaningfulRegions + inv.excludedNoiseRegions;
-	lines.push(
-		`[2] Independent inventory audit: ${inv.matchedRegions}/${invTotalAnnotated} annotated regions matched (${inv.referenceMeaningfulRegions} meaningful, ${inv.excludedNoiseRegions} noise), ${inv.observedCriticalMisses} observed critical miss(es), ${inv.extraRegions} extra across ${inv.booksAudited} book(s) / ${inv.pagesAudited} page(s)`,
-	);
-	lines.push('');
-
-	const inj = report.injectedFailures;
-	lines.push(
-		`[3] Injected critical failures: ${inj.detectedCount}/${inj.totalScenarios} detected (${inj.observedCriticalMisses} observed critical miss(es))`,
-	);
-	for (const cp of ['extraction', 'transformation', 'packaging'] as const) {
-		const c = inj.byCheckpoint[cp];
-		if (!c) continue;
-		lines.push(`    - ${cp}: ${c.detected}/${c.total} detected (${c.misses} miss(es))`);
-	}
-	lines.push('');
-
-	const fa = report.falseAlarms;
-	lines.push(
-		`[4] Per-kind false alarms (ceilings: investigation <= ${(fa.ceilings.investigation * 100).toFixed(0)}%, unresolved <= ${(fa.ceilings.unresolved * 100).toFixed(0)}%; unnecessary human interventions=${fa.unnecessaryHumanInterventions}):`,
-	);
-	for (const row of fa.perKind) {
-		if (row.absent) {
-			lines.push(`    - ${row.kind.padEnd(11)}: absent (0/0)`);
-		} else {
-			const invPct = ((row.investigationRate ?? 0) * 100).toFixed(1);
-			const unresPct = ((row.unresolvedRate ?? 0) * 100).toFixed(1);
-			lines.push(
-				`    - ${row.kind.padEnd(11)}: investigated=${row.unnecessarilyInvestigated}/${row.referenceCount} (${invPct}%), unresolved=${row.incorrectlyUnresolved}/${row.referenceCount} (${unresPct}%)`,
-			);
-		}
-	}
-	lines.push(`    Absent categories: ${fa.absentKinds.join(', ') || 'none'}`);
-	lines.push('');
-
-	const rb = report.renderBufferBound;
-	lines.push(
-		`[5] Render buffer bound: peak=${rb.peakBufferBytes} bytes <= cap=${rb.maxBufferBytes} bytes (unbounded book=${rb.unboundedBookBytes} bytes across ${rb.pagesSimulated} page(s)) -> ${rb.bounded && rb.allPagesOk ? 'BOUNDED (PASS)' : 'UNBOUNDED (FAIL)'}`,
-	);
-	lines.push('');
-
-	const oh = report.overhead;
-	const addedPct = oh.addedWallRatio !== null ? `${(oh.addedWallRatio * 100).toFixed(1)}%` : 'N/A';
-	lines.push(
-		`[6] Resource overhead (${oh.workloadName}, ${oh.iterations} iter): baseline=${oh.baselineWallMs.toFixed(2)}ms, on=${oh.verificationOnWallMs.toFixed(2)}ms, check=${oh.checkTimeMs.toFixed(2)}ms, recovery=${oh.recoveryTimeMs.toFixed(2)}ms, added=${addedPct} (target <= ${(oh.targetAddedWallRatio * 100).toFixed(0)}%: ${oh.wallTimeTargetMet ? 'MET' : 'UNMET'})`,
-	);
-	lines.push(
-		`    Memory: baselineRSS=${(oh.memoryByPhase.baseline.peakRssBytes / (1024 * 1024)).toFixed(1)} MiB, onRSS=${(oh.memoryByPhase.verificationOn.peakRssBytes / (1024 * 1024)).toFixed(1)} MiB, peakHeap=${(oh.peakHeapUsedBytes / (1024 * 1024)).toFixed(1)} MiB | Temp disk: ${oh.tempDiskBytes} bytes (baseline=${oh.baselineTempDiskBytes} bytes) | Coverage store: ${oh.coverageStoreBytes} bytes | Peak render buffer: ${oh.peakRenderBufferBytes ?? 'unmeasured'} bytes`,
-	);
-
-	if (report.unmetTargets.length > 0) {
-		lines.push('');
-		lines.push('[!] Tracked unmet targets (fidelity checks NOT relaxed):');
-		for (const u of report.unmetTargets) {
-			lines.push(`    - ${u}`);
-		}
-	}
-
-	lines.push('');
-	lines.push('Limitations:');
-	for (const l of [...inv.limitations, ...inj.limitations, ...fa.limitations]) {
-		lines.push(`  - ${l}`);
-	}
-	lines.push(
+		...report.enforcement.details.map(detail => `    - ${detail}`),
+		'',
+		...formatInventoryAuditSection(report),
+		'',
+		...formatInjectedFailureSection(report),
+		'',
+		...formatFalseAlarmSection(report),
+		'',
+		...formatRenderBufferSection(report),
+		'',
+		...formatOverheadSection(report),
+		...formatUnmetTargetSection(report),
+		'',
+		'Limitations:',
+		...[
+			...report.inventoryAudit.limitations,
+			...report.injectedFailures.limitations,
+			...report.falseAlarms.limitations,
+		].map(limitation => `  - ${limitation}`),
 		'  - Privacy: contains only cleared fixtures and aggregate metrics; keep raw private inputs/outputs local.',
-	);
-	return lines.join('\n');
+	].join('\n');
 }

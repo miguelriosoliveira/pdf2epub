@@ -8,6 +8,7 @@ import {
 	isRasterizedEquationMarkdown,
 } from '../nlp/figure-detector.ts';
 import type { NormalizedBBox, TextBlock } from '../types/domain.ts';
+import { resolveWorkspacePath } from '../workspace-path.ts';
 import type { BookLayoutResult } from './layout-context.ts';
 import {
 	type CoverageDisposition,
@@ -888,21 +889,15 @@ function verifySingleRegionMatch(
 		}
 	}
 
-	// 2) Raster preservation checks for figures and rasterized equations.
-	const rasterEquation = source.kind === 'equation' && outputItems.some(it => it.asset);
-	if (source.kind === 'figure' || rasterEquation) {
-		const figureItem =
-			outputItems.find(
-				it =>
-					it.kind === source.kind ||
-					(source.kind === 'equation' && it.kind === 'figure' && it.asset),
-			) ?? outputItems[0];
+	// 2) Raster preservation checks for figures.
+	if (source.kind === 'figure') {
+		const figureItem = outputItems.find(it => it.kind === source.kind) ?? outputItems[0];
 		if (!figureItem) {
 			return {
 				ok: false,
 				state: 'missing',
 				category: 'missing',
-				reason: `${source.kind === 'equation' ? 'Rasterized equation' : 'Figure'} has no matched output item`,
+				reason: 'Figure has no matched output item',
 			};
 		}
 		if (figureItem.asset && !figureItem.asset.present) {
@@ -965,15 +960,15 @@ function verifySingleRegionMatch(
 				ok: false,
 				state: 'uncertain',
 				category: 'uncertain',
-				reason: `${source.kind === 'equation' ? 'Rasterized equation' : 'Figure'} lacks measured bounds and asset verification evidence`,
+				reason: 'Figure lacks measured bounds and asset verification evidence',
 			};
 		}
+		const verifiedState = hasAssetEvidence ? 'preserved' : 'verified';
+		const verifiedEvidence = hasAssetEvidence ? 'asset' : 'bounds';
 		return {
 			ok: true,
-			state: hasAssetEvidence ? 'preserved' : 'verified',
-			evidence: hasAssetEvidence
-				? `${source.kind === 'equation' ? 'Rasterized equation' : 'Figure'} asset verified (${checkpoint})`
-				: `${source.kind === 'equation' ? 'Rasterized equation' : 'Figure'} bounds verified (${checkpoint})`,
+			state: verifiedState,
+			evidence: `Figure ${verifiedEvidence} verified (${checkpoint})`,
 		};
 	}
 
@@ -1248,17 +1243,6 @@ function verifySingleRegionMatch(
 			ok: true,
 			state: 'verified',
 			evidence: `Code line count verified (${outLines.length} line(s), ${checkpoint})`,
-		};
-	}
-
-	// 6) Rasterized equations are preserved pixels, not text. The package/asset checks prove
-	// that the measured source crop survived; symbol-level OCR checks are intentionally
-	// unavailable for this representation.
-	if (source.kind === 'equation' && outputItems.some(isRasterizedEquationOutput)) {
-		return {
-			ok: true,
-			state: 'preserved',
-			evidence: `Rasterized equation asset preserved (${checkpoint})`,
 		};
 	}
 
@@ -3068,6 +3052,49 @@ export function sourceInventoryFromBookLayout(layout: BookLayoutResult): SourceI
  * Compatibility adapter for coverage stores created before the canonical source inventory was
  * persisted separately. It is intentionally callable only from an explicit versioned migration.
  */
+function relationshipKindFromStoredRelation(
+	relation: CoverageRegion['relationships'][number]['relation'],
+): SourceRelationship['relation'] | undefined {
+	if (relation.includes('continues')) return 'continues';
+	if (relation.includes('caption')) return 'caption';
+	if (relation.includes('footnote')) return 'footnote';
+	return relation === 'precedes' ? 'precedes' : undefined;
+}
+
+function sourceRegionFromStoredCoverage(region: CoverageRegion, page: number): SourceRegionInput {
+	const observation =
+		region.observations.find(item => item.source === 'independent-inventory') ??
+		region.observations[0];
+	const nativeLines = (observation?.text ?? '').split('\n');
+	const relationships: SourceRelationship[] = [];
+	for (const relationship of region.relationships) {
+		const relation = relationshipKindFromStoredRelation(relationship.relation);
+		if (!relation) continue;
+		relationships.push({
+			relation,
+			targetPage: relationship.page,
+			targetRegionId: relationship.regionId,
+		});
+	}
+
+	return {
+		id: region.id,
+		page,
+		order: region.order,
+		kind: region.kind,
+		bbox: region.bbox,
+		lines: nativeLines.map(nativeText => ({
+			bbox: region.bbox,
+			nativeText,
+		})),
+		...(nativeLines.length > 0 ? { expectedLineCount: nativeLines.length } : {}),
+		relationships,
+		...(region.disposition.state === 'excluded'
+			? { excluded: { reason: region.disposition.reason } }
+			: {}),
+	};
+}
+
 export function sourceInventoryFromCoverageInspection(
 	inspection: Extract<WorkspaceCoverageInspection, { status: 'current' }>,
 	migration: { source: 'pre-canonical-coverage-v1'; version: 1 },
@@ -3083,46 +3110,7 @@ export function sourceInventoryFromCoverageInspection(
 			printedLabels[page.page] = page.printedLabel;
 		}
 		for (const region of page.regions) {
-			const observation =
-				region.observations.find(item => item.source === 'independent-inventory') ??
-				region.observations[0];
-			const nativeLines = (observation?.text ?? '').split('\n');
-			const relationships: SourceRelationship[] = [];
-			for (const relationship of region.relationships) {
-				const relation = relationship.relation.includes('continues')
-					? 'continues'
-					: relationship.relation.includes('caption')
-						? 'caption'
-						: relationship.relation.includes('footnote')
-							? 'footnote'
-							: relationship.relation === 'precedes'
-								? 'precedes'
-								: undefined;
-				if (relation) {
-					relationships.push({
-						relation,
-						targetPage: relationship.page,
-						targetRegionId: relationship.regionId,
-					});
-				}
-			}
-
-			regions.push({
-				id: region.id,
-				page: page.page,
-				order: region.order,
-				kind: region.kind,
-				bbox: region.bbox,
-				lines: nativeLines.map(nativeText => ({
-					bbox: region.bbox,
-					nativeText,
-				})),
-				...(nativeLines.length > 0 ? { expectedLineCount: nativeLines.length } : {}),
-				relationships,
-				...(region.disposition.state === 'excluded'
-					? { excluded: { reason: region.disposition.reason } }
-					: {}),
-			});
+			regions.push(sourceRegionFromStoredCoverage(region, page.page));
 		}
 	}
 
@@ -3518,7 +3506,7 @@ export function persistReconciliationPages(options: {
 		digests.set(p, provided ?? computePageContentDigest(options.bookDir, p));
 	}
 
-	const manifestFilePath = join(options.bookDir, 'coverage', 'manifest.json');
+	const manifestFilePath = resolveWorkspacePath(options.bookDir, 'coverage', 'manifest.json');
 	const rawManifest = existsSync(manifestFilePath) ? readFileSync(manifestFilePath, 'utf8') : '';
 	if (!rawManifest) {
 		throw new Error('Coverage manifest must be initialized before persisting reconciliation pages');
@@ -3526,11 +3514,9 @@ export function persistReconciliationPages(options: {
 
 	const computedManifestSha = manifestFingerprint(options.manifest);
 	const priorByRegionId = new Map<string, CoverageRegion>();
-	const priorFindingsByPage = new Map<number, CoveragePage['outputFindings']>();
 	const priorPrintedLabels = new Map<number, string>();
 	for (const priorPage of options.priorPages ?? []) {
 		if (priorPage.printedLabel) priorPrintedLabels.set(priorPage.page, priorPage.printedLabel);
-		priorFindingsByPage.set(priorPage.page, priorPage.outputFindings);
 		for (const region of priorPage.regions) priorByRegionId.set(region.id, region);
 	}
 
@@ -3581,11 +3567,6 @@ export function persistReconciliationPages(options: {
 							other.text === observation.text,
 					) === index,
 			);
-			const publishablePrior =
-				prior &&
-				['verified', 'preserved', 'excluded', 'user-modified'].includes(prior.disposition.state)
-					? prior
-					: undefined;
 			return {
 				id: reg.id,
 				bbox: reg.bbox,
@@ -3595,32 +3576,12 @@ export function persistReconciliationPages(options: {
 				outputs: reg.outputs,
 				observations,
 				recovery: prior?.recovery.slice(0, 3) ?? [],
-				disposition:
-					prior &&
-					['uncertain', 'unverified', 'missing', 'conflicting'].includes(prior.disposition.state)
-						? prior.disposition
-						: publishablePrior &&
-								(reg.disposition.state === 'uncertain' ||
-									reg.disposition.state === 'unverified' ||
-									publishablePrior.disposition.state === 'user-modified')
-							? publishablePrior.disposition
-							: reg.disposition,
+				disposition: persistedPriorDisposition(reg, prior),
 			};
 		});
 
 		const printedLabel = options.printedLabels?.[page] ?? priorPrintedLabels.get(page);
 		const freshFindings = outputFindingsByPage.get(page) ?? [];
-		const priorFindings = priorFindingsByPage.get(page) ?? [];
-		const mergedFindings = [...freshFindings, ...priorFindings].filter(
-			(finding, index, all) =>
-				all.findIndex(
-					other =>
-						other.location === finding.location &&
-						other.checkpoint === finding.checkpoint &&
-						other.reason === finding.reason &&
-						other.candidatePage === finding.candidatePage,
-				) === index,
-		);
 		const record: CoveragePage = CoveragePageSchema.parse({
 			version: 1,
 			manifestSha256: computedManifestSha,
@@ -3629,7 +3590,7 @@ export function persistReconciliationPages(options: {
 			checkpoint: options.result.checkpoint,
 			contributors,
 			regions,
-			outputFindings: mergedFindings,
+			outputFindings: freshFindings,
 		});
 
 		writeCoveragePage(options.bookDir, options.manifest, record);
@@ -3637,4 +3598,14 @@ export function persistReconciliationPages(options: {
 	}
 
 	return written;
+}
+
+function persistedPriorDisposition(
+	region: ReconciledRegion,
+	prior: CoverageRegion | undefined,
+): ReconciledRegion['disposition'] {
+	if (prior?.disposition.state === 'user-modified') {
+		return prior.disposition;
+	}
+	return region.disposition;
 }

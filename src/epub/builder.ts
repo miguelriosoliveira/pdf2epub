@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import JSZip from 'jszip';
 import { refreshWorkspaceEvidenceFromSource } from '../coverage/evidence.ts';
 import {
@@ -787,7 +787,8 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		throw new CoveragePolicyError(evaluation);
 	}
 
-	const resolvedOutput = resolve(options.outputPath);
+	const requestedOutput = resolve(options.outputPath);
+	const resolvedOutput = resolveWorkspacePath(dirname(requestedOutput), basename(requestedOutput));
 	mkdirSync(dirname(resolvedOutput), { recursive: true });
 	writeFileSync(resolvedOutput, archive.buffer);
 

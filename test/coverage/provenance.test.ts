@@ -2,7 +2,11 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join, resolve } from 'node:path';
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
-import { refreshWorkspaceEvidenceFromSource } from '../../src/coverage/evidence.ts';
+import {
+	applyRecoveredCheckpointToWorkspace,
+	refreshWorkspaceEvidenceFromSource,
+} from '../../src/coverage/evidence.ts';
+import { transformationInputFromWorkspace } from '../../src/coverage/matcher.ts';
 import { CoverageManifestSchema } from '../../src/coverage/model.ts';
 import {
 	acknowledgeUserModification,
@@ -65,6 +69,51 @@ function makeBookManifest(
 }
 
 describe('OCR provenance, workspace edits and reloads (01.05)', () => {
+	it('refuses to apply recovered output after concurrent workspace edits', () => {
+		const bookDir = createTempDir();
+		makeBookManifest(bookDir, join(bookDir, 'book.pdf'), [1]);
+		const page: PageDocument = {
+			frontmatter: {
+				page: 1,
+				status: 'needs-review',
+				confidence: 0.8,
+				flaggedBlocks: 1,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'p1-b1',
+					kind: 'paragraph',
+					text: 'Original output',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+					confidence: {
+						composite: 0.8,
+						ocr: 0.8,
+						dictionary: 0.8,
+						garble: 0.8,
+						flagged: true,
+						reasons: ['test'],
+					},
+				},
+			],
+		};
+		writePageFile(bookDir, page);
+		const expectedInput = transformationInputFromWorkspace(bookDir, [1]);
+		const originalBlock = page.blocks[0];
+		if (!originalBlock) throw new Error('Expected the test page to contain one block');
+		const editedPage = {
+			...page,
+			blocks: [{ ...originalBlock, text: 'Concurrent reviewer correction' }],
+		};
+		writePageFile(bookDir, editedPage);
+
+		expect(() =>
+			applyRecoveredCheckpointToWorkspace(bookDir, expectedInput, expectedInput, [1]),
+		).toThrow('Workspace changed while local recovery was running');
+		expect(readPageFile(bookDir, 1).blocks[0]?.text).toBe('Concurrent reviewer correction');
+	});
+
 	it('persists MinerU + GLM-OCR observations for clean and flagged blocks without promoting placeholder boxes or keeping archives', async () => {
 		const bookDir = createTempDir();
 		const pdfPath = join(bookDir, 'book.pdf');
@@ -1597,6 +1646,15 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 			isLegacy: false,
 			reason: 'missing',
 			details: expect.stringContaining('Canonical source inventory is missing'),
+		});
+
+		const mismatchedSource = await refreshWorkspaceEvidenceFromSource(bookDir, {
+			sourcePdfOverride: SIGNALS_PDF,
+		});
+		expect(mismatchedSource).toMatchObject({
+			ok: false,
+			reason: 'source-inspection-failed',
+			details: expect.stringContaining('fingerprint does not match'),
 		});
 
 		const blankedPage = readPageFile(bookDir, 1);

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	annotationsForBook,
 	exclusionsFromSample,
@@ -216,8 +216,103 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 		expect(overBudget.peakRssBytes).toBeGreaterThan(0);
 		expect(overBudget.peakHeapUsedBytes).toBeGreaterThan(0);
 		expect(overBudget.tempDiskBytes).toBe(2048);
-		expect(overBudget.unmetTargets.length).toBe(1);
+		expect(overBudget.unmetTargets).toHaveLength(1);
 		expect(overBudget.unmetTargets[0]).toContain('without relaxing fidelity checks');
+	});
+
+	it('actively samples memory and temporary disk peaks during benchmark operations', async () => {
+		const lowMemory: NodeJS.MemoryUsage = {
+			rss: 1_000,
+			heapTotal: 2_000,
+			heapUsed: 500,
+			external: 0,
+			arrayBuffers: 0,
+		};
+		let currentMemory = lowMemory;
+		let baselineTempDiskBytes = 0;
+		let verificationTempDiskBytes = 0;
+		let recoveryTempDiskBytes = 0;
+		const endpointMemoryValues = [lowMemory.rss];
+		vi.spyOn(process, 'memoryUsage').mockImplementation(() => currentMemory);
+		const waitForSampling = () => new Promise<void>(resolve => setTimeout(resolve, 25));
+
+		try {
+			const report = await benchmarkCoverageOverhead({
+				workloadName: 'active-resource-sampling-probe',
+				iterations: 1,
+				warmupIterations: 0,
+				verificationIncludesBaseline: true,
+				resourceSamplingIntervalMs: 2,
+				sampleBaselineTempDiskBytes: () => baselineTempDiskBytes,
+				sampleVerificationTempDiskBytes: () => verificationTempDiskBytes,
+				sampleRecoveryTempDiskBytes: () => recoveryTempDiskBytes,
+				runBaseline: async () => {
+					baselineTempDiskBytes = 2_048;
+					await waitForSampling();
+					baselineTempDiskBytes = 8;
+					return { tempDiskBytes: baselineTempDiskBytes };
+				},
+				runOrdinaryChecks: async () => {
+					currentMemory = { ...lowMemory, rss: 8_000, heapUsed: 4_000 };
+					verificationTempDiskBytes = 4_096;
+					await waitForSampling();
+					currentMemory = lowMemory;
+					verificationTempDiskBytes = 16;
+					endpointMemoryValues.push(currentMemory.rss);
+					return { tempDiskBytes: verificationTempDiskBytes };
+				},
+				runRecovery: async () => {
+					currentMemory = { ...lowMemory, rss: 16_000, heapUsed: 6_000 };
+					recoveryTempDiskBytes = 8_192;
+					await waitForSampling();
+					currentMemory = lowMemory;
+					recoveryTempDiskBytes = 32;
+					endpointMemoryValues.push(currentMemory.rss);
+				},
+			});
+
+			expect(report.baselineTempDiskBytes).toBe(2_048);
+			expect(report.tempDiskBytes).toBe(8_192);
+			expect(report.memoryByPhase.verificationOn.peakRssBytes).toBe(8_000);
+			expect(report.memoryByPhase.verificationOn.peakHeapUsedBytes).toBe(4_000);
+			expect(report.memoryByPhase.recovery.peakRssBytes).toBe(16_000);
+			expect(report.memoryByPhase.recovery.peakHeapUsedBytes).toBe(6_000);
+			expect(report.peakRssBytes).toBeGreaterThan(Math.max(...endpointMemoryValues));
+			expect(report.peakHeapUsedBytes).toBeGreaterThan(lowMemory.heapUsed);
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('includes recovery time in verification wall overhead and the 50% gate', async () => {
+		const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+		const report = await benchmarkCoverageOverhead({
+			workloadName: 'recovery-budget-probe',
+			iterations: 2,
+			warmupIterations: 0,
+			targetAddedWallRatio: 0.5,
+			verificationIncludesBaseline: true,
+			resourceSamplingIntervalMs: 5,
+			runBaseline: async () => {
+				await wait(30);
+			},
+			runOrdinaryChecks: async () => {
+				await wait(31);
+				return {};
+			},
+			runRecovery: async () => {
+				await wait(30);
+			},
+		});
+
+		expect(report.checkTimeMs / report.baselineWallMs).toBeLessThan(0.5);
+		expect(report.recoveryTimeMs).toBeGreaterThanOrEqual(25);
+		expect(report.verificationOnWallMs).toBeGreaterThanOrEqual(
+			report.checkTimeMs + report.recoveryTimeMs,
+		);
+		expect(report.addedWallMs).toBeGreaterThan(report.checkTimeMs);
+		expect(report.addedWallRatio).toBeGreaterThan(0.5);
+		expect(report.wallTimeTargetMet).toBe(false);
 	});
 
 	it('verifies mandatory enforcement is enabled and cannot be silently bypassed', async () => {

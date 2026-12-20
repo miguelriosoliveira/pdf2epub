@@ -47,7 +47,7 @@ import {
 	writeCoveragePage,
 } from './store.ts';
 
-export const COVERAGE_VERIFIER_VERSION = '0.1.0';
+export const COVERAGE_VERIFIER_VERSION = '0.2.0';
 
 function installedPackageVersion(name: string): string {
 	try {
@@ -1751,8 +1751,12 @@ export function inspectWorkspaceCoverage(
 		storedManifest.engineVersion,
 		capabilities.defaultEngineVersion,
 	);
+	const verifierIdentityStale = storedManifest.verifierVersion !== COVERAGE_VERIFIER_VERSION;
 	const manifestStale =
-		manifestStaleByExpected || bookPagesMissingCoverage.length > 0 || engineIdentityStale;
+		manifestStaleByExpected ||
+		bookPagesMissingCoverage.length > 0 ||
+		engineIdentityStale ||
+		verifierIdentityStale;
 
 	if (manifestStale || stalePages.length > 0) {
 		const allStalePages = [
@@ -1776,16 +1780,12 @@ export function inspectWorkspaceCoverage(
 
 	const storedInventory = readSourceInventory(bookDir, storedManifest);
 	if (storedInventory.status !== 'current') {
+		const inventoryReason = storedInventory.reason === 'missing' ? 'missing' : 'invalid';
 		return {
 			status: 'damaged',
 			isLegacy: false,
 			unverified: true,
-			reason:
-				storedInventory.reason === 'missing'
-					? 'missing'
-					: storedInventory.reason === 'invalid' || storedInventory.reason === 'stale'
-						? 'invalid'
-						: 'missing',
+			reason: inventoryReason,
 			details: `Canonical source inventory is ${storedInventory.reason}; run an explicit source verification migration before publication.`,
 		};
 	}
