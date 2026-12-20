@@ -474,7 +474,7 @@ function imageDispositionReason(disposition: CoverageDisposition): string {
 }
 
 function isReaderNoticeDelimiter(ch: string): boolean {
-	return /\s|["'()<>;,]/.test(ch);
+	return /\s|["'`()<>[\];,]/.test(ch);
 }
 
 function sanitizedReaderPathToken(token: string): string | undefined {

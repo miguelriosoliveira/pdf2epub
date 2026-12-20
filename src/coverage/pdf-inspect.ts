@@ -247,25 +247,25 @@ export function nextPdfObjectHeader(
 		while (cursor < raw.length && !/\d/.test(raw[cursor] ?? '')) cursor++;
 		const objectStart = cursor;
 		if (objectStart > 0 && !isPdfWhitespace(raw[objectStart - 1] ?? '')) {
-			cursor++;
+			cursor = objectStart + 1;
 			continue;
 		}
 		while (cursor < raw.length && /\d/.test(raw[cursor] ?? '')) cursor++;
 		const idText = raw.slice(objectStart, cursor);
 		if (!idText || !isPdfWhitespace(raw[cursor] ?? '')) {
-			cursor++;
+			cursor = objectStart + 1;
 			continue;
 		}
 		while (cursor < raw.length && isPdfWhitespace(raw[cursor] ?? '')) cursor++;
 		const generationStart = cursor;
 		while (cursor < raw.length && /\d/.test(raw[cursor] ?? '')) cursor++;
 		if (cursor === generationStart || !isPdfWhitespace(raw[cursor] ?? '')) {
-			cursor++;
+			cursor = objectStart + 1;
 			continue;
 		}
 		while (cursor < raw.length && isPdfWhitespace(raw[cursor] ?? '')) cursor++;
 		if (!raw.startsWith('obj', cursor) || /[A-Za-z0-9_]/.test(raw[cursor + 3] ?? '')) {
-			cursor++;
+			cursor = objectStart + 1;
 			continue;
 		}
 		const end = cursor + 3;
@@ -285,9 +285,22 @@ function parseNumberBox(
 	return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0, nums[3] ?? 0];
 }
 
+function findPdfName(text: string, key: string): number {
+	const marker = `/${key}`;
+	let from = 0;
+	while (from < text.length) {
+		const index = text.indexOf(marker, from);
+		if (index === -1) return -1;
+		const next = text[index + marker.length] ?? '';
+		if (!next || isPdfWhitespace(next) || /[()<>[\]{}/%]/.test(next)) return index;
+		from = index + marker.length;
+	}
+	return -1;
+}
+
 function extractArrayBlock(text: string, key: string): string | undefined {
 	const marker = `/${key}`;
-	const index = text.indexOf(marker);
+	const index = findPdfName(text, key);
 	if (index === -1) return undefined;
 	const afterKey = text.slice(index + marker.length).trimStart();
 	if (!afterKey.startsWith('[')) return undefined;
@@ -304,9 +317,10 @@ function extractArrayBlock(text: string, key: string): string | undefined {
 }
 
 function extractDictionaryBlock(text: string, key: string): string | undefined {
-	const idx = text.indexOf(`/${key}`);
+	const marker = `/${key}`;
+	const idx = findPdfName(text, key);
 	if (idx === -1) return undefined;
-	const afterKey = text.slice(idx + key.length + 1).trimStart();
+	const afterKey = text.slice(idx + marker.length).trimStart();
 	const refMatch = /^(\d+)\s+\d+\s+R/.exec(afterKey);
 	if (refMatch) return refMatch[0];
 	if (!afterKey.startsWith('<<')) return undefined;
