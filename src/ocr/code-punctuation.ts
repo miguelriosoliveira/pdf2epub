@@ -30,7 +30,7 @@ function repeatedBinary(line: string) {
 export function unmatchedSeparatorQuote(line: string): RegExpMatchArray | null {
 	// A balanced string elsewhere can legitimately contain the same punctuation.
 	const quotes = line.match(/\\.|"/g)?.filter(token => token === '"').length ?? 0;
-	return quotes % 2 ? line.match(EXTRA_QUOTE) : null;
+	return quotes % 2 ? EXTRA_QUOTE.exec(line) : null;
 }
 
 export function needsCodeLineRead(line: string): boolean {
@@ -136,7 +136,7 @@ function verifiedLine(
 	}
 
 	if (text === original || withoutNumber === original) return { text: line };
-	const shift = original.match(RIGHT_SHIFT_ASSIGNMENT)?.[0];
+	const shift = RIGHT_SHIFT_ASSIGNMENT.exec(original)?.[0];
 	if (!shift) return undefined;
 	const replacement = shift === '>>=' ? '>>>=' : '>>=';
 	const corrected = original.replace(RIGHT_SHIFT_ASSIGNMENT, replacement);

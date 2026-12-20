@@ -364,7 +364,7 @@ export function consolidateHorizontalRows(
 
 		const lastSeg = meaningfulSegments.at(-1);
 		const prevSeg = meaningfulSegments.at(-2);
-		const rightPageMatch = lastSeg?.text.trim().match(RIGHT_PAGE_TOKEN_REGEX);
+		const rightPageMatch = RIGHT_PAGE_TOKEN_REGEX.exec(lastSeg?.text.trim() ?? '');
 
 		const horizontalGap =
 			lastSeg && prevSeg ? lastSeg.bbox.x - (prevSeg.bbox.x + prevSeg.bbox.width) : 0;

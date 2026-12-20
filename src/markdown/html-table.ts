@@ -108,7 +108,7 @@ export function sanitizeHtmlTable(
 			result.push(renderCellText && inCell && !literal ? renderCellText(escaped) : escaped);
 			continue;
 		}
-		const tag = token.match(/^<(\/?)([a-z]+)([\s\S]*?)>$/i);
+		const tag = /^<(\/?)([a-z]+)([\s\S]*?)>$/i.exec(token);
 		const name = tag?.[2]?.toLowerCase();
 		if (!tag || !name || !TABLE_TAGS.has(name)) return undefined;
 		const parent = stack.at(-1);
@@ -128,9 +128,10 @@ export function sanitizeHtmlTable(
 			if (parent !== 'tr') return undefined;
 			cells += 1;
 			for (const attr of ['rowspan', 'colspan']) {
-				const match = tag[3]?.match(
-					new RegExp(String.raw`\s${attr}\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+)(?=\s|$))`, 'i'),
-				);
+				const match = new RegExp(
+					String.raw`\s${attr}\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+)(?=\s|$))`,
+					'i',
+				).exec(tag[3] ?? '');
 				const span = Number(match?.[1] ?? match?.[2] ?? match?.[3]);
 				if (Number.isSafeInteger(span) && span > 0 && span <= 1000) spans += ` ${attr}="${span}"`;
 			}

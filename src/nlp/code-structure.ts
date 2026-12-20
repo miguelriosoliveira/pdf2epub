@@ -57,7 +57,7 @@ export function indentCodeContinuation(text: string, initialDepth: number): stri
 	return text
 		.split('\n')
 		.map(line => {
-			const closing = line.trimStart().match(/^}+/)?.[0].length ?? 0;
+			const closing = /^}+/.exec(line.trimStart())?.[0].length ?? 0;
 			outerDepth = Math.max(0, outerDepth - Math.max(0, closing - localDepth));
 			const result = `${'  '.repeat(outerDepth)}${line}`;
 			localDepth = unclosedBraceDepth(`${'{'.repeat(localDepth)}${line}`);

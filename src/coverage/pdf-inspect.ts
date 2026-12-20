@@ -225,7 +225,7 @@ function parsePdfObjects(pdf: Buffer): { objects: PdfObjectMap; rootId: number }
 		objects.set(id, raw.slice(bodyStart, endIdx).trim());
 		objPattern.lastIndex = endIdx + 6;
 	}
-	const rootMatch = raw.match(/\/Root\s+(\d+)\s+\d+\s+R/);
+	const rootMatch = /\/Root\s+(\d+)\s+\d+\s+R/.exec(raw);
 	if (!rootMatch?.[1]) {
 		throw new Error('Missing PDF /Root catalog reference');
 	}
@@ -237,7 +237,7 @@ function parseNumberBox(
 	key: string,
 ): readonly [number, number, number, number] | undefined {
 	const regex = new RegExp(String.raw`/${key}\s*\[\s*([^\]]+)\]`);
-	const match = dict.match(regex);
+	const match = regex.exec(dict);
 	if (!match?.[1]) return undefined;
 	const nums = match[1].trim().split(/\s+/).map(Number);
 	if (nums.length !== 4 || nums.some(n => !Number.isFinite(n))) return undefined;
@@ -248,7 +248,7 @@ function extractDictionaryBlock(text: string, key: string): string | undefined {
 	const idx = text.indexOf(`/${key}`);
 	if (idx === -1) return undefined;
 	const afterKey = text.slice(idx + key.length + 1).trimStart();
-	const refMatch = afterKey.match(/^(\d+)\s+\d+\s+R/);
+	const refMatch = /^(\d+)\s+\d+\s+R/.exec(afterKey);
 	if (refMatch) return refMatch[0];
 	if (!afterKey.startsWith('<<')) return undefined;
 	let depth = 0;
@@ -267,7 +267,7 @@ function extractDictionaryBlock(text: string, key: string): string | undefined {
 
 function resolveMaybeRef(value: string | undefined, objects: PdfObjectMap): string {
 	if (!value) return '';
-	const ref = value.trim().match(/^(\d+)\s+\d+\s+R$/);
+	const ref = /^(\d+)\s+\d+\s+R$/.exec(value.trim());
 	if (ref?.[1]) {
 		return objects.get(Number.parseInt(ref[1], 10)) ?? '';
 	}
@@ -277,7 +277,7 @@ function resolveMaybeRef(value: string | undefined, objects: PdfObjectMap): stri
 function collectPages(objects: PdfObjectMap, rootId: number): PageRef[] {
 	const catalog = objects.get(rootId);
 	if (!catalog) throw new Error(`Missing PDF catalog object ${rootId}`);
-	const pagesRef = catalog.match(/\/Pages\s+(\d+)\s+\d+\s+R/);
+	const pagesRef = /\/Pages\s+(\d+)\s+\d+\s+R/.exec(catalog);
 	if (!pagesRef?.[1]) throw new Error('Missing /Pages reference in PDF catalog');
 
 	const pages: PageRef[] = [];
@@ -297,7 +297,7 @@ function collectPages(objects: PdfObjectMap, rootId: number): PageRef[] {
 
 		const mediaBox = parseNumberBox(body, 'MediaBox') ?? inheritedMediaBox;
 		const cropBox = parseNumberBox(body, 'CropBox') ?? inheritedCropBox;
-		const rotateMatch = body.match(/\/Rotate\s+(-?\d+)/);
+		const rotateMatch = /\/Rotate\s+(-?\d+)/.exec(body);
 		const rotate = rotateMatch?.[1]
 			? normalizeRotation(Number.parseInt(rotateMatch[1], 10))
 			: inheritedRotate;
@@ -306,7 +306,7 @@ function collectPages(objects: PdfObjectMap, rootId: number): PageRef[] {
 
 		const isPagesNode = /\/Type\s*\/Pages\b/.test(body);
 		if (isPagesNode) {
-			const kidsMatch = body.match(/\/Kids\s*\[([\s\S]*?)\]/);
+			const kidsMatch = /\/Kids\s*\[([\s\S]*?)\]/.exec(body);
 			if (!kidsMatch?.[1]) return;
 			for (const kid of kidsMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
 				const kidId = Number.parseInt(kid[1] ?? '', 10);
@@ -340,7 +340,7 @@ function decodeStreamBody(objectBody: string): Buffer {
 	if (objectBody[dataEnd - 1] === '\n') dataEnd--;
 	if (objectBody[dataEnd - 1] === '\r') dataEnd--;
 
-	const lengthMatch = header.match(/\/Length\s+(\d+)(?!\s+\d+\s+R)/);
+	const lengthMatch = /\/Length\s+(\d+)(?!\s+\d+\s+R)/.exec(header);
 	const explicitLen = lengthMatch?.[1] ? Number.parseInt(lengthMatch[1], 10) : undefined;
 	const rawSlice =
 		explicitLen !== undefined && dataStart + explicitLen <= endStreamIdx
@@ -540,7 +540,7 @@ function parseFontInfo(
 		const name = match[1];
 		const id = Number.parseInt(match[2] ?? '', 10);
 		const body = objects.get(id) ?? '';
-		const baseFont = body.match(/\/BaseFont\s*\/([^\s/><[\]]+)/)?.[1] ?? 'Helvetica';
+		const baseFont = /\/BaseFont\s*\/([^\s/><[\]]+)/.exec(body)?.[1] ?? 'Helvetica';
 		const isMonospace = /courier|mono|consolas|menlo|fixed|code/i.test(baseFont);
 		if (name) fonts.set(name, { baseFont, isMonospace });
 	}
@@ -576,9 +576,9 @@ function indexXObjectImages(
 		const body = objects.get(id);
 		if (!name || !body || !/\/Subtype\s*\/Image\b/.test(body)) continue;
 		const header = body.slice(0, Math.max(0, body.indexOf('stream')));
-		const width = Number.parseInt(header.match(/\/Width\s+(\d+)/)?.[1] ?? '0', 10);
-		const height = Number.parseInt(header.match(/\/Height\s+(\d+)/)?.[1] ?? '0', 10);
-		const bpc = Number.parseInt(header.match(/\/BitsPerComponent\s+(\d+)/)?.[1] ?? '8', 10);
+		const width = Number.parseInt(/\/Width\s+(\d+)/.exec(header)?.[1] ?? '0', 10);
+		const height = Number.parseInt(/\/Height\s+(\d+)/.exec(header)?.[1] ?? '0', 10);
+		const bpc = Number.parseInt(/\/BitsPerComponent\s+(\d+)/.exec(header)?.[1] ?? '8', 10);
 
 		let colorSpace: XObjectImageRef['colorSpace'] = 'unsupported';
 		let unsupportedReason: string | undefined;
@@ -588,7 +588,7 @@ function indexXObjectImages(
 		} else if (
 			/\/Filter\s*(?:\[\s*)?\/(DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode)\b/.test(header)
 		) {
-			unsupportedReason = `Compressed image filter (${header.match(/\/(DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode)\b/)?.[1] ?? 'unknown'})`;
+			unsupportedReason = `Compressed image filter (${/\/(DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode)\b/.exec(header)?.[1] ?? 'unknown'})`;
 		} else if (bpc !== 8) {
 			unsupportedReason = `Unsupported BitsPerComponent (${bpc})`;
 		} else if (/\/ColorSpace\s*\/DeviceRGB\b/.test(header)) {
@@ -747,13 +747,13 @@ export function inspectParsedPdfPage(
 	const xobjectRefs = indexXObjectImages(pageRef.resources, objects);
 
 	const streamIds: number[] = [];
-	const arrayContents = pageBody.match(/\/Contents\s*\[([\s\S]*?)\]/);
+	const arrayContents = /\/Contents\s*\[([\s\S]*?)\]/.exec(pageBody);
 	if (arrayContents?.[1]) {
 		for (const ref of arrayContents[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
 			streamIds.push(Number.parseInt(ref[1] ?? '', 10));
 		}
 	} else {
-		const singleContent = pageBody.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
+		const singleContent = /\/Contents\s+(\d+)\s+\d+\s+R/.exec(pageBody);
 		if (singleContent?.[1]) streamIds.push(Number.parseInt(singleContent[1], 10));
 	}
 

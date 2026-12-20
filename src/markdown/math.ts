@@ -74,7 +74,7 @@ function renderMathText(text: string): string | undefined {
 }
 
 function readGroup(source: string, start: number) {
-	const opening = start + (source.slice(start).match(/^\s*/)?.[0].length ?? 0);
+	const opening = start + (/^\s*/.exec(source.slice(start))?.[0].length ?? 0);
 	if (source[opening] !== '{') return undefined;
 	let balance = 1;
 	for (let index = opening + 1; index < source.length; index++) {

@@ -108,7 +108,7 @@ function measuredCode(block: TextBlock, finding: IndentationFinding, page: numbe
 	const rows = finding.rows.flatMap(({ index, x, width, layer }, position) => {
 		const line = lines[index];
 		if (index !== indices[position] || line === undefined || /^ *\t/.test(line)) return [];
-		const indent = line.match(/^ */)?.[0].length ?? 0;
+		const indent = /^ */.exec(line)?.[0].length ?? 0;
 		const text = line.slice(indent);
 		return [{ index, offset: x - origin, width, indent, text, layer }];
 	});

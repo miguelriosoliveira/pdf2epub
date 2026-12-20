@@ -630,7 +630,7 @@ export async function startReviewServer(options: {
 				return;
 			}
 
-			const pageImageMatch = pathname.match(/^\/api\/pages\/(\d+)\/image$/);
+			const pageImageMatch = /^\/api\/pages\/(\d+)\/image$/.exec(pathname);
 			if (req.method === 'GET' && pageImageMatch?.[1]) {
 				const pageNum = Number.parseInt(pageImageMatch[1], 10);
 				const imgPath = await ensurePageImage(pageNum);
@@ -644,7 +644,7 @@ export async function startReviewServer(options: {
 				return;
 			}
 
-			const pageAlternativeMatch = pathname.match(/^\/api\/pages\/(\d+)\/ocr-alternative$/);
+			const pageAlternativeMatch = /^\/api\/pages\/(\d+)\/ocr-alternative$/.exec(pathname);
 			if (req.method === 'POST' && pageAlternativeMatch?.[1]) {
 				const pageNum = Number.parseInt(pageAlternativeMatch[1], 10);
 				const body = AcceptBlockBodySchema.safeParse(await readJsonBody(req));
@@ -699,7 +699,7 @@ export async function startReviewServer(options: {
 				return;
 			}
 
-			const pageRepairMatch = pathname.match(/^\/api\/pages\/(\d+)\/repair$/);
+			const pageRepairMatch = /^\/api\/pages\/(\d+)\/repair$/.exec(pathname);
 			if (req.method === 'POST' && pageRepairMatch?.[1]) {
 				const pageNum = Number.parseInt(pageRepairMatch[1], 10);
 				const body = RepairBlockBodySchema.parse(await readJsonBody(req));
@@ -721,7 +721,7 @@ export async function startReviewServer(options: {
 				return;
 			}
 
-			const pageAcceptMatch = pathname.match(/^\/api\/pages\/(\d+)\/accept$/);
+			const pageAcceptMatch = /^\/api\/pages\/(\d+)\/accept$/.exec(pathname);
 			if (req.method === 'POST' && pageAcceptMatch?.[1]) {
 				const pageNum = Number.parseInt(pageAcceptMatch[1], 10);
 				const body = AcceptBlockBodySchema.parse(await readJsonBody(req));
@@ -757,7 +757,7 @@ export async function startReviewServer(options: {
 				return;
 			}
 
-			const pageMatch = pathname.match(/^\/api\/pages\/(\d+)$/);
+			const pageMatch = /^\/api\/pages\/(\d+)$/.exec(pathname);
 			if (pageMatch?.[1]) {
 				const pageNum = Number.parseInt(pageMatch[1], 10);
 				const mdPath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(pageNum));

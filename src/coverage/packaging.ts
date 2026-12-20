@@ -1461,7 +1461,7 @@ function tracePairScore(
 	if (!expectedPackagedKindsForTrace(item.kind).has(cand.kind)) return 0;
 
 	if (item.kind === 'figure') {
-		const srcMatch = item.text.match(/\(([^)]+)\)/)?.[1];
+		const srcMatch = /\(([^)]+)\)/.exec(item.text)?.[1];
 		const candSrc = cand.asset?.src ?? '';
 		if (!srcMatch) return 0.8;
 		return candSrc.endsWith(posixPath.basename(srcMatch)) ? 1.0 : 0;

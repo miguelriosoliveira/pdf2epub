@@ -339,8 +339,8 @@ export function isRasterizedEquationMarkdown(text: string): boolean {
 }
 
 export function figureAssetPathFromMarkdown(text: string): string | undefined {
-	return text.match(
-		/^!\[(?:Figure|Equation) from page \d+\]\((figures\/page-\d{4,}-figure-\d+\.(?:png|jpg))\)$/,
+	return /^!\[(?:Figure|Equation) from page \d+\]\((figures\/page-\d{4,}-figure-\d+\.(?:png|jpg))\)$/.exec(
+		text,
 	)?.[1];
 }
 
