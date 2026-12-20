@@ -15,7 +15,10 @@ import {
 	transformationInputFromWorkspace,
 } from '../../src/coverage/matcher.ts';
 import { type CoverageManifest, CoverageManifestSchema } from '../../src/coverage/model.ts';
-import { computePageContentDigest } from '../../src/coverage/provenance.ts';
+import {
+	COVERAGE_VERIFIER_VERSION,
+	computePageContentDigest,
+} from '../../src/coverage/provenance.ts';
 import { fingerprint, initializeCoverage, readCoveragePage } from '../../src/coverage/store.ts';
 import { writePageFile } from '../../src/markdown/page-serializer.ts';
 import { type Block, type Sample, scenarios } from '../fixtures/coverage/cases.ts';
@@ -624,7 +627,7 @@ describe('Bidirectional source/output reconciliation (01.06)', () => {
 			engine: 'mineru',
 			engineVersion: 'mineru-standard-2.0',
 			configSha256: fingerprint('config'),
-			verifierVersion: 'coverage-verifier-1',
+			verifierVersion: COVERAGE_VERIFIER_VERSION,
 		});
 		initializeCoverage(bookDir, manifest);
 
@@ -638,6 +641,30 @@ describe('Bidirectional source/output reconciliation (01.06)', () => {
 			result: firstRun,
 		});
 		expect(written).toHaveLength(2);
+
+		const stalePriorPages = structuredClone(written);
+		for (const priorPage of stalePriorPages) {
+			priorPage.outputFindings.push({
+				location: `obsolete-page-${priorPage.page}`,
+				checkpoint: 'transformation',
+				reason: 'old output is no longer present',
+			});
+			for (const region of priorPage.regions) {
+				region.disposition = { state: 'missing', reason: 'old unresolved result' };
+			}
+		}
+		const refreshed = persistReconciliationPages({
+			bookDir,
+			manifest,
+			result: firstRun,
+			priorPages: stalePriorPages,
+		});
+		expect(refreshed.every(page => page.outputFindings.length === 0)).toBe(true);
+		expect(
+			refreshed.every(page =>
+				page.regions.every(region => region.disposition.state === 'verified'),
+			),
+		).toBe(true);
 
 		// Reload from disk and verify outcomes are 100% stable after persistence!
 		const digests = new Map([1, 2].map(p => [p, computePageContentDigest(bookDir, p)]));
@@ -1498,7 +1525,7 @@ describe('Bidirectional source/output reconciliation (01.06)', () => {
 		).toBe(true);
 	});
 
-	it('verifies raster-preserved equations by asset integrity instead of treating them as unsupported figures', () => {
+	it('verifies raster equation text instead of treating asset presence as fidelity evidence', () => {
 		const bbox = { x: 0.2, y: 0.3, width: 0.4, height: 0.08 };
 		const result = reconcileCheckpoint(
 			'transformation',
@@ -1533,8 +1560,8 @@ describe('Bidirectional source/output reconciliation (01.06)', () => {
 			},
 		);
 		expect(result.regions[0]?.disposition).toEqual({
-			state: 'preserved',
-			evidence: expect.stringContaining('Rasterized equation asset verified'),
+			state: 'verified',
+			evidence: expect.stringContaining('Equation symbols verified'),
 		});
 		expect(result.findings).toEqual([]);
 	});

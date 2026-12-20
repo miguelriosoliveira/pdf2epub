@@ -735,7 +735,7 @@ describe('verifyPackagedEpub — converter chrome, image validators, and Markdow
 });
 
 describe('verifyPackagedEpub — hardening edge cases', () => {
-	it('verifies rasterized equations through the final packaged EPUB path', async () => {
+	it('does not treat an unrelated rasterized equation asset as verified fidelity', async () => {
 		const fixture = createSampleWorkspace();
 		try {
 			const equationPath = 'figures/page-0001-figure-02.png';
@@ -781,11 +781,10 @@ describe('verifyPackagedEpub — hardening edge cases', () => {
 					text: 'Equation from page 1',
 				}),
 			);
-			expect(result.verified?.findings).toEqual([]);
-			expect(result.verified?.regions.find(region => region.id === 'eq-1')?.disposition).toEqual({
-				state: 'preserved',
-				evidence: expect.stringContaining('Rasterized equation asset'),
-			});
+			expect(result.verified?.findings.length).toBeGreaterThan(0);
+			expect(
+				result.verified?.regions.find(region => region.id === 'eq-1')?.disposition.state,
+			).not.toBe('preserved');
 		} finally {
 			fixture.cleanup();
 		}

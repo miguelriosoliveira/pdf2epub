@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CheckpointInput, SourceInventoryInput } from '../../src/coverage/matcher.ts';
 import type { CoverageManifest } from '../../src/coverage/model.ts';
+import { COVERAGE_VERIFIER_VERSION } from '../../src/coverage/provenance.ts';
 import {
 	coordinateLocalRecovery,
 	type FallbackHandoffRequest,
@@ -33,7 +34,7 @@ function createWorkspace(pages: number[]): {
 		engine: 'macos-vision',
 		engineVersion: '1.0.0',
 		configSha256: fingerprint('config'),
-		verifierVersion: '0.1.0',
+		verifierVersion: COVERAGE_VERIFIER_VERSION,
 	};
 	initializeCoverage(bookDir, manifest);
 	const pageDigests = new Map(pages.map(p => [p, fingerprint(`page-content-${p}`)]));
