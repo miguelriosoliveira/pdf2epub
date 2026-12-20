@@ -1,11 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import JSZip from 'jszip';
+import { parsePackagedEpub } from '../coverage/packaging.ts';
 import {
 	inspectWorkspaceCoverage,
 	type WorkspaceCoverageInspection,
 } from '../coverage/provenance.ts';
+import {
+	CoveragePolicyError,
+	type CoverageReport,
+	type DraftNoticeEntry,
+	evaluatePublicationPolicy,
+	renderDraftNoticeXhtml,
+	writeCoverageReport,
+} from '../coverage/report.ts';
 import { createBookMarkdown, renderMathBlock } from '../markdown/book-markdown.ts';
 import { escapeXml, sanitizeHtmlTable } from '../markdown/html-table.ts';
 import { MATH_FRACTION_CSS, renderEscapedPowers, renderPowers } from '../markdown/math.ts';
@@ -27,6 +36,8 @@ export interface EpubParagraphItem {
 	headingLevel?: number | undefined;
 	firstLine?: number;
 	sourcePages: number[];
+	/** Contributing workspace block locations (e.g. `pages/page-0001.md#block-2`) for exact notice/trace alignment. */
+	sourceLocations?: string[];
 }
 
 export interface EpubChapter {
@@ -40,6 +51,12 @@ export interface BuildEpubOptions {
 	bookDir: string;
 	outputPath: string;
 	allowUnreviewed?: boolean;
+	/** Explicitly request an incomplete draft with accessible generated notices at unresolved locations. */
+	draft?: boolean;
+	/** Whether image-fallback generation is available for this run (missing fallback is never an exemption). */
+	fallbackAvailable?: boolean;
+	/** Write local derived `coverage/report.json` on coverage-enabled workspaces (default true). */
+	writeReport?: boolean;
 	/** Optional CSS override for OEBPS/styles.css; stylesheet-only rebuilds do not rerun OCR. */
 	stylesheet?: string | undefined;
 }
@@ -50,6 +67,9 @@ export interface BuildEpubResult {
 	pageCount: number;
 	stitchedCrossPageParagraphs: number;
 	coverage: WorkspaceCoverageInspection;
+	report: CoverageReport;
+	isDraft: boolean;
+	reportPath?: string;
 }
 
 export function stitchPagesAndGroupChapters(
@@ -105,12 +125,14 @@ export function stitchPagesAndGroupChapters(
 				prevPageDoc.frontmatter.codeContinuesToNext === true &&
 				pageDoc.frontmatter.codeContinuesFromPrev === true;
 
+			const blockSourceLocation = `pages/page-${String(pageDoc.frontmatter.page).padStart(4, '0')}.md#block-${bIdx + 1}`;
 			if (shouldStitchCode && prevItem) {
 				const continuation = pageDoc.frontmatter.codeContinuationUsesSourceIndentation
 					? block.text
 					: indentCodeContinuation(block.text, unclosedBraceDepth(prevItem.text));
 				prevItem.text = `${prevItem.text}\n${continuation}`;
 				prevItem.sourcePages.push(pageDoc.frontmatter.page);
+				prevItem.sourceLocations = [...(prevItem.sourceLocations ?? []), blockSourceLocation];
 				stitchedCount += 1;
 			} else if (shouldStitchWithPrevious && prevItem) {
 				const endsWithHyphen = /[-‐‑]$/.test(prevItem.text.trim());
@@ -122,6 +144,7 @@ export function stitchPagesAndGroupChapters(
 				if (!prevItem.sourcePages.includes(pageDoc.frontmatter.page)) {
 					prevItem.sourcePages.push(pageDoc.frontmatter.page);
 				}
+				prevItem.sourceLocations = [...(prevItem.sourceLocations ?? []), blockSourceLocation];
 				stitchedCount += 1;
 			} else {
 				mergedItems.push({
@@ -132,6 +155,7 @@ export function stitchPagesAndGroupChapters(
 						? { firstLine: pageDoc.frontmatter.leadingCodeLine }
 						: {}),
 					sourcePages: [pageDoc.frontmatter.page],
+					sourceLocations: [blockSourceLocation],
 				});
 			}
 		}
@@ -286,25 +310,119 @@ function renderTableXhtml(markdown: string): string {
 	].join('\n');
 }
 
-function renderChapterXhtml(chapter: EpubChapter, language: string): string {
-	const bodyHtml = chapter.items
-		.map(item => {
-			if (item.kind === 'heading') {
-				const level = item.headingLevel ?? 1;
-				return `\t\t<h${level}>${bookMarkdown.renderInline(item.text)}</h${level}>`;
+function assignDraftNoticesToChapters(
+	chapters: readonly EpubChapter[],
+	notices: readonly DraftNoticeEntry[],
+): Map<string, Map<number, DraftNoticeEntry[]>> {
+	// Map: chapterId -> Map<itemIndex (-1 = prepend to chapter, chapter.items.length = append), DraftNoticeEntry[]>
+	const result = new Map<string, Map<number, DraftNoticeEntry[]>>();
+	if (notices.length === 0 || chapters.length === 0) return result;
+
+	const addNotice = (chapterId: string, itemIdx: number, notice: DraftNoticeEntry) => {
+		let perChapter = result.get(chapterId);
+		if (!perChapter) {
+			perChapter = new Map<number, DraftNoticeEntry[]>();
+			result.set(chapterId, perChapter);
+		}
+		const list = perChapter.get(itemIdx) ?? [];
+		list.push(notice);
+		perChapter.set(itemIdx, list);
+	};
+
+	for (const notice of notices) {
+		// 1) Exact block-level match via `outputLocation` against contributing `sourceLocations`
+		let placed = false;
+		if (notice.outputLocation) {
+			for (const chapter of chapters) {
+				for (let i = 0; i < chapter.items.length; i++) {
+					if (chapter.items[i]?.sourceLocations?.includes(notice.outputLocation)) {
+						addNotice(chapter.id, i, notice);
+						placed = true;
+						break;
+					}
+				}
+				if (placed) break;
 			}
-			if (item.kind === 'figure') {
-				return renderFigureXhtml(item.text);
+		}
+		if (placed) continue;
+
+		// 2) Scan items across all chapters in reading order: prefer the last item containing
+		//    `notice.page`, else the last item whose pages are `<= notice.page` (so a mid-chapter
+		//    missing page lands directly between its preceding and following pages).
+		let exactTarget: { chapterId: string; itemIdx: number } | undefined;
+		let precedingTarget: { chapterId: string; itemIdx: number } | undefined;
+
+		for (const chapter of chapters) {
+			for (let i = 0; i < chapter.items.length; i++) {
+				const item = chapter.items[i];
+				if (!item || item.sourcePages.length === 0) continue;
+				if (item.sourcePages.includes(notice.page)) {
+					exactTarget = { chapterId: chapter.id, itemIdx: i };
+				}
+				const maxPage = Math.max(...item.sourcePages);
+				if (maxPage <= notice.page) {
+					precedingTarget = { chapterId: chapter.id, itemIdx: i };
+				}
 			}
-			if (item.kind === 'code') {
-				return `\t\t${renderListing(item.text, item.firstLine)}`;
+		}
+
+		if (exactTarget) {
+			addNotice(exactTarget.chapterId, exactTarget.itemIdx, notice);
+		} else if (precedingTarget) {
+			addNotice(precedingTarget.chapterId, precedingTarget.itemIdx, notice);
+		} else if (chapters[0]) {
+			addNotice(chapters[0].id, -1, notice);
+		}
+	}
+
+	return result;
+}
+
+function renderChapterXhtml(
+	chapter: EpubChapter,
+	language: string,
+	noticesByItemIndex?: ReadonlyMap<number, DraftNoticeEntry[]>,
+): string {
+	const parts: string[] = [];
+	const leadingNotices = noticesByItemIndex?.get(-1);
+	if (leadingNotices) {
+		for (const notice of leadingNotices) {
+			parts.push(renderDraftNoticeXhtml(notice));
+		}
+	}
+
+	for (let i = 0; i < chapter.items.length; i++) {
+		const item = chapter.items[i];
+		if (!item) continue;
+		if (item.kind === 'heading') {
+			const level = item.headingLevel ?? 1;
+			parts.push(`\t\t<h${level}>${bookMarkdown.renderInline(item.text)}</h${level}>`);
+		} else if (item.kind === 'figure') {
+			parts.push(renderFigureXhtml(item.text));
+		} else if (item.kind === 'code') {
+			parts.push(`\t\t${renderListing(item.text, item.firstLine)}`);
+		} else if (item.kind === 'table') {
+			parts.push(renderTableXhtml(item.text));
+		} else {
+			parts.push(renderParagraphOrTocXhtml(item.text));
+		}
+
+		const itemNotices = noticesByItemIndex?.get(i);
+		if (itemNotices) {
+			for (const notice of itemNotices) {
+				parts.push(renderDraftNoticeXhtml(notice));
 			}
-			if (item.kind === 'table') {
-				return renderTableXhtml(item.text);
-			}
-			return renderParagraphOrTocXhtml(item.text);
-		})
-		.join('\n');
+		}
+	}
+
+	const trailingNotices = noticesByItemIndex?.get(chapter.items.length);
+	if (trailingNotices) {
+		for (const notice of trailingNotices) {
+			parts.push(renderDraftNoticeXhtml(notice));
+		}
+	}
+
+	const bodyHtml = parts.join('\n');
 
 	return [
 		'<?xml version="1.0" encoding="UTF-8"?>',
@@ -519,6 +637,12 @@ const DEFAULT_STYLES_CSS = [
 	'\tdisplay: block;',
 	'\tmargin: 0 auto;',
 	'}',
+	'.coverage-notice {',
+	'\tborder-left: 3px solid currentColor;',
+	'\tpadding: 0.5em 0.75em;',
+	'\tmargin: 1em 0;',
+	'\tfont-size: 0.92em;',
+	'}',
 	'',
 ].join('\n');
 
@@ -530,18 +654,38 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		throw new Error(`No page Markdown files found in ${options.bookDir}/pages`);
 	}
 
-	const unreviewedPages = pages.filter(p => p.frontmatter.status === 'needs-review');
-	if (unreviewedPages.length > 0 && !options.allowUnreviewed) {
-		const samplePages = unreviewedPages
-			.slice(0, 8)
-			.map(p => p.frontmatter.page)
-			.join(', ');
-		throw new Error(
-			`${unreviewedPages.length} page(s) still have status "needs-review" (e.g. pages ${samplePages}). Review them, run "pdf2epub fix-flagged", or pass --allow-unreviewed to build anyway.`,
-		);
+	const { chapters, stitchedCount } = stitchPagesAndGroupChapters(pages, manifest.title);
+	const coverage = inspectWorkspaceCoverage(options.bookDir);
+
+	const evaluation = evaluatePublicationPolicy({
+		inspection: coverage,
+		pages,
+		chapterCount: chapters.length,
+		allowUnreviewed: Boolean(options.allowUnreviewed),
+		draft: Boolean(options.draft),
+		...(options.fallbackAvailable !== undefined
+			? { fallbackAvailable: options.fallbackAvailable }
+			: {}),
+	});
+
+	if (coverage.status === 'legacy') {
+		const unreviewedPages = pages.filter(p => p.frontmatter.status === 'needs-review');
+		if (unreviewedPages.length > 0 && !options.allowUnreviewed) {
+			const samplePages = unreviewedPages
+				.slice(0, 8)
+				.map(p => p.frontmatter.page)
+				.join(', ');
+			throw new Error(
+				`${unreviewedPages.length} page(s) still have status "needs-review" (e.g. pages ${samplePages}). Review them, run "pdf2epub fix-flagged", or pass --allow-unreviewed to build anyway.`,
+			);
+		}
+	} else if (!evaluation.allowed) {
+		if (options.writeReport !== false) {
+			writeCoverageReport(options.bookDir, evaluation.report);
+		}
+		throw new CoveragePolicyError(evaluation);
 	}
 
-	const { chapters, stitchedCount } = stitchPagesAndGroupChapters(pages, manifest.title);
 	const hasBookCover =
 		pages
 			.find(page => page.frontmatter.page === 1)
@@ -560,7 +704,12 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		),
 	];
 
+	const noticesByChapter = evaluation.isDraft
+		? assignDraftNoticesToChapters(chapters, evaluation.draftNotices)
+		: new Map<string, Map<number, DraftNoticeEntry[]>>();
+
 	const zip = new JSZip();
+	const expectedAssets = new Map<string, Uint8Array>();
 	zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
 	zip.file('META-INF/container.xml', CONTAINER_XML, { compression: 'DEFLATE' });
 	zip.file('OEBPS/styles.css', options.stylesheet ?? DEFAULT_STYLES_CSS, {
@@ -572,24 +721,37 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 	zip.file('OEBPS/content.opf', renderContentOpf(manifest, chapters, figurePaths, hasBookCover), {
 		compression: 'DEFLATE',
 	});
+
 	if (hasBookCover) {
 		zip.file('OEBPS/cover.xhtml', renderCoverXhtml(manifest.language), { compression: 'DEFLATE' });
-		zip.file(
-			'OEBPS/images/cover.png',
-			readFileSync(join(options.bookDir, 'pages', BOOK_COVER_ASSET_PATH)),
-			{ compression: 'STORE' },
-		);
+		const coverDiskPath = join(options.bookDir, 'pages', BOOK_COVER_ASSET_PATH);
+		if (existsSync(coverDiskPath)) {
+			const coverBytes = readFileSync(coverDiskPath);
+			expectedAssets.set('OEBPS/images/cover.png', coverBytes);
+			zip.file('OEBPS/images/cover.png', coverBytes, { compression: 'STORE' });
+		} else if (coverage.status === 'legacy') {
+			readFileSync(coverDiskPath); // preserve legacy ENOENT error
+		}
 	}
 	for (const figurePath of figurePaths) {
-		zip.file(`OEBPS/${figurePath}`, readFileSync(join(options.bookDir, 'pages', figurePath)), {
-			compression: 'STORE',
-		});
+		const figDiskPath = join(options.bookDir, 'pages', figurePath);
+		if (existsSync(figDiskPath)) {
+			const figBytes = readFileSync(figDiskPath);
+			expectedAssets.set(`OEBPS/${figurePath}`, figBytes);
+			zip.file(`OEBPS/${figurePath}`, figBytes, { compression: 'STORE' });
+		} else if (coverage.status === 'legacy') {
+			readFileSync(figDiskPath); // preserve legacy ENOENT error
+		}
 	}
 
 	for (const chapter of chapters) {
-		zip.file(`OEBPS/${chapter.filename}`, renderChapterXhtml(chapter, manifest.language), {
-			compression: 'DEFLATE',
-		});
+		zip.file(
+			`OEBPS/${chapter.filename}`,
+			renderChapterXhtml(chapter, manifest.language, noticesByChapter.get(chapter.id)),
+			{
+				compression: 'DEFLATE',
+			},
+		);
 	}
 
 	const buffer = await zip.generateAsync({
@@ -597,10 +759,40 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		mimeType: 'application/epub+zip',
 	});
 
+	// Never emit an invalid/corrupt EPUB archive (or leave a stale publishable report on disk).
+	let reportPath: string | undefined;
+	if (coverage.status !== 'legacy') {
+		const archiveCheck = await parsePackagedEpub(buffer, { expectedAssets });
+		if (archiveCheck.packageStatus !== 'valid' || !archiveCheck.canPublishDraft) {
+			const failedEval = evaluatePublicationPolicy({
+				inspection: coverage,
+				pages,
+				chapterCount: chapters.length,
+				allowUnreviewed: Boolean(options.allowUnreviewed),
+				draft: Boolean(options.draft),
+				...(options.fallbackAvailable !== undefined
+					? { fallbackAvailable: options.fallbackAvailable }
+					: {}),
+				packagedVerification: {
+					packageStatus: archiveCheck.packageStatus,
+					canPublishDraft: archiveCheck.canPublishDraft,
+					packageErrors: archiveCheck.packageErrors,
+					assets: archiveCheck.assets,
+				},
+			});
+			if (options.writeReport !== false) {
+				writeCoverageReport(options.bookDir, failedEval.report);
+			}
+			throw new CoveragePolicyError(failedEval);
+		}
+		if (options.writeReport !== false) {
+			reportPath = writeCoverageReport(options.bookDir, evaluation.report);
+		}
+	}
+
 	const resolvedOutput = resolve(options.outputPath);
 	mkdirSync(dirname(resolvedOutput), { recursive: true });
 	writeFileSync(resolvedOutput, buffer);
-	const coverage = inspectWorkspaceCoverage(options.bookDir);
 
 	return {
 		outputPath: resolvedOutput,
@@ -608,5 +800,8 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		pageCount: pages.length,
 		stitchedCrossPageParagraphs: stitchedCount,
 		coverage,
+		report: evaluation.report,
+		isDraft: evaluation.isDraft,
+		...(reportPath ? { reportPath } : {}),
 	};
 }
