@@ -36,7 +36,8 @@ export type FindingCategory =
 	| 'contradiction'
 	| 'uncertain';
 
-export type GeneratedRole = 'navigation' | 'accessibility' | 'draft-notice';
+export type GeneratedRole =
+	'navigation' | 'accessibility' | 'draft-notice' | 'cover' | 'title-page';
 
 export type TableCellSpan = {
 	row: number;
@@ -302,9 +303,10 @@ type TokenSpan = {
 
 function tokenizeWithSpans(text: string): TokenSpan[] {
 	const spans: TokenSpan[] = [];
-	const re = /[\p{L}\p{N}]+|[=+\-*/<>≤≥≠±∑∫√|]+/gu;
+	const re = /<\/?(?:sup|sub)\b[^>]*>|[\p{L}\p{N}]+|[=+\-*/<>≤≥≠±∑∫√|]+/giu;
 	for (const match of text.matchAll(re)) {
 		const raw = match[0];
+		if (/^<\/?(?:sup|sub)\b/i.test(raw)) continue;
 		const idx = match.index;
 		if (idx === undefined) continue;
 		spans.push({ token: raw.toLowerCase(), start: idx, end: idx + raw.length });
@@ -351,6 +353,26 @@ function isGfmSeparatorRow(line: string): boolean {
 	return cells.length > 0 && cells.every(c => /^:?-{2,}:?$/.test(c));
 }
 
+function decodeHtmlEntities(text: string): string {
+	return text
+		.replace(/&#x([0-9a-fA-F]+);/g, (match, hex: string) => {
+			const cp = Number.parseInt(hex, 16);
+			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+		})
+		.replace(/&#(\d+);/g, (match, dec: string) => {
+			const cp = Number.parseInt(dec, 10);
+			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+		})
+		.replace(/&nbsp;/g, ' ')
+		.replace(/&mdash;/g, '—')
+		.replace(/&ndash;/g, '–')
+		.replace(/&quot;/g, '"')
+		.replace(/&apos;/g, "'")
+		.replace(/&lt;/g, '<')
+		.replace(/&gt;/g, '>')
+		.replace(/&amp;/g, '&');
+}
+
 function parseTableRows(text: string): string[][] {
 	const trimmed = text.trim();
 	if (trimmed.startsWith('<table')) {
@@ -359,7 +381,11 @@ function parseTableRows(text: string): string[][] {
 			const rowBody = trMatch[1] ?? '';
 			const cells: string[] = [];
 			for (const cellMatch of rowBody.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)) {
-				const stripped = (cellMatch[1] ?? '').replace(/<[^>]+>/g, '');
+				const withScripts = (cellMatch[1] ?? '')
+					.replace(/<sup\b[^>]*>/gi, '^')
+					.replace(/<sub\b[^>]*>/gi, '_')
+					.replace(/<\/(?:sup|sub)\s*>/gi, '');
+				const stripped = decodeHtmlEntities(withScripts.replace(/<[^>]+>/g, ''));
 				cells.push(normalizeWhitespace(stripped));
 			}
 			if (cells.length > 0) rows.push(cells);
@@ -623,8 +649,13 @@ function matchedOutputSliceRange(
 	let end =
 		lastIdx !== undefined ? (outputTokens[lastIdx]?.end ?? outputText.length) : outputText.length;
 
-	// Include immediately attached trailing punctuation (e.g. `.`, `?`, `!`, `]`, `)`) inside the matched slice
-	// so clean sentence punctuation is not left behind as a gap.
+	// Include immediately attached <sup>/<sub> tags and trailing punctuation inside the matched slice
+	// so clean superscripts/subscripts and sentence punctuation are not left behind as gaps.
+	const openScript = /<(?:sup|sub)\b[^>]*>$/i.exec(outputText.slice(0, start));
+	if (openScript) start -= openScript[0].length;
+	const closeScript = /^<\/(?:sup|sub)\s*>/i.exec(outputText.slice(end));
+	if (closeScript) end += closeScript[0].length;
+
 	while (end < outputText.length && /[.,;:!?)}\]]/.test(outputText[end] ?? '')) {
 		end++;
 	}
@@ -2672,7 +2703,7 @@ export function reconcileCheckpoint(
 					);
 					continue;
 				}
-				if (checkpoint === 'transformation') {
+				if (checkpoint === 'transformation' || checkpoint === 'packaging') {
 					const srcLastItem = srcAssign.outputItems[srcAssign.outputItems.length - 1];
 					const tgtFirstItem = targetAssign.outputItems[0];
 					const sameOutputBlock =
@@ -2875,6 +2906,7 @@ export function reconcileCheckpoints(
 	checkpoints: {
 		extraction?: CheckpointInput;
 		transformation?: CheckpointInput;
+		packaging?: CheckpointInput;
 	},
 ): MultiCheckpointReconciliationResult {
 	const byCheckpoint: Partial<Record<CoverageCheckpoint, CheckpointReconciliationResult>> = {};
@@ -2888,29 +2920,15 @@ export function reconcileCheckpoints(
 			checkpoints.transformation,
 		);
 	}
-
-	// Collect texts belonging to extraction regions that already failed with contradiction/duplicate/etc.,
-	// so downstream transformation doesn't re-attribute that same hallucinated text to transformation!
-	const extractionFaultTexts = new Set<string>();
-	if (checkpoints.extraction && byCheckpoint.extraction) {
-		const failedExtLocs = new Set<string>();
-		for (const f of byCheckpoint.extraction.findings) {
-			if (f.outputLocation) failedExtLocs.add(f.outputLocation);
-			if (f.outputText) {
-				const norm = normalizeWhitespace(f.outputText);
-				if (norm.length > 0) extractionFaultTexts.add(norm);
-			}
-		}
-		for (const item of checkpoints.extraction.items) {
-			if (failedExtLocs.has(item.location)) {
-				const norm = normalizeWhitespace(itemText(item));
-				if (norm.length > 0) extractionFaultTexts.add(norm);
-			}
-		}
+	if (checkpoints.packaging) {
+		byCheckpoint.packaging = reconcileCheckpoint('packaging', inventory, checkpoints.packaging);
 	}
 
 	const earliestByKey = new Map<string, AttributedFinding>();
 	let earliestFailingCheckpoint: CoverageCheckpoint | null = null;
+	// Track faulted output texts from earlier checkpoints so downstream unsupported findings
+	// carrying the exact same upstream-faulted text aren't re-attributed to a later stage.
+	const priorFaultTexts = new Set<string>();
 
 	for (const cp of CHECKPOINT_ORDER) {
 		const res = byCheckpoint[cp];
@@ -2919,19 +2937,36 @@ export function reconcileCheckpoints(
 			earliestFailingCheckpoint = cp;
 		}
 		for (const f of res.findings) {
-			// Skip downstream unsupported finding whose exact text was already attributed as an extraction fault.
 			if (
 				cp !== 'extraction' &&
 				f.regionId === null &&
 				f.category === 'unsupported' &&
 				f.outputText !== undefined &&
-				extractionFaultTexts.has(normalizeWhitespace(f.outputText))
+				priorFaultTexts.has(normalizeWhitespace(f.outputText))
 			) {
 				continue;
 			}
 			const key = findingKey(f);
 			if (!earliestByKey.has(key)) {
 				earliestByKey.set(key, { ...f, earliestCheckpoint: cp });
+			}
+		}
+
+		const cpInput = checkpoints[cp];
+		const failedLocs = new Set<string>();
+		for (const f of res.findings) {
+			if (f.outputLocation) failedLocs.add(f.outputLocation);
+			if (f.outputText) {
+				const norm = normalizeWhitespace(f.outputText);
+				if (norm.length > 0) priorFaultTexts.add(norm);
+			}
+		}
+		if (cpInput) {
+			for (const item of cpInput.items) {
+				if (failedLocs.has(item.location)) {
+					const norm = normalizeWhitespace(itemText(item));
+					if (norm.length > 0) priorFaultTexts.add(norm);
+				}
 			}
 		}
 	}
