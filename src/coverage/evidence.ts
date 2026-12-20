@@ -278,6 +278,127 @@ async function loadRefreshedInventory(
 	}
 }
 
+async function validateRefreshSource(
+	sourcePdf: string,
+	manifest: CoverageManifest,
+	canReusePersistedInventory: boolean,
+): Promise<RefreshEvidenceFailure | null> {
+	if (!existsSync(sourcePdf) && !canReusePersistedInventory) {
+		return {
+			ok: false,
+			reason: 'source-unavailable',
+			details: `Source PDF is not available at ${sourcePdf}.`,
+		};
+	}
+	if (!canReusePersistedInventory || !existsSync(sourcePdf)) return null;
+	const sourceFingerprint = await fingerprintPdf(sourcePdf);
+	return sourceFingerprint === manifest.pdfSha256
+		? null
+		: {
+				ok: false,
+				reason: 'source-inspection-failed',
+				details: 'Source PDF fingerprint does not match the existing coverage manifest.',
+			};
+}
+
+type RecoveryRefreshOptions = {
+	bookDir: string;
+	manifest: CoverageManifest;
+	inventory: SourceInventoryInput;
+	transformation: CheckpointInput;
+	reconciled: ReturnType<typeof reconcileCheckpoint>;
+	initialPriorPages: CoveragePage[];
+	selectedPages: readonly number[];
+	sourcePdf: string;
+	bookLanguage: string;
+	options: RefreshWorkspaceEvidenceOptions;
+};
+
+function persistBaselineReconciliation(options: RecoveryRefreshOptions): Map<number, string> {
+	persistReconciliationPages({
+		bookDir: options.bookDir,
+		manifest: options.manifest,
+		result: options.reconciled,
+		...(options.inventory.printedLabels ? { printedLabels: options.inventory.printedLabels } : {}),
+		...(options.initialPriorPages.length > 0 ? { priorPages: options.initialPriorPages } : {}),
+	});
+	writeSourceInventory(options.bookDir, options.manifest, options.inventory);
+	return computeWorkspaceContentDigests(options.bookDir, options.manifest.selectedPages);
+}
+
+function restoreBaselineReconciliation(
+	options: RecoveryRefreshOptions,
+	pageDigests: ReadonlyMap<number, string>,
+): void {
+	persistReconciliationPages({
+		bookDir: options.bookDir,
+		manifest: options.manifest,
+		result: options.reconciled,
+		pageContentDigests: pageDigests,
+		...(options.inventory.printedLabels ? { printedLabels: options.inventory.printedLabels } : {}),
+		...(options.initialPriorPages.length > 0 ? { priorPages: options.initialPriorPages } : {}),
+	});
+}
+
+async function runRecoveryRefresh(
+	options: RecoveryRefreshOptions,
+): Promise<{ ok: true; pages: CoveragePage[] } | RefreshEvidenceFailure> {
+	const pageDigests = persistBaselineReconciliation(options);
+	const executor =
+		options.options.recoveryExecutor ??
+		new LocalOcrRecoveryExecutor({
+			sourcePdf: options.sourcePdf,
+			...(options.options.dpi !== undefined ? { dpi: options.options.dpi } : {}),
+			language: options.bookLanguage,
+		});
+	const recovery = await coordinateLocalRecovery({
+		checkpoint: 'transformation',
+		inventory: options.inventory,
+		input: options.transformation,
+		executor,
+		persistence: {
+			bookDir: options.bookDir,
+			manifest: options.manifest,
+			pageDigests,
+		},
+		...(options.options.preferPersistedInventory
+			? {
+					strategyOrderForRegion: (region, findings) =>
+						selectDefaultStrategies(region, findings).filter(
+							strategy => strategy !== 'native-text',
+						),
+				}
+			: {}),
+	});
+	if (recovery.status === 'stopped-systemic') {
+		restoreBaselineReconciliation(options, pageDigests);
+		return {
+			ok: false,
+			reason: 'local-recovery-failed',
+			details: recovery.systemicError?.message ?? 'Local OCR recovery stopped before completion.',
+		};
+	}
+	const pages = readCurrentCoveragePages(options.bookDir, options.manifest);
+	if (JSON.stringify(recovery.updatedInput) !== JSON.stringify(options.transformation)) {
+		try {
+			applyRecoveredCheckpointToWorkspace(
+				options.bookDir,
+				recovery.updatedInput,
+				options.transformation,
+				options.selectedPages,
+			);
+		} catch (error) {
+			restoreBaselineReconciliation(options, pageDigests);
+			return {
+				ok: false,
+				reason: 'local-recovery-failed',
+				details: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+	return { ok: true, pages };
+}
+
 export async function refreshWorkspaceEvidenceFromSource(
 	bookDir: string,
 	options: RefreshWorkspaceEvidenceOptions = {},
@@ -287,27 +408,17 @@ export async function refreshWorkspaceEvidenceFromSource(
 	const { inspection, manifest } = prepared;
 	const bookManifest = readBookManifest(bookDir);
 	const sourcePdf = options.sourcePdfOverride ?? bookManifest.sourcePdf;
-	const canReusePersistedInventory =
+	const canReusePersistedInventory = Boolean(
 		options.preferPersistedInventory &&
-		inspection.status === 'current' &&
-		inspection.inventory !== undefined;
-	if (!existsSync(sourcePdf) && !canReusePersistedInventory) {
-		return {
-			ok: false,
-			reason: 'source-unavailable',
-			details: `Source PDF is not available at ${sourcePdf}.`,
-		};
-	}
-	if (canReusePersistedInventory && existsSync(sourcePdf)) {
-		const sourceFingerprint = await fingerprintPdf(sourcePdf);
-		if (sourceFingerprint !== manifest.pdfSha256) {
-			return {
-				ok: false,
-				reason: 'source-inspection-failed',
-				details: 'Source PDF fingerprint does not match the existing coverage manifest.',
-			};
-		}
-	}
+			inspection.status === 'current' &&
+			inspection.inventory !== undefined,
+	);
+	const sourceFailure = await validateRefreshSource(
+		sourcePdf,
+		manifest,
+		canReusePersistedInventory,
+	);
+	if (sourceFailure) return sourceFailure;
 	const pages = loadAllPageDocuments(bookDir);
 	const selectedPages = pages.map(page => page.frontmatter.page).sort((a, b) => a - b);
 	if (selectedPages.length === 0) {
@@ -333,77 +444,19 @@ export async function refreshWorkspaceEvidenceFromSource(
 		inspection.status === 'current'
 			? inspection.pages
 			: readCurrentCoveragePages(bookDir, manifest);
-	persistReconciliationPages({
+	const recovery = await runRecoveryRefresh({
 		bookDir,
 		manifest,
-		result: reconciled,
-		...(inventory.printedLabels ? { printedLabels: inventory.printedLabels } : {}),
-		...(initialPriorPages.length > 0 ? { priorPages: initialPriorPages } : {}),
-	});
-	writeSourceInventory(bookDir, manifest, inventory);
-
-	const executor =
-		options.recoveryExecutor ??
-		new LocalOcrRecoveryExecutor({
-			sourcePdf,
-			...(options.dpi !== undefined ? { dpi: options.dpi } : {}),
-			language: readBookManifest(bookDir).language,
-		});
-	const pageDigests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
-	const recovery = await coordinateLocalRecovery({
-		checkpoint: 'transformation',
 		inventory,
-		input: transformation,
-		executor,
-		persistence: { bookDir, manifest, pageDigests },
-		...(options.preferPersistedInventory
-			? {
-					strategyOrderForRegion: (region, findings) =>
-						selectDefaultStrategies(region, findings).filter(
-							strategy => strategy !== 'native-text',
-						),
-				}
-			: {}),
+		transformation,
+		reconciled,
+		initialPriorPages,
+		selectedPages,
+		sourcePdf,
+		bookLanguage: bookManifest.language,
+		options,
 	});
-	if (recovery.status === 'stopped-systemic') {
-		persistReconciliationPages({
-			bookDir,
-			manifest,
-			result: reconciled,
-			pageContentDigests: pageDigests,
-			...(inventory.printedLabels ? { printedLabels: inventory.printedLabels } : {}),
-			...(initialPriorPages.length > 0 ? { priorPages: initialPriorPages } : {}),
-		});
-		return {
-			ok: false,
-			reason: 'local-recovery-failed',
-			details: recovery.systemicError?.message ?? 'Local OCR recovery stopped before completion.',
-		};
-	}
-	const pagesWithRecoveryHistory = readCurrentCoveragePages(bookDir, manifest);
-	if (JSON.stringify(recovery.updatedInput) !== JSON.stringify(transformation)) {
-		try {
-			applyRecoveredCheckpointToWorkspace(
-				bookDir,
-				recovery.updatedInput,
-				transformation,
-				selectedPages,
-			);
-		} catch (error) {
-			persistReconciliationPages({
-				bookDir,
-				manifest,
-				result: reconciled,
-				...(inventory.printedLabels ? { printedLabels: inventory.printedLabels } : {}),
-				...(initialPriorPages.length > 0 ? { priorPages: initialPriorPages } : {}),
-			});
-			return {
-				ok: false,
-				reason: 'local-recovery-failed',
-				details: error instanceof Error ? error.message : String(error),
-			};
-		}
-	}
+	if (!recovery.ok) return recovery;
 
 	const refreshedTransformation = transformationInputFromWorkspace(bookDir, selectedPages);
 	const refreshedReconciliation = reconcileCheckpoint(
@@ -416,7 +469,7 @@ export async function refreshWorkspaceEvidenceFromSource(
 		manifest,
 		result: refreshedReconciliation,
 		...(inventory.printedLabels ? { printedLabels: inventory.printedLabels } : {}),
-		priorPages: pagesWithRecoveryHistory,
+		priorPages: recovery.pages,
 	});
 
 	return {

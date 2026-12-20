@@ -760,6 +760,102 @@ async function evaluateFalseAlarmControl(
 	};
 }
 
+function createFalseAlarmCounts(): Map<CoverageRegion['kind'], FalseAlarmCounts> {
+	return new Map(ALL_CONTENT_KINDS.map(kind => [kind, { ref: 0, investigated: 0, unresolved: 0 }]));
+}
+
+function createNoopStrategyExecutor(): LocalStrategyExecutor {
+	return {
+		async runStrategy() {
+			return {
+				observations: [],
+				note: 'No additional evidence available in deterministic control run',
+			};
+		},
+	};
+}
+
+async function evaluateFalseAlarmControls(
+	controls: readonly ControlEvaluationInput[],
+	countsByKind: Map<CoverageRegion['kind'], FalseAlarmCounts>,
+): Promise<{ outcomes: ControlOutcome[]; unnecessaryHumanInterventions: number }> {
+	const outcomes: ControlOutcome[] = [];
+	let unnecessaryHumanInterventions = 0;
+	const executor = createNoopStrategyExecutor();
+	for (const control of controls) {
+		const outcome = await evaluateFalseAlarmControl(control, executor, countsByKind);
+		if (outcome.requiredHumanIntervention) unnecessaryHumanInterventions += 1;
+		outcomes.push(outcome);
+	}
+	return { outcomes, unnecessaryHumanInterventions };
+}
+
+type FalseAlarmSummary = {
+	perKind: PerKindFalseAlarmMetric[];
+	absentKinds: CoverageRegion['kind'][];
+	totalReferenceRegions: number;
+	totalUnnecessarilyInvestigated: number;
+	totalIncorrectlyUnresolved: number;
+	allWithinCeilings: boolean;
+};
+
+function rateWithinCeiling(rate: number | null, ceiling: number): boolean | null {
+	return rate === null ? null : rate <= ceiling;
+}
+
+function summarizeFalseAlarmKind(
+	kind: CoverageRegion['kind'],
+	counts: FalseAlarmCounts,
+	investigationCeiling: number,
+	unresolvedCeiling: number,
+): PerKindFalseAlarmMetric {
+	const absent = counts.ref === 0;
+	const investigationRate = absent ? null : counts.investigated / counts.ref;
+	const unresolvedRate = absent ? null : counts.unresolved / counts.ref;
+	return {
+		kind,
+		referenceCount: counts.ref,
+		unnecessarilyInvestigated: counts.investigated,
+		incorrectlyUnresolved: counts.unresolved,
+		investigationRate,
+		unresolvedRate,
+		absent,
+		withinInvestigationCeiling: rateWithinCeiling(investigationRate, investigationCeiling),
+		withinUnresolvedCeiling: rateWithinCeiling(unresolvedRate, unresolvedCeiling),
+	};
+}
+
+function summarizeFalseAlarmCounts(
+	countsByKind: ReadonlyMap<CoverageRegion['kind'], FalseAlarmCounts>,
+	investigationCeiling: number,
+	unresolvedCeiling: number,
+): FalseAlarmSummary {
+	const perKind = ALL_CONTENT_KINDS.map(kind =>
+		summarizeFalseAlarmKind(
+			kind,
+			countsByKind.get(kind) ?? { ref: 0, investigated: 0, unresolved: 0 },
+			investigationCeiling,
+			unresolvedCeiling,
+		),
+	);
+	return {
+		perKind,
+		absentKinds: perKind.filter(row => row.absent).map(row => row.kind),
+		totalReferenceRegions: perKind.reduce((total, row) => total + row.referenceCount, 0),
+		totalUnnecessarilyInvestigated: perKind.reduce(
+			(total, row) => total + row.unnecessarilyInvestigated,
+			0,
+		),
+		totalIncorrectlyUnresolved: perKind.reduce(
+			(total, row) => total + row.incorrectlyUnresolved,
+			0,
+		),
+		allWithinCeilings: perKind.every(
+			row => row.withinInvestigationCeiling !== false && row.withinUnresolvedCeiling !== false,
+		),
+	};
+}
+
 export async function measureFalseAlarmRates(
 	controls: readonly ControlEvaluationInput[],
 	options?: {
@@ -769,96 +865,38 @@ export async function measureFalseAlarmRates(
 ): Promise<FalseAlarmReport> {
 	const investigationCeiling = options?.investigationCeiling ?? INITIAL_FALSE_INVESTIGATION_CEILING;
 	const unresolvedCeiling = options?.unresolvedCeiling ?? INITIAL_FALSE_UNRESOLVED_CEILING;
-
-	const countsByKind = new Map<
-		CoverageRegion['kind'],
-		{ ref: number; investigated: number; unresolved: number }
-	>();
-	for (const kind of ALL_CONTENT_KINDS) {
-		countsByKind.set(kind, { ref: 0, investigated: 0, unresolved: 0 });
-	}
-
-	const controlOutcomes: ControlOutcome[] = [];
-	let unnecessaryHumanInterventions = 0;
-
-	// No-op strategy executor (used only if an unexpected investigation occurs on a clean control)
-	const noopExecutor: LocalStrategyExecutor = {
-		async runStrategy() {
-			return {
-				observations: [],
-				note: 'No additional evidence available in deterministic control run',
-			};
-		},
-	};
-
-	for (const ctrl of controls) {
-		const outcome = await evaluateFalseAlarmControl(ctrl, noopExecutor, countsByKind);
-		if (outcome.requiredHumanIntervention) unnecessaryHumanInterventions += 1;
-		controlOutcomes.push(outcome);
-	}
-
-	const perKind: PerKindFalseAlarmMetric[] = [];
-	const absentKinds: CoverageRegion['kind'][] = [];
-	let totalRef = 0;
-	let totalInv = 0;
-	let totalUnres = 0;
-	let allWithinCeilings = true;
-
-	for (const kind of ALL_CONTENT_KINDS) {
-		const b = countsByKind.get(kind) ?? { ref: 0, investigated: 0, unresolved: 0 };
-		totalRef += b.ref;
-		totalInv += b.investigated;
-		totalUnres += b.unresolved;
-
-		const absent = b.ref === 0;
-		if (absent) absentKinds.push(kind);
-
-		const investigationRate = absent ? null : b.investigated / b.ref;
-		const unresolvedRate = absent ? null : b.unresolved / b.ref;
-		const withinInvestigationCeiling =
-			investigationRate === null ? null : investigationRate <= investigationCeiling;
-		const withinUnresolvedCeiling =
-			unresolvedRate === null ? null : unresolvedRate <= unresolvedCeiling;
-
-		if (withinInvestigationCeiling === false || withinUnresolvedCeiling === false) {
-			allWithinCeilings = false;
-		}
-
-		perKind.push({
-			kind,
-			referenceCount: b.ref,
-			unnecessarilyInvestigated: b.investigated,
-			incorrectlyUnresolved: b.unresolved,
-			investigationRate,
-			unresolvedRate,
-			absent,
-			withinInvestigationCeiling,
-			withinUnresolvedCeiling,
-		});
-	}
-
-	if (unnecessaryHumanInterventions > 0) {
-		allWithinCeilings = false;
-	}
+	const countsByKind = createFalseAlarmCounts();
+	const { outcomes, unnecessaryHumanInterventions } = await evaluateFalseAlarmControls(
+		controls,
+		countsByKind,
+	);
+	const summary = summarizeFalseAlarmCounts(countsByKind, investigationCeiling, unresolvedCeiling);
+	const allWithinCeilings = summary.allWithinCeilings && unnecessaryHumanInterventions === 0;
 
 	return {
 		ceilings: {
 			investigation: investigationCeiling,
 			unresolved: unresolvedCeiling,
 		},
-		totalReferenceRegions: totalRef,
-		totalUnnecessarilyInvestigated: totalInv,
-		totalIncorrectlyUnresolved: totalUnres,
-		overallInvestigationRate: totalRef > 0 ? totalInv / totalRef : null,
-		overallUnresolvedRate: totalRef > 0 ? totalUnres / totalRef : null,
-		perKind,
-		absentKinds,
-		controls: controlOutcomes,
+		totalReferenceRegions: summary.totalReferenceRegions,
+		totalUnnecessarilyInvestigated: summary.totalUnnecessarilyInvestigated,
+		totalIncorrectlyUnresolved: summary.totalIncorrectlyUnresolved,
+		overallInvestigationRate:
+			summary.totalReferenceRegions > 0
+				? summary.totalUnnecessarilyInvestigated / summary.totalReferenceRegions
+				: null,
+		overallUnresolvedRate:
+			summary.totalReferenceRegions > 0
+				? summary.totalIncorrectlyUnresolved / summary.totalReferenceRegions
+				: null,
+		perKind: summary.perKind,
+		absentKinds: summary.absentKinds,
+		controls: outcomes,
 		unnecessaryHumanInterventions,
 		allWithinCeilings,
 		limitations: [
-			`Measured across ${controls.length} supported offline control run(s) totaling ${totalRef} correctly converted reference region(s).`,
-			`Absent content categories in this set: ${absentKinds.length > 0 ? absentKinds.join(', ') : 'none'}.`,
+			`Measured across ${controls.length} supported offline control run(s) totaling ${summary.totalReferenceRegions} correctly converted reference region(s).`,
+			`Absent content categories in this set: ${summary.absentKinds.length > 0 ? summary.absentKinds.join(', ') : 'none'}.`,
 			'Small per-kind denominators (e.g. 1–2 regions for equation, figure, caption, footnote, table) mean a single false alarm would exceed 5%; larger holdout corpora are needed to tighten statistical confidence.',
 		],
 	};
