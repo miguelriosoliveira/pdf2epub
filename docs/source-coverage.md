@@ -245,6 +245,20 @@ to rewrap prose while leaving the extraction unchanged.
 Fixture IDs are test handles, not matching evidence. Passing these harness
 tests proves the defects were injected, not that the converter detects them.
 
+### Qualification and real-model evaluation protocol
+
+Normal CI runs deterministic offline qualification without model weights:
+
+- `pnpm test test/coverage/metrics.test.ts` — asserts zero observed critical misses across the independent inventory audit and all injected failure scenarios, per-kind false-investigation (`<= 5%`) and false-unresolved (`<= 1%`) ceilings with absent categories reported, zero unnecessary human interventions on supported controls, bounded page render buffers, separate check vs. recovery overhead measurement, and active mandatory enforcement.
+- `pnpm run eval:coverage` (or `pnpm run eval:coverage -- --json`) — prints build/node/verifier versions, denominators, per-kind false-alarm rates, render buffer bounds, overhead comparison, and explicitly tracked unmet targets without relaxing fidelity checks.
+
+Real-model evaluation runs separately on compatible local hardware before release:
+
+1. Warm and cache the exact local OCR model weights (`mineru`, `macos-vision`, `tesseract`, and any secondary model) on the target machine before timing.
+2. Run the identical page range and settings twice on the same machine: baseline conversion with coverage verification disabled vs. conversion with mandatory coverage verification enabled, recording `pdf2epub` commit/version, Node version, hardware/OS, exact OCR model versions, wall time (ordinary checks separated from exceptional recovery), peak RSS/heap memory, temporary disk usage, and per-kind numerators/denominators/absent categories.
+3. Verify mandatory enforcement is enabled (`pnpm run eval:coverage` reports `Mandatory enforcement: ENABLED (PASS)`) and track any unmet performance target explicitly without disabling or relaxing critical fidelity checks.
+4. Keep raw private PDFs, workspace Markdown, per-page `coverage/*.json`, and generated EPUBs local; publish only cleared fixtures and aggregate metrics.
+
 ## Ownership and rollout
 
 Deliver focused, tested PRs. Start in observation mode for development, then
