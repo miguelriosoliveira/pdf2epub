@@ -6,6 +6,9 @@ describe('PDF string decoding', () => {
 		expect(decodePdfLiteralString(String.raw`line\nnext\twith\141\050\051\\`)).toBe(
 			'line\nnext\twitha()\\',
 		);
+		expect(decodePdfLiteralString(String.raw`\r\b\f`)).toBe('\r\b\f');
+		expect(decodePdfLiteralString('a\\\r\nb\\\nc')).toBe('abc');
+		expect(decodePdfLiteralString('x\\q\\')).toBe('xq');
 	});
 
 	it('decodes complete and half-byte PDF hex strings', () => {
