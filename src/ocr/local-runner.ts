@@ -17,7 +17,7 @@ const OFFLINE_ENV = {
 };
 
 function processArgument(value: string, label: string): string {
-	if (!/^[\p{L}\p{N}\p{M}_./:@%+=,~-]+$/u.test(value)) {
+	if (!/^[\p{L}\p{N}\p{M}_./:@%+=,~\s-]+$/u.test(value)) {
 		throw new Error(
 			`${label} contains unsupported characters; use a direct alphanumeric path or option`,
 		);

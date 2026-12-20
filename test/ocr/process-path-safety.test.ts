@@ -19,6 +19,12 @@ describe('OCR process and path safety', () => {
 		);
 	});
 
+	it('preserves whitespace in POSIX process arguments', async () => {
+		await expect(
+			runLocalOcr('POSIX filename', '/usr/bin/printf', ['book\nname.pdf']),
+		).resolves.toBe('book\nname.pdf');
+	});
+
 	it('rejects unrepresentable MinerU output paths before invoking OCR', async () => {
 		await expect(
 			new MineruOcrProvider().renderPageImage({
