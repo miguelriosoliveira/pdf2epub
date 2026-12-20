@@ -2,6 +2,13 @@
 import { existsSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { Command } from 'commander';
+import {
+	captureOcrBatchProvenance,
+	computeRecognitionConfigSha256,
+	inspectWorkspaceCoverage,
+	persistOcrProvenance,
+	verifyLegacyWorkspaceFromSource,
+} from '../coverage/provenance.ts';
 import { buildEpubFromWorkspace } from '../epub/builder.ts';
 import {
 	collectFlaggedCandidates,
@@ -151,6 +158,11 @@ export function createCliProgram(): Command {
 					'Choose a separate workspace when changing the source PDF or switching OCR engines.',
 				);
 			}
+			if (existsSync(pdfPath) && inspectWorkspaceCoverage(outDir).status === 'damaged') {
+				throw new Error(
+					'Existing coverage store is damaged or unsupported; refusing to overwrite workspace.',
+				);
+			}
 			console.log(`[pdf2epub] Using OCR engine: ${provider.engine}`);
 			if (provider.engine === 'macos-vision') {
 				console.log(
@@ -172,10 +184,14 @@ export function createCliProgram(): Command {
 			});
 			process.stdout.write('\n');
 
+			let writtenDocs: import('../types/domain.ts').PageDocument[];
+			let capturedProvenance: import('../coverage/provenance.ts').CapturedPageProvenance[];
 			if ('documents' in ocrBatch) {
 				writeStructuredOcrToWorkspace(outDir, ocrBatch.documents, ocrBatch.assets);
+				writtenDocs = ocrBatch.documents;
+				capturedProvenance = ocrBatch.provenance;
 			} else {
-				await writeOcrPagesToWorkspace({
+				writtenDocs = await writeOcrPagesToWorkspace({
 					bookDir: outDir,
 					pdfPath,
 					pages: ocrBatch.pages,
@@ -183,6 +199,11 @@ export function createCliProgram(): Command {
 					dpi,
 					threshold,
 					profile: layoutProfile,
+				});
+				capturedProvenance = captureOcrBatchProvenance({
+					engine: provider.engine === 'tesseract' ? 'tesseract' : 'macos-vision',
+					ocrPages: ocrBatch.pages,
+					documents: writtenDocs,
 				});
 			}
 
@@ -206,6 +227,24 @@ export function createCliProgram(): Command {
 				stats,
 			};
 			writeBookManifest(outDir, manifest);
+
+			if (existsSync(pdfPath) && writtenDocs.length > 0) {
+				await persistOcrProvenance({
+					bookDir: outDir,
+					pdfPath,
+					engine: provider.engine,
+					configSha256: computeRecognitionConfigSha256({
+						engine: provider.engine,
+						language: lang,
+						dpi,
+						layoutProfile: provider.engine === 'mineru' ? undefined : layoutProfile,
+					}),
+					selectedPages: writtenDocs.map(d => d.frontmatter.page),
+					documents: writtenDocs,
+					provenance: capturedProvenance,
+					preserveExistingPages: true,
+				});
+			}
 
 			const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
 			const candidates = collectFlaggedCandidates(allDocs);
@@ -263,6 +302,24 @@ export function createCliProgram(): Command {
 			console.log(
 				`Scanned Pages: ${docs.length}/${manifest.totalPages} | Clean: ${stats.cleanPages} | Reviewed: ${stats.reviewedPages} | Needs Review: ${stats.flaggedPages} (${stats.totalFlaggedBlocks} blocks)`,
 			);
+			const coverage = inspectWorkspaceCoverage(bookDir);
+			if (coverage.status === 'legacy') {
+				console.log(
+					coverage.canVerifyFromSource
+						? `Coverage: legacy (unverified). Run "pdf2epub verify ${bookDir}" for non-destructive verification from source.`
+						: 'Coverage: legacy (unverified; source PDF not available at recorded path).',
+				);
+			} else if (coverage.status === 'damaged') {
+				console.log(`Coverage: damaged (${coverage.details})`);
+			} else if (coverage.status === 'stale') {
+				console.log(
+					`Coverage: stale (unverified; affected pages: ${coverage.stalePages.join(', ') || 'manifest'}).`,
+				);
+			} else {
+				console.log(
+					`Coverage: ${coverage.unverified ? 'recorded (unverified regions remain)' : 'verified'} (${coverage.pages.length} page(s), engine=${coverage.manifest.engine}).`,
+				);
+			}
 
 			const flaggedDocs = docs.filter(d => d.frontmatter.status === 'needs-review');
 			if (flaggedDocs.length === 0) {
@@ -347,6 +404,34 @@ export function createCliProgram(): Command {
 		});
 
 	program
+		.command('verify')
+		.description('Non-destructively initialize or inspect source coverage from the source PDF')
+		.argument('<bookDir>', 'Path to book workspace directory')
+		.option('--pdf <path>', 'Override source PDF path when verifying a legacy workspace')
+		.action(async (bookDirArg: string, opts: { pdf?: string }) => {
+			const bookDir = resolve(bookDirArg);
+			const inspection = inspectWorkspaceCoverage(bookDir);
+			if (inspection.status === 'legacy') {
+				const result = await verifyLegacyWorkspaceFromSource(bookDir, {
+					...(opts.pdf ? { sourcePdfOverride: resolve(opts.pdf) } : {}),
+				});
+				if (!result.ok) {
+					throw new Error(result.details);
+				}
+				console.log(
+					`[pdf2epub] Initialized non-destructive source coverage for ${result.pages.length} page(s) in ${bookDir}.`,
+				);
+				return;
+			}
+			if (inspection.status === 'damaged') {
+				throw new Error(`Coverage store is damaged (${inspection.details})`);
+			}
+			console.log(
+				`[pdf2epub] Workspace coverage status: ${inspection.status}${inspection.unverified ? ' (unverified)' : ''}.`,
+			);
+		});
+
+	program
 		.command('build')
 		.description('Compile reviewed per-page Markdown files into an EPUB 3 archive')
 		.argument('<bookDir>', 'Path to book workspace directory')
@@ -366,6 +451,17 @@ export function createCliProgram(): Command {
 			console.log(
 				`[pdf2epub] Compiled ${result.pageCount} page(s) into ${result.chapterCount} chapter(s) (${result.stitchedCrossPageParagraphs} cross-page block(s) stitched).`,
 			);
+			if (result.coverage.status === 'legacy') {
+				console.log(
+					result.coverage.canVerifyFromSource
+						? `[pdf2epub] Coverage: legacy workspace exported as unverified. Run "pdf2epub verify ${resolve(bookDirArg)}" for non-destructive verification.`
+						: '[pdf2epub] Coverage: legacy workspace exported as unverified.',
+				);
+			} else if (result.coverage.status === 'damaged') {
+				console.log(`[pdf2epub] Coverage: damaged store (${result.coverage.details})`);
+			} else if (result.coverage.unverified) {
+				console.log(`[pdf2epub] Coverage: unverified (${result.coverage.status}).`);
+			}
 		});
 
 	return program;

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { syncWorkspaceCoverageAfterEdit } from '../coverage/provenance.ts';
 import {
 	loadAllPageDocuments,
 	readBookManifest,
@@ -397,7 +398,10 @@ export async function repairFlaggedBlocks(options: LlmRepairOptions): Promise<Ll
 		writePageFile(options.bookDir, pageDoc);
 	}
 
-	if (touchedPages.size > 0) syncManifestStats(options.bookDir);
+	if (touchedPages.size > 0) {
+		syncManifestStats(options.bookDir);
+		syncWorkspaceCoverageAfterEdit(options.bookDir);
+	}
 
 	return {
 		estimate,

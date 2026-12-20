@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import JSZip from 'jszip';
+import {
+	inspectWorkspaceCoverage,
+	type WorkspaceCoverageInspection,
+} from '../coverage/provenance.ts';
 import { createBookMarkdown, renderMathBlock } from '../markdown/book-markdown.ts';
 import { escapeXml, sanitizeHtmlTable } from '../markdown/html-table.ts';
 import { MATH_FRACTION_CSS, renderEscapedPowers, renderPowers } from '../markdown/math.ts';
@@ -36,6 +40,8 @@ export interface BuildEpubOptions {
 	bookDir: string;
 	outputPath: string;
 	allowUnreviewed?: boolean;
+	/** Optional CSS override for OEBPS/styles.css; stylesheet-only rebuilds do not rerun OCR. */
+	stylesheet?: string | undefined;
 }
 
 export interface BuildEpubResult {
@@ -43,6 +49,7 @@ export interface BuildEpubResult {
 	chapterCount: number;
 	pageCount: number;
 	stitchedCrossPageParagraphs: number;
+	coverage: WorkspaceCoverageInspection;
 }
 
 export function stitchPagesAndGroupChapters(
@@ -556,7 +563,9 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 	const zip = new JSZip();
 	zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
 	zip.file('META-INF/container.xml', CONTAINER_XML, { compression: 'DEFLATE' });
-	zip.file('OEBPS/styles.css', DEFAULT_STYLES_CSS, { compression: 'DEFLATE' });
+	zip.file('OEBPS/styles.css', options.stylesheet ?? DEFAULT_STYLES_CSS, {
+		compression: 'DEFLATE',
+	});
 	zip.file('OEBPS/nav.xhtml', renderNavXhtml(manifest.title, chapters, manifest.language), {
 		compression: 'DEFLATE',
 	});
@@ -591,11 +600,13 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 	const resolvedOutput = resolve(options.outputPath);
 	mkdirSync(dirname(resolvedOutput), { recursive: true });
 	writeFileSync(resolvedOutput, buffer);
+	const coverage = inspectWorkspaceCoverage(options.bookDir);
 
 	return {
 		outputPath: resolvedOutput,
 		chapterCount: chapters.length,
 		pageCount: pages.length,
 		stitchedCrossPageParagraphs: stitchedCount,
+		coverage,
 	};
 }

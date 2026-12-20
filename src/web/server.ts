@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { syncWorkspaceCoverageAfterEdit } from '../coverage/provenance.ts';
 import { repairFlaggedBlocks } from '../llm/repair.ts';
 import { FIGURE_ASSET_NAME } from '../markdown/book-markdown.ts';
 import { MATH_FRACTION_CSS } from '../markdown/math.ts';
@@ -745,6 +746,7 @@ export async function startReviewServer(options: {
 				pageDoc.frontmatter.status = remainingFlaggedBlocks > 0 ? 'needs-review' : 'reviewed';
 				writePageFile(bookDir, pageDoc);
 				syncManifestStats(bookDir);
+				syncWorkspaceCoverageAfterEdit(bookDir);
 				sendJson(res, 200, {
 					ok: true,
 					acceptedBlockId: block.id,
@@ -782,6 +784,7 @@ export async function startReviewServer(options: {
 						writeFileSync(mdPath, body.markdown, 'utf8');
 					}
 					syncManifestStats(bookDir);
+					syncWorkspaceCoverageAfterEdit(bookDir);
 					sendJson(res, 200, { ok: true });
 					return;
 				}
