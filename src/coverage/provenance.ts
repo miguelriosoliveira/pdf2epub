@@ -445,6 +445,12 @@ function blockAssetPath(blockText: string): string | undefined {
 	);
 }
 
+function compareCodeUnits(left: string, right: string): number {
+	if (left < right) return -1;
+	if (left > right) return 1;
+	return 0;
+}
+
 function computeBlockAssetSha256(bookDir: string, blockText: string): string | null {
 	const assetPath = blockAssetPath(blockText);
 	if (!assetPath) return null;
@@ -475,9 +481,6 @@ export function computePageContentDigest(bookDir: string, page: number): string 
 		// Temporarily malformed Markdown still hashes deterministically from raw bytes.
 	}
 
-	function compareCodeUnits(left: string, right: string): number {
-		return left < right ? -1 : left > right ? 1 : 0;
-	}
 	const parts: Uint8Array[] = [Buffer.from(rawMarkdown, 'utf8')];
 	for (const assetPath of assetPaths) {
 		const fullPath = resolveWorkspacePath(bookDir, 'pages', assetPath);
