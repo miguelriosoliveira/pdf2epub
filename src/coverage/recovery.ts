@@ -323,7 +323,7 @@ function itemEvidenceKey(item: CheckpointOutputItem): string {
 						height: Number(item.bbox.height.toFixed(4)),
 					}
 				: null,
-			marks: (item.marks ?? []).map(m => m.kind).sort(),
+			marks: (item.marks ?? []).map(m => m.kind).sort((a, b) => a.localeCompare(b)),
 			tableSpans: item.tableSpans ?? null,
 			headingLevel: item.headingLevel ?? null,
 			sectionHref: item.sectionHref ?? null,
@@ -535,7 +535,7 @@ function collectAffectedRelationIds(
  * - placing newly recovered missing regions at the exact `(page, regionOrder)` slot derived
  *   from matched regions (never confusing per-page `region.order` with global `item.order`).
  */
-function spliceLocalizedReplacement(options: {
+type SpliceReplacementOptions = {
 	currentInput: CheckpointInput;
 	currentVerified: VerifiedCheckpointResult;
 	targetRegion: SourceRegionInput;
@@ -543,19 +543,18 @@ function spliceLocalizedReplacement(options: {
 	replacementItems: readonly CheckpointOutputItem[];
 	protectedLocations: ReadonlySet<string>;
 	protectedItemDigests: ReadonlyMap<string, string>;
-}):
-	| { ok: true; candidate: CheckpointInput }
-	| { ok: false; outcome: 'verification-failed' | 'neighbor-conflict'; reason: string } {
-	const {
-		currentInput,
-		currentVerified,
-		targetRegion,
-		currentRec,
-		replacementItems,
-		protectedLocations,
-		protectedItemDigests,
-	} = options;
+};
 
+type SpliceReplacementResult =
+	| { ok: true; candidate: CheckpointInput }
+	| { ok: false; outcome: 'verification-failed' | 'neighbor-conflict'; reason: string };
+
+function spliceConflict(reason: string): SpliceReplacementResult {
+	return { ok: false, outcome: 'neighbor-conflict', reason };
+}
+
+function spliceLocalizedReplacement(options: SpliceReplacementOptions): SpliceReplacementResult {
+	const { currentInput, currentVerified, targetRegion, currentRec, replacementItems } = options;
 	if (replacementItems.length === 0) {
 		return {
 			ok: false,
@@ -565,131 +564,182 @@ function spliceLocalizedReplacement(options: {
 	}
 
 	const ownedLocations = new Set(currentRec.outputs.map(o => o.location));
+	const locationsUsedByOthers = outputLocationsUsedByOtherRegions(currentVerified, targetRegion.id);
+	const ownershipConflict = findOwnedLocationConflict({
+		ownedLocations,
+		locationsUsedByOthers,
+		protectedLocations: options.protectedLocations,
+	});
+	if (ownershipConflict) return spliceConflict(ownershipConflict);
 
-	// Track locations used by any OTHER region so shared/joined output blocks are never deleted!
-	const locationsUsedByOthers = new Set<string>();
-	for (const other of currentVerified.regions) {
-		if (other.id === targetRegion.id) continue;
-		for (const o of other.outputs) locationsUsedByOthers.add(o.location);
-	}
-
-	for (const loc of ownedLocations) {
-		if (protectedLocations.has(loc)) {
-			return {
-				ok: false,
-				outcome: 'neighbor-conflict',
-				reason: `Target region shares protected user-edited location "${loc}"`,
-			};
-		}
-		if (locationsUsedByOthers.has(loc)) {
-			return {
-				ok: false,
-				outcome: 'neighbor-conflict',
-				reason: `Target region shares output location "${loc}" with another region`,
-			};
-		}
-	}
-
-	for (const rep of replacementItems) {
-		if (protectedLocations.has(rep.location)) {
-			return {
-				ok: false,
-				outcome: 'neighbor-conflict',
-				reason: `Replacement attempted to overwrite protected user-edited location "${rep.location}"`,
-			};
-		}
-		if (
-			!ownedLocations.has(rep.location) &&
-			currentInput.items.some(existing => existing.location === rep.location)
-		) {
-			return {
-				ok: false,
-				outcome: 'neighbor-conflict',
-				reason: `Replacement attempted to overwrite unrelated existing location "${rep.location}"`,
-			};
-		}
-	}
+	const replacementConflict = findReplacementLocationConflict({
+		currentInput,
+		ownedLocations,
+		replacementItems,
+		protectedLocations: options.protectedLocations,
+	});
+	if (replacementConflict) return spliceConflict(replacementConflict);
 
 	const candidate = cloneCheckpointInput(currentInput);
-	// Sort by existing `order` first so unsorted inputs never get inverted on reindex!
 	candidate.items.sort((a, b) => a.order - b.order);
-
 	const keptOrderBefore = candidate.items
 		.filter(it => !ownedLocations.has(it.location))
 		.map(it => it.location);
 
 	if (ownedLocations.size > 0) {
-		let insertIdx = candidate.items.findIndex(it => ownedLocations.has(it.location));
-		if (insertIdx === -1) insertIdx = candidate.items.length;
-		const kept = candidate.items.filter(it => !ownedLocations.has(it.location));
-		const before = kept.slice(0, Math.min(insertIdx, kept.length));
-		const after = kept.slice(Math.min(insertIdx, kept.length));
-		candidate.items = [...before, ...replacementItems.map(it => ({ ...it })), ...after];
+		replaceOwnedItems(candidate, ownedLocations, replacementItems);
 	} else {
-		// Derive each existing item's true `(page, regionOrder)` from matched regions so multi-page
-		// and pageless transformation items insert at the exact right reading-order slot!
-		const locationSourcePos = new Map<string, { page: number; regionOrder: number }>();
-		for (const r of currentVerified.regions) {
-			for (const o of r.outputs) {
-				if (!locationSourcePos.has(o.location)) {
-					locationSourcePos.set(o.location, { page: r.page, regionOrder: r.order });
-				}
-			}
-		}
-
-		let insertIdx = candidate.items.length;
-		for (let i = 0; i < candidate.items.length; i++) {
-			const it = candidate.items[i];
-			if (!it) continue;
-			const mapped = locationSourcePos.get(it.location);
-			const itemPage = mapped?.page ?? it.page;
-			if (itemPage === undefined) continue;
-			if (itemPage > targetRegion.page) {
-				insertIdx = i;
-				break;
-			}
-			if (
-				itemPage === targetRegion.page &&
-				mapped !== undefined &&
-				mapped.regionOrder >= targetRegion.order
-			) {
-				insertIdx = i;
-				break;
-			}
-		}
-		candidate.items.splice(insertIdx, 0, ...replacementItems.map(it => ({ ...it })));
+		insertMissingItems(candidate, currentVerified, targetRegion, replacementItems);
 	}
 
 	const reindexed = candidate.items.map((it, idx) => ({ ...it, order: idx }));
-
-	// Verify protected user-edited items are byte-for-byte intact (content) & relative order preserved!
-	for (const [loc, expectedDigest] of protectedItemDigests) {
-		const found = reindexed.find(it => it.location === loc);
-		if (!found || itemContentDigest(found) !== expectedDigest) {
-			return {
-				ok: false,
-				outcome: 'neighbor-conflict',
-				reason: `Protected user-edited item "${loc}" would be altered`,
-			};
-		}
-	}
-	const replacementLocs = new Set(replacementItems.map(it => it.location));
-	const keptOrderAfter = reindexed
-		.filter(it => !replacementLocs.has(it.location))
-		.map(it => it.location);
-	if (
-		keptOrderAfter.length !== keptOrderBefore.length ||
-		!keptOrderBefore.every((loc, i) => keptOrderAfter[i] === loc)
-	) {
-		return {
-			ok: false,
-			outcome: 'neighbor-conflict',
-			reason: 'Replacement altered relative order of unrelated items',
-		};
-	}
+	const preservationConflict = findSplicePreservationConflict(
+		reindexed,
+		keptOrderBefore,
+		replacementItems,
+		options.protectedItemDigests,
+	);
+	if (preservationConflict) return spliceConflict(preservationConflict);
 
 	candidate.items = reindexed;
 	return { ok: true, candidate };
+}
+
+function outputLocationsUsedByOtherRegions(
+	verified: VerifiedCheckpointResult,
+	targetRegionId: string,
+): Set<string> {
+	const locations = new Set<string>();
+	for (const region of verified.regions) {
+		if (region.id === targetRegionId) continue;
+		for (const output of region.outputs) locations.add(output.location);
+	}
+	return locations;
+}
+
+function findOwnedLocationConflict(options: {
+	ownedLocations: ReadonlySet<string>;
+	locationsUsedByOthers: ReadonlySet<string>;
+	protectedLocations: ReadonlySet<string>;
+}): string | null {
+	for (const location of options.ownedLocations) {
+		if (options.protectedLocations.has(location)) {
+			return `Target region shares protected user-edited location "${location}"`;
+		}
+		if (options.locationsUsedByOthers.has(location)) {
+			return `Target region shares output location "${location}" with another region`;
+		}
+	}
+	return null;
+}
+
+function findReplacementLocationConflict(options: {
+	currentInput: CheckpointInput;
+	ownedLocations: ReadonlySet<string>;
+	replacementItems: readonly CheckpointOutputItem[];
+	protectedLocations: ReadonlySet<string>;
+}): string | null {
+	const existingLocations = new Set(options.currentInput.items.map(item => item.location));
+	for (const replacement of options.replacementItems) {
+		if (options.protectedLocations.has(replacement.location)) {
+			return `Replacement attempted to overwrite protected user-edited location "${replacement.location}"`;
+		}
+		if (
+			!options.ownedLocations.has(replacement.location) &&
+			existingLocations.has(replacement.location)
+		) {
+			return `Replacement attempted to overwrite unrelated existing location "${replacement.location}"`;
+		}
+	}
+	return null;
+}
+
+function replaceOwnedItems(
+	candidate: CheckpointInput,
+	ownedLocations: ReadonlySet<string>,
+	replacementItems: readonly CheckpointOutputItem[],
+): void {
+	const foundIndex = candidate.items.findIndex(item => ownedLocations.has(item.location));
+	const insertIndex = foundIndex === -1 ? candidate.items.length : foundIndex;
+	const kept = candidate.items.filter(item => !ownedLocations.has(item.location));
+	const before = kept.slice(0, Math.min(insertIndex, kept.length));
+	const after = kept.slice(Math.min(insertIndex, kept.length));
+	candidate.items = [...before, ...replacementItems.map(item => ({ ...item })), ...after];
+}
+
+function sourcePositionsByLocation(
+	verified: VerifiedCheckpointResult,
+): Map<string, { page: number; regionOrder: number }> {
+	const positions = new Map<string, { page: number; regionOrder: number }>();
+	for (const region of verified.regions) {
+		for (const output of region.outputs) {
+			if (!positions.has(output.location)) {
+				positions.set(output.location, { page: region.page, regionOrder: region.order });
+			}
+		}
+	}
+	return positions;
+}
+
+function insertionIndexForMissingRegion(
+	items: readonly CheckpointOutputItem[],
+	sourcePositions: ReadonlyMap<string, { page: number; regionOrder: number }>,
+	targetRegion: SourceRegionInput,
+): number {
+	for (const [index, item] of items.entries()) {
+		const mapped = sourcePositions.get(item.location);
+		const itemPage = mapped?.page ?? item.page;
+		if (itemPage === undefined) continue;
+		if (itemPage > targetRegion.page) return index;
+		if (
+			itemPage === targetRegion.page &&
+			mapped !== undefined &&
+			mapped.regionOrder >= targetRegion.order
+		) {
+			return index;
+		}
+	}
+	return items.length;
+}
+
+function insertMissingItems(
+	candidate: CheckpointInput,
+	verified: VerifiedCheckpointResult,
+	targetRegion: SourceRegionInput,
+	replacementItems: readonly CheckpointOutputItem[],
+): void {
+	const insertIndex = insertionIndexForMissingRegion(
+		candidate.items,
+		sourcePositionsByLocation(verified),
+		targetRegion,
+	);
+	candidate.items.splice(insertIndex, 0, ...replacementItems.map(item => ({ ...item })));
+}
+
+function findSplicePreservationConflict(
+	items: readonly CheckpointOutputItem[],
+	keptOrderBefore: readonly string[],
+	replacementItems: readonly CheckpointOutputItem[],
+	protectedItemDigests: ReadonlyMap<string, string>,
+): string | null {
+	for (const [location, expectedDigest] of protectedItemDigests) {
+		const found = items.find(item => item.location === location);
+		if (!found || itemContentDigest(found) !== expectedDigest) {
+			return `Protected user-edited item "${location}" would be altered`;
+		}
+	}
+
+	const replacementLocations = new Set(replacementItems.map(item => item.location));
+	const keptOrderAfter = items
+		.filter(item => !replacementLocations.has(item.location))
+		.map(item => item.location);
+	if (
+		keptOrderAfter.length !== keptOrderBefore.length ||
+		!keptOrderBefore.every((location, index) => keptOrderAfter[index] === location)
+	) {
+		return 'Replacement altered relative order of unrelated items';
+	}
+	return null;
 }
 
 function findingSignature(f: ReconciliationFinding): string {
@@ -732,8 +782,30 @@ function checkNeighborRegressions(options: {
 	protectedRegionIds: ReadonlySet<string>;
 }): string | null {
 	const { before, after, targetRegionId, affectedIds, protectedRegionIds } = options;
+	const unsupportedRegression = findUnsupportedOutputRegression(before, after);
+	if (unsupportedRegression) return unsupportedRegression;
 
-	// 1) Check no new unsupported output items were introduced!
+	const beforeByRegion = findingsByRegion(before);
+	const afterByRegion = findingsByRegion(after);
+	const beforeRegionMap = new Map(before.regions.map(region => [region.id, region]));
+	for (const afterRegion of after.regions) {
+		if (afterRegion.id === targetRegionId) continue;
+		const regression = checkRegionRegression({
+			afterRegion,
+			beforeRegion: beforeRegionMap.get(afterRegion.id),
+			afterFindings: afterByRegion.get(afterRegion.id) ?? [],
+			beforeFindings: beforeByRegion.get(afterRegion.id) ?? [],
+			label: neighborLabel(afterRegion.id, affectedIds, protectedRegionIds),
+		});
+		if (regression) return regression;
+	}
+	return null;
+}
+
+function findUnsupportedOutputRegression(
+	before: VerifiedCheckpointResult,
+	after: VerifiedCheckpointResult,
+): string | null {
 	const beforeUnsupportedSigs = new Set(
 		before.findings
 			.filter(f => f.regionId === null)
@@ -746,40 +818,43 @@ function checkNeighborRegressions(options: {
 			return `Replacement introduced unsupported output (${f.outputLocation ?? f.reason})`;
 		}
 	}
+	return null;
+}
 
-	// 2) Compare per-region finding signatures, output link count, and disposition rank!
-	const beforeByRegion = findingsByRegion(before);
-	const afterByRegion = findingsByRegion(after);
-	const beforeRegMap = new Map(before.regions.map(r => [r.id, r]));
+function neighborLabel(
+	regionId: string,
+	affectedIds: ReadonlySet<string>,
+	protectedRegionIds: ReadonlySet<string>,
+): string {
+	if (protectedRegionIds.has(regionId)) return 'user-edited neighbor';
+	return affectedIds.has(regionId) ? 'related region' : 'unrelated region';
+}
 
-	for (const afterReg of after.regions) {
-		if (afterReg.id === targetRegionId) continue;
-		const beforeReg = beforeRegMap.get(afterReg.id);
-		const label = protectedRegionIds.has(afterReg.id)
-			? 'user-edited neighbor'
-			: affectedIds.has(afterReg.id)
-				? 'related region'
-				: 'unrelated region';
-
-		if (beforeReg) {
-			if (afterReg.outputs.length < beforeReg.outputs.length) {
-				return `Replacement stripped output link from ${label} ${afterReg.id}`;
-			}
-			if (
-				DISPOSITION_RANK[afterReg.disposition.state] < DISPOSITION_RANK[beforeReg.disposition.state]
-			) {
-				return `Replacement worsened disposition of ${label} ${afterReg.id} (${beforeReg.disposition.state} -> ${afterReg.disposition.state})`;
-			}
-		}
-
-		const beforeSigs = new Set((beforeByRegion.get(afterReg.id) ?? []).map(findingSignature));
-		for (const af of afterByRegion.get(afterReg.id) ?? []) {
-			if (!beforeSigs.has(findingSignature(af))) {
-				return `Replacement introduced regression on ${label} ${afterReg.id}: ${af.reason}`;
-			}
-		}
+function checkRegionRegression(options: {
+	afterRegion: ReconciledRegion;
+	beforeRegion: ReconciledRegion | undefined;
+	beforeFindings: readonly ReconciliationFinding[];
+	afterFindings: readonly ReconciliationFinding[];
+	label: string;
+}): string | null {
+	const { afterRegion, beforeRegion, label } = options;
+	if (beforeRegion && afterRegion.outputs.length < beforeRegion.outputs.length) {
+		return `Replacement stripped output link from ${label} ${afterRegion.id}`;
+	}
+	if (
+		beforeRegion &&
+		DISPOSITION_RANK[afterRegion.disposition.state] <
+			DISPOSITION_RANK[beforeRegion.disposition.state]
+	) {
+		return `Replacement worsened disposition of ${label} ${afterRegion.id} (${beforeRegion.disposition.state} -> ${afterRegion.disposition.state})`;
 	}
 
+	const beforeSignatures = new Set(options.beforeFindings.map(findingSignature));
+	for (const finding of options.afterFindings) {
+		if (!beforeSignatures.has(findingSignature(finding))) {
+			return `Replacement introduced regression on ${label} ${afterRegion.id}: ${finding.reason}`;
+		}
+	}
 	return null;
 }
 
@@ -839,23 +914,8 @@ export function verifyFallbackCrop(options: {
 }): { ok: true; evidence: string } | { ok: false; reason: string } {
 	const { source, replacement, inventory, userModifiedRegionIds } = options;
 
-	if (!replacement.asset.present) {
-		return { ok: false, reason: 'Fallback crop asset is marked not present' };
-	}
-	if (!replacement.asset.src || replacement.asset.src.trim().length === 0) {
-		return { ok: false, reason: 'Fallback crop asset is missing a valid src path' };
-	}
-	if (replacement.asset.bytes !== undefined && replacement.asset.bytes.byteLength === 0) {
-		return { ok: false, reason: 'Fallback crop asset bytes are empty (0 bytes)' };
-	}
-	if (
-		(replacement.asset.width !== undefined &&
-			(!Number.isFinite(replacement.asset.width) || replacement.asset.width <= 0)) ||
-		(replacement.asset.height !== undefined &&
-			(!Number.isFinite(replacement.asset.height) || replacement.asset.height <= 0))
-	) {
-		return { ok: false, reason: 'Fallback crop image dimensions must be finite positive numbers' };
-	}
+	const invalidAsset = invalidFallbackAssetReason(replacement);
+	if (invalidAsset) return { ok: false, reason: invalidAsset };
 	if (!isValidMeasuredBBox(replacement.bbox)) {
 		return { ok: false, reason: 'Fallback crop bbox is invalid or outside [0, 1] page bounds' };
 	}
@@ -869,7 +929,6 @@ export function verifyFallbackCrop(options: {
 		};
 	}
 
-	// Reject arbitrarily oversized crops (e.g. full-page screenshot for a small paragraph)
 	const maxAllowedArea = Math.max(
 		bboxArea(widenBoundsForContext(source.bbox, 0.08, 0.08)),
 		bboxArea(source.bbox) * 3,
@@ -881,29 +940,64 @@ export function verifyFallbackCrop(options: {
 		};
 	}
 
-	// Ensure the fallback crop does not excessively encroach on a non-overlapping neighbor region!
-	for (const other of inventory.regions) {
-		if (other.id === source.id || other.page !== source.page || other.excluded !== undefined) {
-			continue;
-		}
-		const sourceAlreadyOverlapped = bboxContainment(other.bbox, source.bbox);
-		if (sourceAlreadyOverlapped > 0.25) continue;
-		const overlapOnNeighbor = bboxContainment(other.bbox, replacement.bbox);
-		if (overlapOnNeighbor > 0.25) {
-			const kindLabel = userModifiedRegionIds.has(other.id)
-				? 'user-edited neighbor'
-				: 'neighbor region';
-			return {
-				ok: false,
-				reason: `Fallback crop overlaps ${(overlapOnNeighbor * 100).toFixed(0)}% of ${kindLabel} ${other.id}`,
-			};
-		}
-	}
+	const overlapReason = fallbackNeighborOverlapReason({
+		source,
+		replacement,
+		regions: inventory.regions,
+		userModifiedRegionIds,
+	});
+	if (overlapReason) return { ok: false, reason: overlapReason };
 
 	return {
 		ok: true,
 		evidence: `Verified fallback image crop "${replacement.asset.src}" covering ${(containment * 100).toFixed(0)}% of region ${source.id}`,
 	};
+}
+
+function invalidFallbackAssetReason(replacement: FallbackReplacement): string | null {
+	if (!replacement.asset.present) return 'Fallback crop asset is marked not present';
+	if (!replacement.asset.src || replacement.asset.src.trim().length === 0) {
+		return 'Fallback crop asset is missing a valid src path';
+	}
+	if (replacement.asset.bytes?.byteLength === 0) {
+		return 'Fallback crop asset bytes are empty (0 bytes)';
+	}
+	const invalidWidth =
+		replacement.asset.width !== undefined &&
+		(!Number.isFinite(replacement.asset.width) || replacement.asset.width <= 0);
+	const invalidHeight =
+		replacement.asset.height !== undefined &&
+		(!Number.isFinite(replacement.asset.height) || replacement.asset.height <= 0);
+	return invalidWidth || invalidHeight
+		? 'Fallback crop image dimensions must be finite positive numbers'
+		: null;
+}
+
+function fallbackNeighborOverlapReason(options: {
+	source: SourceRegionInput;
+	replacement: FallbackReplacement;
+	regions: readonly SourceRegionInput[];
+	userModifiedRegionIds: ReadonlySet<string>;
+}): string | null {
+	for (const other of options.regions) {
+		if (isExcludedFallbackNeighbor(options.source, other)) continue;
+		const overlap = bboxContainment(other.bbox, options.replacement.bbox);
+		if (overlap <= 0.25) continue;
+		const kindLabel = options.userModifiedRegionIds.has(other.id)
+			? 'user-edited neighbor'
+			: 'neighbor region';
+		return `Fallback crop overlaps ${(overlap * 100).toFixed(0)}% of ${kindLabel} ${other.id}`;
+	}
+	return null;
+}
+
+function isExcludedFallbackNeighbor(source: SourceRegionInput, other: SourceRegionInput): boolean {
+	return (
+		other.id === source.id ||
+		other.page !== source.page ||
+		other.excluded !== undefined ||
+		bboxContainment(other.bbox, source.bbox) > 0.25
+	);
 }
 
 function toPersistedObservation(
@@ -950,7 +1044,7 @@ function mergeUniqueObservations(
 	return merged;
 }
 
-function persistPageCoverage(options: {
+type PersistPageCoverageOptions = {
 	persistence: RecoveryPersistenceConfig;
 	page: number;
 	checkpoint: CoverageCheckpoint;
@@ -960,7 +1054,9 @@ function persistPageCoverage(options: {
 	collectedObservationsByRegion: ReadonlyMap<string, OutputObservationInput[]>;
 	userModifiedRegionIds: ReadonlySet<string>;
 	preservedFallbacks: ReadonlyMap<string, PreservedFallbackMeta>;
-}): void {
+};
+
+function persistPageCoverage(options: PersistPageCoverageOptions): void {
 	const {
 		persistence,
 		page,
@@ -980,132 +1076,27 @@ function persistPageCoverage(options: {
 	const pageRegions = verified.regions
 		.filter(r => r.page === page)
 		.sort((a, b) => a.order - b.order);
-
-	// Symmetrize cross-page `continues-to` / `has-caption` incoming links so downstream pages
-	// record upstream pages in `contributors` (matching `persistReconciliationPages`).
-	const incomingCrossPageRels = new Map<
-		string,
-		Array<{ relation: string; page: number; regionId: string }>
-	>();
-	for (const other of verified.regions) {
-		if (!selectedPages.has(other.page)) continue;
-		for (const rel of other.relationships) {
-			if (rel.page !== page || other.page === page) continue;
-			if (rel.relation !== 'continues-to' && rel.relation !== 'has-caption') continue;
-			const inverse = rel.relation === 'continues-to' ? 'continues-from' : 'caption-for';
-			let list = incomingCrossPageRels.get(rel.regionId);
-			if (!list) {
-				list = [];
-				incomingCrossPageRels.set(rel.regionId, list);
-			}
-			list.push({ relation: inverse, page: other.page, regionId: other.id });
-		}
-	}
-
-	const contributorPages = new Set<number>([page]);
-	for (const r of pageRegions) {
-		for (const rel of r.relationships) {
-			// Only include linked pages within the manifest's selected page range (partial-range safety).
-			if (selectedPages.has(rel.page)) {
-				contributorPages.add(rel.page);
-			}
-		}
-		for (const inv of incomingCrossPageRels.get(r.id) ?? []) {
-			if (selectedPages.has(inv.page)) {
-				contributorPages.add(inv.page);
-			}
-		}
-	}
-
-	const contributors = [...contributorPages]
-		.sort((a, b) => a - b)
-		.map(p => ({
-			page: p,
-			contentSha256: persistence.pageDigests.get(p) ?? fingerprint(`page:${p}`),
-		}));
-
-	const regions: CoverageRegion[] = pageRegions.map(r => {
-		const fallbackPreserved = preservedFallbacks.get(r.id);
-		const isUserMod = userModifiedRegionIds.has(r.id);
-		const srcReg = inventory.regions.find(sr => sr.id === r.id);
-		const safeBBox = isValidMeasuredBBox(r.bbox)
-			? r.bbox
-			: (srcReg?.bbox ?? { x: 0, y: 0, width: 1, height: 1 });
-
-		let outputs = r.outputs.map(o => ({
-			location: o.location,
-			...(o.sourceRange ? { sourceRange: o.sourceRange } : {}),
-			...(o.outputRange ? { outputRange: o.outputRange } : {}),
-		}));
-		let disposition: CoverageRegion['disposition'] = r.disposition;
-
-		if (isUserMod) {
-			disposition = {
-				state: 'user-modified',
-				acknowledged: true,
-				reason: 'Preserved explicit user edit',
-			};
-		} else if (fallbackPreserved && disposition.state === 'preserved') {
-			if (outputs.length === 0) {
-				outputs = [{ location: fallbackPreserved.location }];
-			}
-		}
-
-		// Ensure schema invariant: represented regions require at least one output link.
-		if (
-			(disposition.state === 'verified' || disposition.state === 'preserved') &&
-			outputs.length === 0
-		) {
-			disposition = { state: 'missing', reason: 'Missing output link' };
-		}
-
-		const mergedObservations = mergeUniqueObservations(
-			[collectedObservationsByRegion.get(r.id) ?? [], r.observations],
-			safeBBox,
-		);
-
-		const rels: Array<{ relation: string; page: number; regionId: string }> = [];
-		const seenRelKeys = new Set<string>();
-		for (const rel of [...r.relationships, ...(incomingCrossPageRels.get(r.id) ?? [])]) {
-			if (!selectedPages.has(rel.page)) continue;
-			const key = `${rel.relation}:${rel.page}:${rel.regionId}`;
-			if (seenRelKeys.has(key)) continue;
-			seenRelKeys.add(key);
-			rels.push({ relation: rel.relation, page: rel.page, regionId: rel.regionId });
-		}
-
-		return {
-			id: r.id,
-			bbox: safeBBox,
-			order: r.order,
-			kind: r.kind,
-			relationships: rels,
-			outputs,
-			observations: mergedObservations,
-			recovery: (persistedAttemptsByRegion.get(r.id) ?? []).slice(
-				0,
-				MAX_LOCAL_STRATEGIES_PER_REGION,
-			),
-			disposition,
-		};
-	});
-
-	// Preserve ALL `verified.outputFindings` (including duplicate output findings and pageless/out-of-range
-	// findings assigned to `firstSelectedPage`), matching `persistReconciliationPages`.
-	const outputFindings = verified.outputFindings
-		.filter(f => {
-			const ownerPage =
-				f.candidatePage !== undefined && selectedPages.has(f.candidatePage)
-					? f.candidatePage
-					: firstSelectedPage;
-			return ownerPage === page;
-		})
-		.map(f => ({
-			location: f.location,
-			...(f.candidatePage !== undefined ? { candidatePage: f.candidatePage } : {}),
-			checkpoint: f.checkpoint,
-			reason: f.reason,
-		}));
+	const incomingCrossPageRels = collectIncomingCrossPageRelations(verified, page, selectedPages);
+	const contributors = persistedContributors(
+		persistence,
+		page,
+		pageRegions,
+		incomingCrossPageRels,
+		selectedPages,
+	);
+	const regions = pageRegions.map(region =>
+		toPersistedCoverageRegion({
+			region,
+			inventory,
+			selectedPages,
+			incomingRelations: incomingCrossPageRels.get(region.id) ?? [],
+			persistedAttempts: persistedAttemptsByRegion.get(region.id) ?? [],
+			collectedObservations: collectedObservationsByRegion.get(region.id) ?? [],
+			isUserModified: userModifiedRegionIds.has(region.id),
+			preservedFallback: preservedFallbacks.get(region.id),
+		}),
+	);
+	const outputFindings = persistedOutputFindings(verified, page, firstSelectedPage, selectedPages);
 
 	const coveragePage: CoveragePage = {
 		version: 1,
@@ -1118,6 +1109,200 @@ function persistPageCoverage(options: {
 	};
 
 	writeCoveragePage(persistence.bookDir, persistence.manifest, coveragePage);
+}
+
+type PersistedRelationship = { relation: string; page: number; regionId: string };
+
+function collectIncomingCrossPageRelations(
+	verified: VerifiedCheckpointResult,
+	page: number,
+	selectedPages: ReadonlySet<number>,
+): Map<string, PersistedRelationship[]> {
+	const incoming = new Map<string, PersistedRelationship[]>();
+	for (const region of verified.regions) {
+		if (!selectedPages.has(region.page)) continue;
+		for (const relationship of region.relationships) {
+			const inverse = incomingRelationship(relationship, region.page, page);
+			if (!inverse) continue;
+			addRelationship(incoming, relationship.regionId, {
+				relation: inverse,
+				page: region.page,
+				regionId: region.id,
+			});
+		}
+	}
+	return incoming;
+}
+
+function incomingRelationship(
+	relationship: PersistedRelationship,
+	sourcePage: number,
+	targetPage: number,
+): string | null {
+	if (relationship.page !== targetPage || sourcePage === targetPage) return null;
+	if (relationship.relation === 'continues-to') return 'continues-from';
+	return relationship.relation === 'has-caption' ? 'caption-for' : null;
+}
+
+function addRelationship(
+	relationships: Map<string, PersistedRelationship[]>,
+	regionId: string,
+	relationship: PersistedRelationship,
+): void {
+	const list = relationships.get(regionId);
+	if (list) {
+		list.push(relationship);
+		return;
+	}
+	relationships.set(regionId, [relationship]);
+}
+
+function persistedContributors(
+	persistence: RecoveryPersistenceConfig,
+	page: number,
+	pageRegions: readonly ReconciledRegion[],
+	incomingRelations: ReadonlyMap<string, PersistedRelationship[]>,
+	selectedPages: ReadonlySet<number>,
+): CoveragePage['contributors'] {
+	const contributorPages = new Set<number>([page]);
+	for (const region of pageRegions) {
+		addSelectedRelationshipPages(contributorPages, region.relationships, selectedPages);
+		addSelectedRelationshipPages(
+			contributorPages,
+			incomingRelations.get(region.id) ?? [],
+			selectedPages,
+		);
+	}
+	return [...contributorPages]
+		.sort((a, b) => a - b)
+		.map(contributorPage => ({
+			page: contributorPage,
+			contentSha256:
+				persistence.pageDigests.get(contributorPage) ?? fingerprint(`page:${contributorPage}`),
+		}));
+}
+
+function addSelectedRelationshipPages(
+	pages: Set<number>,
+	relationships: readonly PersistedRelationship[],
+	selectedPages: ReadonlySet<number>,
+): void {
+	for (const relationship of relationships) {
+		if (selectedPages.has(relationship.page)) pages.add(relationship.page);
+	}
+}
+
+function toPersistedCoverageRegion(options: {
+	region: ReconciledRegion;
+	inventory: SourceInventoryInput;
+	selectedPages: ReadonlySet<number>;
+	incomingRelations: readonly PersistedRelationship[];
+	persistedAttempts: CoverageRegion['recovery'];
+	collectedObservations: readonly OutputObservationInput[];
+	isUserModified: boolean;
+	preservedFallback: PreservedFallbackMeta | undefined;
+}): CoverageRegion {
+	const { region, inventory } = options;
+	const sourceRegion = inventory.regions.find(candidate => candidate.id === region.id);
+	const bbox = isValidMeasuredBBox(region.bbox)
+		? region.bbox
+		: (sourceRegion?.bbox ?? { x: 0, y: 0, width: 1, height: 1 });
+	const outputs = persistedOutputs(region, options.preservedFallback);
+	const disposition = persistedDisposition(region, outputs, options.isUserModified);
+	return {
+		id: region.id,
+		bbox,
+		order: region.order,
+		kind: region.kind,
+		relationships: persistedRelationships(
+			region.relationships,
+			options.incomingRelations,
+			options.selectedPages,
+		),
+		outputs,
+		observations: mergeUniqueObservations(
+			[options.collectedObservations, region.observations],
+			bbox,
+		),
+		recovery: options.persistedAttempts.slice(0, MAX_LOCAL_STRATEGIES_PER_REGION),
+		disposition,
+	};
+}
+
+function persistedOutputs(
+	region: ReconciledRegion,
+	preservedFallback: PreservedFallbackMeta | undefined,
+): CoverageRegion['outputs'] {
+	const outputs = region.outputs.map(output => ({
+		location: output.location,
+		...(output.sourceRange ? { sourceRange: output.sourceRange } : {}),
+		...(output.outputRange ? { outputRange: output.outputRange } : {}),
+	}));
+	if (preservedFallback && region.disposition.state === 'preserved' && outputs.length === 0) {
+		outputs.push({ location: preservedFallback.location });
+	}
+	return outputs;
+}
+
+function persistedDisposition(
+	region: ReconciledRegion,
+	outputs: CoverageRegion['outputs'],
+	isUserModified: boolean,
+): CoverageRegion['disposition'] {
+	if (isUserModified) {
+		return {
+			state: 'user-modified',
+			acknowledged: true,
+			reason: 'Preserved explicit user edit',
+		};
+	}
+	const represented =
+		region.disposition.state === 'verified' || region.disposition.state === 'preserved';
+	return represented && outputs.length === 0
+		? { state: 'missing', reason: 'Missing output link' }
+		: region.disposition;
+}
+
+function persistedRelationships(
+	relationships: readonly PersistedRelationship[],
+	incomingRelations: readonly PersistedRelationship[],
+	selectedPages: ReadonlySet<number>,
+): PersistedRelationship[] {
+	const seen = new Set<string>();
+	const persisted: PersistedRelationship[] = [];
+	for (const relationship of [...relationships, ...incomingRelations]) {
+		const key = `${relationship.relation}:${relationship.page}:${relationship.regionId}`;
+		if (!selectedPages.has(relationship.page) || seen.has(key)) continue;
+		seen.add(key);
+		persisted.push({
+			relation: relationship.relation,
+			page: relationship.page,
+			regionId: relationship.regionId,
+		});
+	}
+	return persisted;
+}
+
+function persistedOutputFindings(
+	verified: VerifiedCheckpointResult,
+	page: number,
+	firstSelectedPage: number,
+	selectedPages: ReadonlySet<number>,
+): CoveragePage['outputFindings'] {
+	return verified.outputFindings
+		.filter(finding => {
+			const ownerPage =
+				finding.candidatePage !== undefined && selectedPages.has(finding.candidatePage)
+					? finding.candidatePage
+					: firstSelectedPage;
+			return ownerPage === page;
+		})
+		.map(finding => ({
+			location: finding.location,
+			...(finding.candidatePage !== undefined ? { candidatePage: finding.candidatePage } : {}),
+			checkpoint: finding.checkpoint,
+			reason: finding.reason,
+		}));
 }
 
 // ─── Main Recovery Coordinator ───────────────────────────────────────────────
@@ -1135,641 +1320,856 @@ function persistPageCoverage(options: {
 export async function coordinateLocalRecovery(
 	options: RecoveryCoordinatorOptions,
 ): Promise<RecoveryCoordinationResult> {
-	const { checkpoint, inventory, executor, fallback, persistence, strategyOrderForRegion } =
-		options;
+	return new LocalRecoveryCoordinator(options).run();
+}
 
-	const userModifiedRegionIds = new Set(options.userModifiedRegionIds ?? []);
-	const userModifiedLocations = new Set(options.userModifiedLocations ?? []);
-	const persistedAttemptsByRegion = new Map<string, CoverageRegion['recovery']>();
-	const priorObservationsByRegion = new Map<string, OutputObservationInput[]>();
-	const preservedFallbacks = new Map<string, PreservedFallbackMeta>();
+type RegionRecoveryContext = {
+	source: SourceRegionInput;
+	page: number;
+	rec: ReconciledRegion;
+	initialState: CoverageRegion['disposition']['state'];
+	cause: string;
+	affectedIds: ReadonlySet<string>;
+	priorAttempts: CoverageRegion['recovery'];
+	plannedStrategies: readonly LocalRecoveryStrategy[];
+	seenEvidence: Set<string>;
+	collectedObservations: OutputObservationInput[];
+};
 
-	if (options.priorAttemptsByRegion) {
-		for (const [id, list] of options.priorAttemptsByRegion) {
-			persistedAttemptsByRegion.set(id, [...list]);
+type LocalRecoveryRun = {
+	resolved: boolean;
+	stoppedForNoNewEvidence: boolean;
+	attempts: RecoveryAttemptRecord[];
+	systemic: boolean;
+};
+
+type StrategyRun =
+	| { status: 'continue' }
+	| { status: 'verified' }
+	| { status: 'no-new-evidence' }
+	| { status: 'systemic' };
+
+type FallbackRequestResult =
+	| { status: 'replacement'; replacement: FallbackReplacement | null }
+	| { status: 'rejected-invalid'; reason: string }
+	| { status: 'systemic' };
+
+class LocalRecoveryCoordinator {
+	private readonly checkpoint: CoverageCheckpoint;
+	private readonly inventory: SourceInventoryInput;
+	private readonly executor: LocalStrategyExecutor;
+	private readonly fallback: ImageFallbackHandler | undefined;
+	private readonly persistence: RecoveryPersistenceConfig | undefined;
+	private readonly strategyOrderForRegion: RecoveryCoordinatorOptions['strategyOrderForRegion'];
+	private readonly input: CheckpointInput;
+	private readonly pages: number[];
+	private readonly userModifiedRegionIds: Set<string>;
+	private readonly userModifiedLocations: Set<string>;
+	private readonly persistedAttemptsByRegion = new Map<string, CoverageRegion['recovery']>();
+	private readonly priorObservationsByRegion = new Map<string, OutputObservationInput[]>();
+	private readonly preservedFallbacks = new Map<string, PreservedFallbackMeta>();
+	private readonly protectedItemDigests = new Map<string, string>();
+	private readonly regionReports: RegionRecoveryReport[] = [];
+	private readonly processedPages: number[] = [];
+	private readonly pagesNeedingRePersist = new Set<number>();
+	private collectedObservationsByRegion = new Map<string, OutputObservationInput[]>();
+	private currentInput!: CheckpointInput;
+	private currentVerified!: VerifiedCheckpointResult;
+	private systemicError: SystemicErrorReport | undefined;
+
+	constructor(options: RecoveryCoordinatorOptions) {
+		this.checkpoint = options.checkpoint;
+		this.inventory = options.inventory;
+		this.executor = options.executor;
+		this.fallback = options.fallback;
+		this.persistence = options.persistence;
+		this.strategyOrderForRegion = options.strategyOrderForRegion;
+		this.input = options.input;
+		this.pages = [...new Set(options.inventory.selectedPages)].sort((a, b) => a - b);
+		this.userModifiedRegionIds = new Set(options.userModifiedRegionIds ?? []);
+		this.userModifiedLocations = new Set(options.userModifiedLocations ?? []);
+		this.seedPriorAttempts(options.priorAttemptsByRegion);
+	}
+
+	async run(): Promise<RecoveryCoordinationResult> {
+		const hydrationStop = this.hydratePersistedPages();
+		if (hydrationStop) return hydrationStop;
+
+		this.initializeCurrentState();
+		this.collectedObservationsByRegion = new Map(this.priorObservationsByRegion);
+		for (const [pageIndex, page] of this.pages.entries()) {
+			if (await this.processPage(page)) {
+				return this.stoppedResult(this.pages.slice(pageIndex), this.systemicError);
+			}
+			if (this.persistPage(page)) {
+				return this.stoppedResult(this.pages.slice(pageIndex), this.systemicError);
+			}
+			this.processedPages.push(page);
+		}
+
+		const repersistStop = this.repersistEarlierPages();
+		if (repersistStop) return repersistStop;
+		return {
+			status: 'completed',
+			checkpoint: this.checkpoint,
+			updatedInput: this.currentInput,
+			verified: this.currentVerified,
+			regionReports: this.regionReports,
+			processedPages: this.processedPages,
+			skippedPages: [],
+		};
+	}
+
+	private seedPriorAttempts(
+		priorAttempts: RecoveryCoordinatorOptions['priorAttemptsByRegion'],
+	): void {
+		for (const [regionId, attempts] of priorAttempts ?? []) {
+			this.persistedAttemptsByRegion.set(regionId, [...attempts]);
 		}
 	}
 
-	const pages = [...new Set(inventory.selectedPages)].sort((a, b) => a - b);
-
-	// Load prior persisted recovery attempts, observations, AND acknowledged `user-modified` regions!
-	if (persistence) {
-		for (let pIdx = 0; pIdx < pages.length; pIdx++) {
-			const page = pages[pIdx];
-			if (page === undefined) continue;
-			try {
-				const stored = readCoveragePage(
-					persistence.bookDir,
-					persistence.manifest,
-					page,
-					persistence.pageDigests,
-				);
-				if (stored.status === 'current') {
-					for (const reg of stored.data.regions) {
-						if (reg.recovery.length > 0 && !persistedAttemptsByRegion.has(reg.id)) {
-							persistedAttemptsByRegion.set(reg.id, [...reg.recovery]);
-						}
-						if (reg.observations.length > 0) {
-							priorObservationsByRegion.set(reg.id, [...reg.observations]);
-						}
-						if (reg.disposition.state === 'user-modified') {
-							userModifiedRegionIds.add(reg.id);
-							for (const o of reg.outputs) {
-								userModifiedLocations.add(o.location);
-							}
-						} else if (
-							reg.disposition.state === 'preserved' &&
-							(reg.kind !== 'figure' ||
-								reg.disposition.evidence.startsWith('Verified fallback image crop '))
-						) {
-							// Rehydrate persisted fallback crop ONLY for actual fallback crops (never ordinary
-							// preserved figures) AND only when its figure output item & asset are still present!
-							const linked = options.input.items.find(it =>
-								reg.outputs.some(o => o.location === it.location),
-							);
-							if (
-								linked &&
-								linked.kind === 'figure' &&
-								linked.asset?.present === true &&
-								linked.bbox &&
-								isValidMeasuredBBox(linked.bbox)
-							) {
-								preservedFallbacks.set(reg.id, {
-									location: linked.location,
-									bbox: linked.bbox,
-									evidence: reg.disposition.evidence,
-									originalKind: reg.kind,
-									hasSvg: linked.asset.svgContent !== undefined,
-								});
-							}
-						}
-					}
-				}
-			} catch (err) {
-				const systemic = classifySystemicError(err);
-				if (systemic) {
-					const initialInput = cloneCheckpointInput(options.input);
-					return {
-						status: 'stopped-systemic',
-						checkpoint,
-						updatedInput: initialInput,
-						verified: runVerification(checkpoint, inventory, initialInput, preservedFallbacks),
-						regionReports: [],
-						processedPages: [],
-						skippedPages: pages.slice(pIdx),
-						systemicError: {
-							...systemic,
-							page,
-							regionId: null,
-							checkpoint,
-						},
-					};
-				}
-				throw err;
-			}
-		}
-	}
-
-	let currentInput = cloneCheckpointInput(options.input);
-	let currentVerified = runVerification(checkpoint, inventory, currentInput, preservedFallbacks);
-
-	// Protect every output item currently linked to a user-modified region as well!
-	for (const rec of currentVerified.regions) {
-		if (userModifiedRegionIds.has(rec.id) || rec.disposition.state === 'user-modified') {
-			userModifiedRegionIds.add(rec.id);
-			for (const o of rec.outputs) {
-				userModifiedLocations.add(o.location);
-			}
-		}
-	}
-
-	// Snapshot content digests of every protected item (excluding mutable global `order`)!
-	const protectedItemDigests = new Map<string, string>();
-	for (const it of currentInput.items) {
-		if (userModifiedLocations.has(it.location)) {
-			protectedItemDigests.set(it.location, itemContentDigest(it));
-		}
-	}
-
-	const regionReports: RegionRecoveryReport[] = [];
-	const collectedObservationsByRegion = new Map<string, OutputObservationInput[]>(
-		priorObservationsByRegion,
-	);
-	const processedPages: number[] = [];
-	const pagesNeedingRePersist = new Set<number>();
-
-	let systemicError: SystemicErrorReport | undefined;
-
-	for (let pIdx = 0; pIdx < pages.length; pIdx++) {
-		const page = pages[pIdx];
-		if (page === undefined) continue;
-
-		const pageSources = inventory.regions
-			.filter(r => r.page === page && r.excluded === undefined)
-			.sort((a, b) => a.order - b.order);
-
-		let pageStoppedSystemic = false;
-
-		for (const source of pageSources) {
-			if (userModifiedRegionIds.has(source.id)) continue;
-
-			const rec = currentVerified.regions.find(r => r.id === source.id);
-			if (!rec) continue;
-			const regFindings = currentVerified.findings.filter(f => f.regionId === source.id);
-
-			const needsRecovery =
-				regFindings.length > 0 ||
-				rec.disposition.state === 'missing' ||
-				rec.disposition.state === 'conflicting' ||
-				rec.disposition.state === 'uncertain' ||
-				rec.disposition.state === 'unverified';
-			if (!needsRecovery) continue;
-
-			const initialState = rec.disposition.state;
-			const cause = regFindings[0]?.reason ?? `Region ${source.id} disposition is ${initialState}`;
-			const affectedIds = collectAffectedRelationIds(inventory, source.id);
-
-			const priorAttempts = persistedAttemptsByRegion.get(source.id) ?? [];
-			const triedStrategies = new Set<string>(priorAttempts.map(a => a.strategy));
-			const remainingBudget = Math.max(0, MAX_LOCAL_STRATEGIES_PER_REGION - priorAttempts.length);
-
-			const rawCandidates = strategyOrderForRegion
-				? strategyOrderForRegion(source, regFindings)
-				: selectDefaultStrategies(source, regFindings);
-
-			const plannedStrategies: LocalRecoveryStrategy[] = [];
-			for (const strat of rawCandidates) {
-				if (plannedStrategies.length >= remainingBudget) break;
-				if (!LOCAL_STRATEGY_SET.has(strat)) {
-					throw new Error(
-						`Strategy "${strat}" is not an allowed local recovery strategy (no cloud or semantic rewrites permitted)`,
-					);
-				}
-				if (triedStrategies.has(strat) || plannedStrategies.includes(strat)) continue;
-				plannedStrategies.push(strat);
-			}
-
-			// Seed known evidence set from persisted observations, prior retry observations, current observations & items!
-			const seenEvidence = new Set<string>();
-			const collectedObservations: OutputObservationInput[] = [];
-			const addKnownObs = (obsList: readonly OutputObservationInput[]) => {
-				for (const obs of obsList) {
-					const k = observationEvidenceKey(obs);
-					if (!seenEvidence.has(k)) {
-						seenEvidence.add(k);
-						collectedObservations.push(obs);
-					}
-				}
-			};
-			addKnownObs(collectedObservationsByRegion.get(source.id) ?? []);
-			for (const pa of priorAttempts) addKnownObs(pa.observations);
-			addKnownObs(rec.observations);
-
-			const currentOwnedItems = currentInput.items.filter(it =>
-				rec.outputs.some(o => o.location === it.location),
-			);
-			for (const it of currentOwnedItems) {
-				seenEvidence.add(itemEvidenceKey(it));
-			}
-
-			const newAttempts: RecoveryAttemptRecord[] = [];
-			let resolvedLocally = false;
-			let stoppedForNoNewEvidence = false;
-
-			for (const strategy of plannedStrategies) {
-				const area = areaForStrategy(source.bbox, strategy);
-				const currentRecNow = currentVerified.regions.find(r => r.id === source.id) ?? rec;
-				const currentItemsNow = currentInput.items.filter(it =>
-					currentRecNow.outputs.some(o => o.location === it.location),
-				);
-
-				let strategyResult: LocalRecoveryResult;
-				try {
-					strategyResult = await executor.runStrategy({
-						region: source,
-						checkpoint,
-						strategy,
-						area,
-						cause,
-						priorObservations: [...collectedObservations],
-						currentOutputItems: currentItemsNow,
-					});
-				} catch (err) {
-					const systemic = classifySystemicError(err);
-					if (systemic) {
-						systemicError = {
-							...systemic,
-							page,
-							regionId: source.id,
-							checkpoint,
-						};
-						pageStoppedSystemic = true;
-						break;
-					}
-					const errMsg = err instanceof Error ? err.message : String(err);
-					newAttempts.push({
-						page,
-						regionId: source.id,
-						area,
-						checkpoint,
-						cause: `${cause} (${errMsg})`,
-						strategy,
-						observations: [],
-						outcome: 'strategy-error',
-						nextAction: 'try-next-strategy-or-handoff',
-					});
-					continue;
-				}
-
-				let hasNewEvidence = false;
-				for (const obs of strategyResult.observations) {
-					const k = observationEvidenceKey(obs);
-					if (!seenEvidence.has(k)) {
-						seenEvidence.add(k);
-						hasNewEvidence = true;
-					}
-					collectedObservations.push(obs);
-				}
-				for (const rep of strategyResult.replacementItems ?? []) {
-					const k = itemEvidenceKey(rep);
-					if (!seenEvidence.has(k)) {
-						seenEvidence.add(k);
-						hasNewEvidence = true;
-					}
-				}
-
-				if (!hasNewEvidence) {
-					newAttempts.push({
-						page,
-						regionId: source.id,
-						area,
-						checkpoint,
-						cause,
-						strategy,
-						observations: strategyResult.observations,
-						outcome: 'no-new-evidence',
-						nextAction: fallback ? 'handoff-fallback' : 'leave-unresolved',
-					});
-					stoppedForNoNewEvidence = true;
-					break;
-				}
-
-				const spliced = spliceLocalizedReplacement({
-					currentInput,
-					currentVerified,
-					targetRegion: source,
-					currentRec: currentRecNow,
-					replacementItems: strategyResult.replacementItems ?? [],
-					protectedLocations: userModifiedLocations,
-					protectedItemDigests,
-				});
-
-				if (!spliced.ok) {
-					newAttempts.push({
-						page,
-						regionId: source.id,
-						area,
-						checkpoint,
-						cause: `${cause} (${spliced.reason})`,
-						strategy,
-						observations: strategyResult.observations,
-						outcome: spliced.outcome,
-						nextAction: 'try-next-strategy-or-handoff',
-					});
-					continue;
-				}
-
-				const candidateVerified = runVerification(
-					checkpoint,
-					inventory,
-					spliced.candidate,
-					preservedFallbacks,
-				);
-				const check = verifyCandidateReplacement({
-					before: currentVerified,
-					after: candidateVerified,
-					targetRegionId: source.id,
-					affectedIds,
-					protectedRegionIds: userModifiedRegionIds,
-				});
-
-				if (check.ok) {
-					currentInput = spliced.candidate;
-					currentVerified = candidateVerified;
-					for (const relId of affectedIds) {
-						const relReg = inventory.regions.find(r => r.id === relId);
-						if (relReg && relReg.page < page) pagesNeedingRePersist.add(relReg.page);
-					}
-					newAttempts.push({
-						page,
-						regionId: source.id,
-						area,
-						checkpoint,
-						cause,
-						strategy,
-						observations: strategyResult.observations,
-						outcome: 'verified',
-						nextAction: 'accept-verified-recovery',
-					});
-					resolvedLocally = true;
-					break;
-				}
-
-				newAttempts.push({
-					page,
-					regionId: source.id,
-					area,
-					checkpoint,
-					cause: `${cause} (${check.reason})`,
-					strategy,
-					observations: strategyResult.observations,
-					outcome: check.outcome,
-					nextAction: 'try-next-strategy-or-handoff',
-				});
-			}
-
-			if (pageStoppedSystemic) break;
-
-			collectedObservationsByRegion.set(source.id, collectedObservations);
-			const updatedHistory = [
-				...priorAttempts,
-				...newAttempts.map(a => toPersistedAttempt(a, source.bbox)),
-			].slice(0, MAX_LOCAL_STRATEGIES_PER_REGION);
-			persistedAttemptsByRegion.set(source.id, updatedHistory);
-
-			// Hand off unresolved regions to the testable image-fallback interface and verify any replacement!
-			let fallbackOutcome: FallbackOutcome = { status: 'not-needed' };
-			if (!resolvedLocally) {
-				if (!fallback) {
-					fallbackOutcome = {
-						status: 'unavailable',
-						reason: stoppedForNoNewEvidence
-							? 'Stopped on no new evidence; no image fallback handler configured'
-							: 'Local retries exhausted; no image fallback handler configured',
-					};
-				} else {
-					let replacement: FallbackReplacement | null = null;
-					try {
-						replacement = await fallback.requestFallback({
-							regionId: source.id,
-							page,
-							kind: source.kind,
-							checkpoint,
-							bbox: { ...source.bbox },
-							contextBBox: widenBoundsForContext(source.bbox),
-							cause,
-							attemptedStrategies: [
-								...priorAttempts.map(a => a.strategy as LocalRecoveryStrategy),
-								...newAttempts.map(a => a.strategy),
-							],
-							observations: collectedObservations,
-							relationships: source.relationships,
-						});
-					} catch (err) {
-						const systemic = classifySystemicError(err);
-						if (systemic) {
-							systemicError = {
-								...systemic,
-								page,
-								regionId: source.id,
-								checkpoint,
-							};
-							pageStoppedSystemic = true;
-							break;
-						}
-						const errMsg = err instanceof Error ? err.message : String(err);
-						fallbackOutcome = {
-							status: 'rejected-invalid',
-							reason: `Fallback handler failed locally: ${errMsg}`,
-						};
-					}
-
-					if (fallbackOutcome.status === 'not-needed') {
-						if (replacement === null) {
-							fallbackOutcome = {
-								status: 'declined',
-								reason: 'Fallback handler returned no replacement crop',
-							};
-						} else {
-							const cropCheck = verifyFallbackCrop({
-								source,
-								replacement,
-								inventory,
-								userModifiedRegionIds,
-							});
-							if (!cropCheck.ok) {
-								fallbackOutcome = {
-									status: 'rejected-invalid',
-									reason: cropCheck.reason,
-								};
-							} else {
-								const currentRecNow = currentVerified.regions.find(r => r.id === source.id) ?? rec;
-								const fallbackLoc =
-									replacement.location ?? `fallback:${checkpoint}:p${page}:${source.id}`;
-								const fallbackItem: CheckpointOutputItem = {
-									location: fallbackLoc,
-									page,
-									order: source.order,
-									kind: 'figure',
-									bbox: replacement.bbox,
-									bboxMeasured: true,
-									lines: replacement.alt ? [replacement.alt] : [],
-									text: replacement.alt ?? '',
-									asset: {
-										src: replacement.asset.src,
-										present: replacement.asset.present,
-										...(replacement.asset.svgContent !== undefined
-											? { svgContent: replacement.asset.svgContent }
-											: {}),
-									},
-								};
-
-								const spliced = spliceLocalizedReplacement({
-									currentInput,
-									currentVerified,
-									targetRegion: source,
-									currentRec: currentRecNow,
-									replacementItems: [fallbackItem],
-									protectedLocations: userModifiedLocations,
-									protectedItemDigests,
-								});
-								if (!spliced.ok) {
-									fallbackOutcome = {
-										status: 'rejected-invalid',
-										reason: spliced.reason,
-									};
-								} else {
-									// Run REAL verification with candidate fallback registered so figure checks,
-									// reading order, and all surrounding relationships are verified cleanly!
-									const fbMeta: PreservedFallbackMeta = {
-										location: fallbackLoc,
-										bbox: replacement.bbox,
-										evidence: cropCheck.evidence,
-										originalKind: source.kind,
-										hasSvg: replacement.asset.svgContent !== undefined,
-									};
-									const candidateFallbacks = new Map(preservedFallbacks);
-									candidateFallbacks.set(source.id, fbMeta);
-									const candidateVerified = runVerification(
-										checkpoint,
-										inventory,
-										spliced.candidate,
-										candidateFallbacks,
-									);
-									const check = verifyCandidateReplacement({
-										before: currentVerified,
-										after: candidateVerified,
-										targetRegionId: source.id,
-										affectedIds,
-										protectedRegionIds: userModifiedRegionIds,
-									});
-
-									if (!check.ok) {
-										fallbackOutcome = {
-											status: 'rejected-invalid',
-											reason: check.reason,
-										};
-									} else {
-										currentInput = spliced.candidate;
-										preservedFallbacks.set(source.id, fbMeta);
-										currentVerified = candidateVerified;
-										for (const relId of affectedIds) {
-											const relReg = inventory.regions.find(r => r.id === relId);
-											if (relReg && relReg.page < page) pagesNeedingRePersist.add(relReg.page);
-										}
-										fallbackOutcome = {
-											status: 'accepted-preserved',
-											location: fallbackLoc,
-											bbox: replacement.bbox,
-											evidence: cropCheck.evidence,
-										};
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-
-			const finalRec = currentVerified.regions.find(r => r.id === source.id);
-			const finalState = finalRec?.disposition.state ?? initialState;
-			const resolved = finalState === 'verified' || finalState === 'preserved';
-
-			regionReports.push({
-				regionId: source.id,
-				page,
-				kind: source.kind,
-				checkpoint,
-				initialState,
-				finalState,
-				cause,
-				attemptCount: newAttempts.length,
-				totalRecordedAttempts: updatedHistory.length,
-				attempts: newAttempts,
-				fallback: fallbackOutcome,
-				// Verified recoveries and verified preserved fallback crops require NO human approval!
-				requiresHumanApproval: !resolved,
-			});
-		}
-
-		if (pageStoppedSystemic) {
+	private hydratePersistedPages(): RecoveryCoordinationResult | null {
+		if (!this.persistence) return null;
+		for (const [pageIndex, page] of this.pages.entries()) {
+			const systemic = this.hydratePersistedPage(page);
+			if (!systemic) continue;
+			const initialInput = cloneCheckpointInput(this.input);
 			return {
 				status: 'stopped-systemic',
-				checkpoint,
-				updatedInput: currentInput,
-				verified: currentVerified,
-				regionReports,
-				processedPages,
-				skippedPages: pages.slice(pIdx),
-				...(systemicError ? { systemicError } : {}),
+				checkpoint: this.checkpoint,
+				updatedInput: initialInput,
+				verified: runVerification(
+					this.checkpoint,
+					this.inventory,
+					initialInput,
+					this.preservedFallbacks,
+				),
+				regionReports: [],
+				processedPages: [],
+				skippedPages: this.pages.slice(pageIndex),
+				systemicError: {
+					...systemic,
+					page,
+					regionId: null,
+					checkpoint: this.checkpoint,
+				},
 			};
 		}
-
-		if (persistence) {
-			try {
-				persistPageCoverage({
-					persistence,
-					page,
-					checkpoint,
-					inventory,
-					verified: currentVerified,
-					persistedAttemptsByRegion,
-					collectedObservationsByRegion,
-					userModifiedRegionIds,
-					preservedFallbacks,
-				});
-			} catch (err) {
-				const systemic = classifySystemicError(err);
-				if (systemic) {
-					return {
-						status: 'stopped-systemic',
-						checkpoint,
-						updatedInput: currentInput,
-						verified: currentVerified,
-						regionReports,
-						processedPages,
-						skippedPages: pages.slice(pIdx),
-						systemicError: {
-							...systemic,
-							page,
-							regionId: null,
-							checkpoint,
-						},
-					};
-				}
-				throw err;
-			}
-		}
-
-		processedPages.push(page);
+		return null;
 	}
 
-	// Re-persist any earlier page whose cross-page relationship state changed due to a later page's recovery!
-	if (persistence && pagesNeedingRePersist.size > 0) {
-		for (const earlierPage of [...pagesNeedingRePersist].sort((a, b) => a - b)) {
-			try {
-				persistPageCoverage({
-					persistence,
-					page: earlierPage,
-					checkpoint,
-					inventory,
-					verified: currentVerified,
-					persistedAttemptsByRegion,
-					collectedObservationsByRegion,
-					userModifiedRegionIds,
-					preservedFallbacks,
-				});
-			} catch (err) {
-				const systemic = classifySystemicError(err);
-				if (systemic) {
-					return {
-						status: 'stopped-systemic',
-						checkpoint,
-						updatedInput: currentInput,
-						verified: currentVerified,
-						regionReports,
-						processedPages,
-						skippedPages: [],
-						systemicError: {
-							...systemic,
-							page: earlierPage,
-							regionId: null,
-							checkpoint,
-						},
-					};
-				}
-				throw err;
+	private hydratePersistedPage(page: number): ReturnType<typeof classifySystemicError> {
+		const persistence = this.persistence;
+		if (!persistence) return null;
+		try {
+			const stored = readCoveragePage(
+				persistence.bookDir,
+				persistence.manifest,
+				page,
+				persistence.pageDigests,
+			);
+			if (stored.status === 'current') {
+				for (const region of stored.data.regions) this.hydrateStoredRegion(region);
 			}
+			return null;
+		} catch (error) {
+			const systemic = classifySystemicError(error);
+			if (systemic) return systemic;
+			throw error;
 		}
 	}
 
+	private hydrateStoredRegion(region: CoverageRegion): void {
+		if (region.recovery.length > 0 && !this.persistedAttemptsByRegion.has(region.id)) {
+			this.persistedAttemptsByRegion.set(region.id, [...region.recovery]);
+		}
+		if (region.observations.length > 0) {
+			this.priorObservationsByRegion.set(region.id, [...region.observations]);
+		}
+		if (region.disposition.state === 'user-modified') {
+			this.hydrateUserModifiedRegion(region);
+			return;
+		}
+		const fallback = this.persistedFallbackMeta(region);
+		if (fallback) this.preservedFallbacks.set(region.id, fallback);
+	}
+
+	private hydrateUserModifiedRegion(region: CoverageRegion): void {
+		this.userModifiedRegionIds.add(region.id);
+		for (const output of region.outputs) this.userModifiedLocations.add(output.location);
+	}
+
+	private persistedFallbackMeta(region: CoverageRegion): PreservedFallbackMeta | null {
+		if (region.disposition.state !== 'preserved') return null;
+		if (
+			region.kind === 'figure' &&
+			!region.disposition.evidence.startsWith('Verified fallback image crop ')
+		) {
+			return null;
+		}
+		const linked = this.input.items.find(item =>
+			region.outputs.some(output => output.location === item.location),
+		);
+		if (
+			linked?.kind !== 'figure' ||
+			linked.asset?.present !== true ||
+			!linked.bbox ||
+			!isValidMeasuredBBox(linked.bbox)
+		) {
+			return null;
+		}
+		return {
+			location: linked.location,
+			bbox: linked.bbox,
+			evidence: region.disposition.evidence,
+			originalKind: region.kind,
+			hasSvg: linked.asset.svgContent !== undefined,
+		};
+	}
+
+	private initializeCurrentState(): void {
+		this.currentInput = cloneCheckpointInput(this.input);
+		this.currentVerified = runVerification(
+			this.checkpoint,
+			this.inventory,
+			this.currentInput,
+			this.preservedFallbacks,
+		);
+		this.protectUserModifiedItems();
+	}
+
+	private protectUserModifiedItems(): void {
+		for (const region of this.currentVerified.regions) {
+			if (
+				!this.userModifiedRegionIds.has(region.id) &&
+				region.disposition.state !== 'user-modified'
+			) {
+				continue;
+			}
+			this.userModifiedRegionIds.add(region.id);
+			for (const output of region.outputs) this.userModifiedLocations.add(output.location);
+		}
+		for (const item of this.currentInput.items) {
+			if (this.userModifiedLocations.has(item.location)) {
+				this.protectedItemDigests.set(item.location, itemContentDigest(item));
+			}
+		}
+	}
+
+	private async processPage(page: number): Promise<boolean> {
+		const sources = this.inventory.regions
+			.filter(region => region.page === page && region.excluded === undefined)
+			.sort((a, b) => a.order - b.order);
+		for (const source of sources) {
+			if (await this.processRegion(source, page)) return true;
+		}
+		return false;
+	}
+
+	private async processRegion(source: SourceRegionInput, page: number): Promise<boolean> {
+		if (this.userModifiedRegionIds.has(source.id)) return false;
+		const rec = this.currentVerified.regions.find(region => region.id === source.id);
+		if (!rec) return false;
+		const findings = this.currentVerified.findings.filter(
+			finding => finding.regionId === source.id,
+		);
+		if (!needsRegionRecovery(rec, findings)) return false;
+
+		const context = this.createRegionContext(source, page, rec, findings);
+		const local = await this.runLocalStrategies(context);
+		if (local.systemic) return true;
+		this.collectedObservationsByRegion.set(source.id, context.collectedObservations);
+		const updatedHistory = this.updateAttemptHistory(context, local.attempts);
+
+		const fallback = local.resolved
+			? ({ status: 'not-needed' } as const)
+			: await this.resolveFallback(context, local.attempts, local.stoppedForNoNewEvidence);
+		if (this.systemicError) return true;
+		this.addRegionReport(context, local.attempts, updatedHistory, fallback);
+		return false;
+	}
+
+	private createRegionContext(
+		source: SourceRegionInput,
+		page: number,
+		rec: ReconciledRegion,
+		findings: readonly ReconciliationFinding[],
+	): RegionRecoveryContext {
+		const initialState = rec.disposition.state;
+		const priorAttempts = this.persistedAttemptsByRegion.get(source.id) ?? [];
+		const context: RegionRecoveryContext = {
+			source,
+			page,
+			rec,
+			initialState,
+			cause: findings[0]?.reason ?? `Region ${source.id} disposition is ${initialState}`,
+			affectedIds: collectAffectedRelationIds(this.inventory, source.id),
+			priorAttempts,
+			plannedStrategies: planLocalStrategies(
+				source,
+				findings,
+				priorAttempts,
+				this.strategyOrderForRegion,
+			),
+			seenEvidence: new Set(),
+			collectedObservations: [],
+		};
+		this.seedKnownEvidence(context);
+		return context;
+	}
+
+	private seedKnownEvidence(context: RegionRecoveryContext): void {
+		this.addKnownObservations(
+			context,
+			this.collectedObservationsByRegion.get(context.source.id) ?? [],
+		);
+		for (const attempt of context.priorAttempts) {
+			this.addKnownObservations(context, attempt.observations);
+		}
+		this.addKnownObservations(context, context.rec.observations);
+		const ownedLocations = new Set(context.rec.outputs.map(output => output.location));
+		for (const item of this.currentInput.items) {
+			if (ownedLocations.has(item.location)) context.seenEvidence.add(itemEvidenceKey(item));
+		}
+	}
+
+	private addKnownObservations(
+		context: RegionRecoveryContext,
+		observations: readonly OutputObservationInput[],
+	): void {
+		for (const observation of observations) {
+			const key = observationEvidenceKey(observation);
+			if (context.seenEvidence.has(key)) continue;
+			context.seenEvidence.add(key);
+			context.collectedObservations.push(observation);
+		}
+	}
+
+	private async runLocalStrategies(context: RegionRecoveryContext): Promise<LocalRecoveryRun> {
+		const attempts: RecoveryAttemptRecord[] = [];
+		for (const strategy of context.plannedStrategies) {
+			const run = await this.runLocalStrategy(context, strategy, attempts);
+			if (run.status === 'systemic') {
+				return {
+					resolved: false,
+					stoppedForNoNewEvidence: false,
+					attempts,
+					systemic: true,
+				};
+			}
+			if (run.status === 'verified') {
+				return {
+					resolved: true,
+					stoppedForNoNewEvidence: false,
+					attempts,
+					systemic: false,
+				};
+			}
+			if (run.status === 'no-new-evidence') {
+				return {
+					resolved: false,
+					stoppedForNoNewEvidence: true,
+					attempts,
+					systemic: false,
+				};
+			}
+		}
+		return {
+			resolved: false,
+			stoppedForNoNewEvidence: false,
+			attempts,
+			systemic: false,
+		};
+	}
+
+	private async runLocalStrategy(
+		context: RegionRecoveryContext,
+		strategy: LocalRecoveryStrategy,
+		attempts: RecoveryAttemptRecord[],
+	): Promise<StrategyRun> {
+		const area = areaForStrategy(context.source.bbox, strategy);
+		const currentRec =
+			this.currentVerified.regions.find(region => region.id === context.source.id) ?? context.rec;
+		let strategyResult: LocalRecoveryResult;
+		try {
+			strategyResult = await this.executor.runStrategy({
+				region: context.source,
+				checkpoint: this.checkpoint,
+				strategy,
+				area,
+				cause: context.cause,
+				priorObservations: [...context.collectedObservations],
+				currentOutputItems: this.itemsForRegion(currentRec),
+			});
+		} catch (error) {
+			return this.handleStrategyError(context, strategy, area, attempts, error);
+		}
+
+		const hasNewEvidence = this.recordStrategyEvidence(context, strategyResult);
+		if (!hasNewEvidence) {
+			attempts.push(
+				this.attempt(context, strategy, area, strategyResult.observations, {
+					outcome: 'no-new-evidence',
+					nextAction: this.fallback ? 'handoff-fallback' : 'leave-unresolved',
+				}),
+			);
+			return { status: 'no-new-evidence' };
+		}
+
+		const spliced = this.spliceStrategyReplacement(context, currentRec, strategyResult);
+		if (!spliced.ok) {
+			this.recordFailedAttempt(context, strategy, area, strategyResult, spliced, attempts);
+			return { status: 'continue' };
+		}
+		const check = this.verifyReplacement(context, spliced.candidate);
+		if (!check.ok) {
+			this.recordFailedAttempt(context, strategy, area, strategyResult, check, attempts);
+			return { status: 'continue' };
+		}
+
+		this.acceptVerifiedCandidate(context, spliced.candidate, check.candidateVerified);
+		attempts.push(
+			this.attempt(context, strategy, area, strategyResult.observations, {
+				outcome: 'verified',
+				nextAction: 'accept-verified-recovery',
+			}),
+		);
+		return { status: 'verified' };
+	}
+
+	private handleStrategyError(
+		context: RegionRecoveryContext,
+		strategy: LocalRecoveryStrategy,
+		area: NormalizedBBox,
+		attempts: RecoveryAttemptRecord[],
+		error: unknown,
+	): StrategyRun {
+		const systemic = this.recordSystemicError(error, context.page, context.source.id);
+		if (systemic) return { status: 'systemic' };
+		const message = error instanceof Error ? error.message : String(error);
+		attempts.push(
+			this.attempt(context, strategy, area, [], {
+				cause: `${context.cause} (${message})`,
+				outcome: 'strategy-error',
+				nextAction: 'try-next-strategy-or-handoff',
+			}),
+		);
+		return { status: 'continue' };
+	}
+
+	private recordStrategyEvidence(
+		context: RegionRecoveryContext,
+		result: LocalRecoveryResult,
+	): boolean {
+		let hasNewEvidence = false;
+		for (const observation of result.observations) {
+			if (!context.seenEvidence.has(observationEvidenceKey(observation))) {
+				context.seenEvidence.add(observationEvidenceKey(observation));
+				hasNewEvidence = true;
+			}
+			context.collectedObservations.push(observation);
+		}
+		for (const replacement of result.replacementItems ?? []) {
+			const key = itemEvidenceKey(replacement);
+			if (!context.seenEvidence.has(key)) {
+				context.seenEvidence.add(key);
+				hasNewEvidence = true;
+			}
+		}
+		return hasNewEvidence;
+	}
+
+	private spliceStrategyReplacement(
+		context: RegionRecoveryContext,
+		currentRec: ReconciledRegion,
+		result: LocalRecoveryResult,
+	): SpliceReplacementResult {
+		return spliceLocalizedReplacement({
+			currentInput: this.currentInput,
+			currentVerified: this.currentVerified,
+			targetRegion: context.source,
+			currentRec,
+			replacementItems: result.replacementItems ?? [],
+			protectedLocations: this.userModifiedLocations,
+			protectedItemDigests: this.protectedItemDigests,
+		});
+	}
+
+	private verifyReplacement(
+		context: RegionRecoveryContext,
+		candidate: CheckpointInput,
+		fallbacks = this.preservedFallbacks,
+	):
+		| { ok: true; candidateVerified: VerifiedCheckpointResult }
+		| { ok: false; outcome: 'verification-failed' | 'neighbor-conflict'; reason: string } {
+		const candidateVerified = runVerification(
+			this.checkpoint,
+			this.inventory,
+			candidate,
+			fallbacks,
+		);
+		const check = verifyCandidateReplacement({
+			before: this.currentVerified,
+			after: candidateVerified,
+			targetRegionId: context.source.id,
+			affectedIds: context.affectedIds,
+			protectedRegionIds: this.userModifiedRegionIds,
+		});
+		return check.ok ? { ok: true, candidateVerified } : check;
+	}
+
+	private acceptVerifiedCandidate(
+		context: RegionRecoveryContext,
+		candidate: CheckpointInput,
+		verified: VerifiedCheckpointResult,
+	): void {
+		this.currentInput = candidate;
+		this.currentVerified = verified;
+		this.markEarlierRelatedPages(context);
+	}
+
+	private recordFailedAttempt(
+		context: RegionRecoveryContext,
+		strategy: LocalRecoveryStrategy,
+		area: NormalizedBBox,
+		result: LocalRecoveryResult,
+		failure: {
+			outcome: 'verification-failed' | 'neighbor-conflict';
+			reason: string;
+		},
+		attempts: RecoveryAttemptRecord[],
+	): void {
+		attempts.push(
+			this.attempt(context, strategy, area, result.observations, {
+				cause: `${context.cause} (${failure.reason})`,
+				outcome: failure.outcome,
+				nextAction: 'try-next-strategy-or-handoff',
+			}),
+		);
+	}
+
+	private attempt(
+		context: RegionRecoveryContext,
+		strategy: LocalRecoveryStrategy,
+		area: NormalizedBBox,
+		observations: OutputObservationInput[],
+		result: {
+			outcome: RecoveryAttemptOutcome;
+			nextAction: string;
+			cause?: string;
+		},
+	): RecoveryAttemptRecord {
+		return {
+			page: context.page,
+			regionId: context.source.id,
+			area,
+			checkpoint: this.checkpoint,
+			cause: result.cause ?? context.cause,
+			strategy,
+			observations,
+			outcome: result.outcome,
+			nextAction: result.nextAction,
+		};
+	}
+
+	private itemsForRegion(region: ReconciledRegion): CheckpointOutputItem[] {
+		const locations = new Set(region.outputs.map(output => output.location));
+		return this.currentInput.items.filter(item => locations.has(item.location));
+	}
+
+	private updateAttemptHistory(
+		context: RegionRecoveryContext,
+		attempts: readonly RecoveryAttemptRecord[],
+	): CoverageRegion['recovery'] {
+		const updated = [
+			...context.priorAttempts,
+			...attempts.map(attempt => toPersistedAttempt(attempt, context.source.bbox)),
+		].slice(0, MAX_LOCAL_STRATEGIES_PER_REGION);
+		this.persistedAttemptsByRegion.set(context.source.id, updated);
+		return updated;
+	}
+
+	private async resolveFallback(
+		context: RegionRecoveryContext,
+		attempts: RecoveryAttemptRecord[],
+		stoppedForNoNewEvidence: boolean,
+	): Promise<FallbackOutcome> {
+		if (!this.fallback) {
+			return {
+				status: 'unavailable',
+				reason: stoppedForNoNewEvidence
+					? 'Stopped on no new evidence; no image fallback handler configured'
+					: 'Local retries exhausted; no image fallback handler configured',
+			};
+		}
+		const requested = await this.requestFallback(context, attempts);
+		if (requested.status === 'systemic') return { status: 'not-needed' };
+		if (requested.status === 'rejected-invalid') {
+			return { status: requested.status, reason: requested.reason };
+		}
+		if (requested.replacement === null) {
+			return {
+				status: 'declined',
+				reason: 'Fallback handler returned no replacement crop',
+			};
+		}
+		return this.acceptFallback(context, requested.replacement);
+	}
+
+	private async requestFallback(
+		context: RegionRecoveryContext,
+		attempts: readonly RecoveryAttemptRecord[],
+	): Promise<FallbackRequestResult> {
+		if (!this.fallback) throw new Error('Fallback handler is unavailable');
+		try {
+			const replacement = await this.fallback.requestFallback({
+				regionId: context.source.id,
+				page: context.page,
+				kind: context.source.kind,
+				checkpoint: this.checkpoint,
+				bbox: { ...context.source.bbox },
+				contextBBox: widenBoundsForContext(context.source.bbox),
+				cause: context.cause,
+				attemptedStrategies: [
+					...context.priorAttempts.map(attempt => attempt.strategy as LocalRecoveryStrategy),
+					...attempts.map(attempt => attempt.strategy),
+				],
+				observations: context.collectedObservations,
+				relationships: context.source.relationships,
+			});
+			return { status: 'replacement', replacement };
+		} catch (error) {
+			if (this.recordSystemicError(error, context.page, context.source.id)) {
+				return { status: 'systemic' };
+			}
+			const message = error instanceof Error ? error.message : String(error);
+			return {
+				status: 'rejected-invalid',
+				reason: `Fallback handler failed locally: ${message}`,
+			};
+		}
+	}
+
+	private acceptFallback(
+		context: RegionRecoveryContext,
+		replacement: FallbackReplacement,
+	): FallbackOutcome {
+		const cropCheck = verifyFallbackCrop({
+			source: context.source,
+			replacement,
+			inventory: this.inventory,
+			userModifiedRegionIds: this.userModifiedRegionIds,
+		});
+		if (!cropCheck.ok) return { status: 'rejected-invalid', reason: cropCheck.reason };
+
+		const location =
+			replacement.location ?? `fallback:${this.checkpoint}:p${context.page}:${context.source.id}`;
+		const currentRec =
+			this.currentVerified.regions.find(region => region.id === context.source.id) ?? context.rec;
+		const spliced = spliceLocalizedReplacement({
+			currentInput: this.currentInput,
+			currentVerified: this.currentVerified,
+			targetRegion: context.source,
+			currentRec,
+			replacementItems: [fallbackItem(context, replacement, location)],
+			protectedLocations: this.userModifiedLocations,
+			protectedItemDigests: this.protectedItemDigests,
+		});
+		if (!spliced.ok) return { status: 'rejected-invalid', reason: spliced.reason };
+
+		const meta: PreservedFallbackMeta = {
+			location,
+			bbox: replacement.bbox,
+			evidence: cropCheck.evidence,
+			originalKind: context.source.kind,
+			hasSvg: replacement.asset.svgContent !== undefined,
+		};
+		const candidateFallbacks = new Map(this.preservedFallbacks);
+		candidateFallbacks.set(context.source.id, meta);
+		const check = this.verifyReplacement(context, spliced.candidate, candidateFallbacks);
+		if (!check.ok) return { status: 'rejected-invalid', reason: check.reason };
+
+		this.acceptVerifiedCandidate(context, spliced.candidate, check.candidateVerified);
+		this.preservedFallbacks.set(context.source.id, meta);
+		return {
+			status: 'accepted-preserved',
+			location,
+			bbox: replacement.bbox,
+			evidence: cropCheck.evidence,
+		};
+	}
+
+	private markEarlierRelatedPages(context: RegionRecoveryContext): void {
+		for (const regionId of context.affectedIds) {
+			const region = this.inventory.regions.find(candidate => candidate.id === regionId);
+			if (region && region.page < context.page) this.pagesNeedingRePersist.add(region.page);
+		}
+	}
+
+	private addRegionReport(
+		context: RegionRecoveryContext,
+		attempts: RecoveryAttemptRecord[],
+		updatedHistory: CoverageRegion['recovery'],
+		fallback: FallbackOutcome,
+	): void {
+		const finalRegion = this.currentVerified.regions.find(
+			region => region.id === context.source.id,
+		);
+		const finalState = finalRegion?.disposition.state ?? context.initialState;
+		const resolved = finalState === 'verified' || finalState === 'preserved';
+		this.regionReports.push({
+			regionId: context.source.id,
+			page: context.page,
+			kind: context.source.kind,
+			checkpoint: this.checkpoint,
+			initialState: context.initialState,
+			finalState,
+			cause: context.cause,
+			attemptCount: attempts.length,
+			totalRecordedAttempts: updatedHistory.length,
+			attempts,
+			fallback,
+			requiresHumanApproval: !resolved,
+		});
+	}
+
+	private persistPage(page: number): boolean {
+		if (!this.persistence) return false;
+		try {
+			this.writePageCoverage(page);
+			return false;
+		} catch (error) {
+			return this.recordSystemicOrThrow(error, page);
+		}
+	}
+
+	private repersistEarlierPages(): RecoveryCoordinationResult | null {
+		if (!this.persistence) return null;
+		for (const earlierPage of [...this.pagesNeedingRePersist].sort((a, b) => a - b)) {
+			try {
+				this.writePageCoverage(earlierPage);
+			} catch (error) {
+				if (this.recordSystemicOrThrow(error, earlierPage)) {
+					return this.stoppedResult([], this.systemicError);
+				}
+			}
+		}
+		return null;
+	}
+
+	private writePageCoverage(page: number): void {
+		if (!this.persistence) return;
+		persistPageCoverage({
+			persistence: this.persistence,
+			page,
+			checkpoint: this.checkpoint,
+			inventory: this.inventory,
+			verified: this.currentVerified,
+			persistedAttemptsByRegion: this.persistedAttemptsByRegion,
+			collectedObservationsByRegion: this.collectedObservationsByRegion,
+			userModifiedRegionIds: this.userModifiedRegionIds,
+			preservedFallbacks: this.preservedFallbacks,
+		});
+	}
+
+	private recordSystemicOrThrow(error: unknown, page: number): boolean {
+		const systemic = classifySystemicError(error);
+		if (!systemic) throw error;
+		this.systemicError = {
+			...systemic,
+			page,
+			regionId: null,
+			checkpoint: this.checkpoint,
+		};
+		return true;
+	}
+
+	private recordSystemicError(error: unknown, page: number, regionId: string | null): boolean {
+		const systemic = classifySystemicError(error);
+		if (!systemic) return false;
+		this.systemicError = {
+			...systemic,
+			page,
+			regionId,
+			checkpoint: this.checkpoint,
+		};
+		return true;
+	}
+
+	private stoppedResult(
+		skippedPages: number[],
+		systemicError: SystemicErrorReport | undefined,
+	): RecoveryCoordinationResult {
+		return {
+			status: 'stopped-systemic',
+			checkpoint: this.checkpoint,
+			updatedInput: this.currentInput,
+			verified: this.currentVerified,
+			regionReports: this.regionReports,
+			processedPages: this.processedPages,
+			skippedPages,
+			...(systemicError ? { systemicError } : {}),
+		};
+	}
+}
+
+function needsRegionRecovery(
+	region: ReconciledRegion,
+	findings: readonly ReconciliationFinding[],
+): boolean {
+	return (
+		findings.length > 0 ||
+		region.disposition.state === 'missing' ||
+		region.disposition.state === 'conflicting' ||
+		region.disposition.state === 'uncertain' ||
+		region.disposition.state === 'unverified'
+	);
+}
+
+function planLocalStrategies(
+	source: SourceRegionInput,
+	findings: readonly ReconciliationFinding[],
+	priorAttempts: CoverageRegion['recovery'],
+	orderForRegion: RecoveryCoordinatorOptions['strategyOrderForRegion'],
+): LocalRecoveryStrategy[] {
+	const tried = new Set<string>(priorAttempts.map(attempt => attempt.strategy));
+	const remainingBudget = Math.max(0, MAX_LOCAL_STRATEGIES_PER_REGION - priorAttempts.length);
+	const candidates = orderForRegion
+		? orderForRegion(source, findings)
+		: selectDefaultStrategies(source, findings);
+	const planned: LocalRecoveryStrategy[] = [];
+	for (const strategy of candidates) {
+		if (planned.length >= remainingBudget) break;
+		if (!LOCAL_STRATEGY_SET.has(strategy)) {
+			throw new Error(
+				`Strategy "${strategy}" is not an allowed local recovery strategy (no cloud or semantic rewrites permitted)`,
+			);
+		}
+		if (!tried.has(strategy) && !planned.includes(strategy)) planned.push(strategy);
+	}
+	return planned;
+}
+
+function fallbackItem(
+	context: RegionRecoveryContext,
+	replacement: FallbackReplacement,
+	location: string,
+): CheckpointOutputItem {
 	return {
-		status: 'completed',
-		checkpoint,
-		updatedInput: currentInput,
-		verified: currentVerified,
-		regionReports,
-		processedPages,
-		skippedPages: [],
+		location,
+		page: context.page,
+		order: context.source.order,
+		kind: 'figure',
+		bbox: replacement.bbox,
+		bboxMeasured: true,
+		lines: replacement.alt ? [replacement.alt] : [],
+		text: replacement.alt ?? '',
+		asset: {
+			src: replacement.asset.src,
+			present: replacement.asset.present,
+			...(replacement.asset.svgContent !== undefined
+				? { svgContent: replacement.asset.svgContent }
+				: {}),
+		},
 	};
 }
