@@ -1,6 +1,13 @@
 import { extname } from 'node:path';
 import JSZip from 'jszip';
 import { z } from 'zod';
+import type { CoverageRegion } from '../coverage/model.ts';
+import {
+	type CapturedBlockProvenance,
+	type CapturedPageProvenance,
+	ENGINE_CAPABILITIES,
+	isValidMeasuredBBox,
+} from '../coverage/provenance.ts';
 import { restoreNumberedPlaceholders, sanitizeHtmlTable } from '../markdown/html-table.ts';
 import {
 	BOOK_COVER_ASSET_PATH,
@@ -321,10 +328,22 @@ function preserveMarkedExamples(blocks: MineruBlock[], markedPairs: Set<string>)
 	return result;
 }
 
+function unionMeasuredBBox(a: NormalizedBBox, b: NormalizedBBox): NormalizedBBox {
+	const x0 = Math.min(a.x, b.x);
+	const y0 = Math.min(a.y, b.y);
+	const x1 = Math.max(a.x + a.width, b.x + b.width);
+	const y1 = Math.max(a.y + a.height, b.y + b.height);
+	return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
 export async function importMineruArchive(
 	data: Uint8Array,
 	expectedPages: readonly number[],
-): Promise<{ documents: PageDocument[]; assets: MineruAsset[] }> {
+): Promise<{
+	documents: PageDocument[];
+	assets: MineruAsset[];
+	provenance: CapturedPageProvenance[];
+}> {
 	const archive = await JSZip.loadAsync(data);
 	const manifest = archive.file('middle_json.json');
 	if (!manifest) throw new Error('MinerU archive is missing middle_json.json.');
@@ -335,12 +354,23 @@ export async function importMineruArchive(
 		throw new Error('MinerU returned a different page selection than requested.');
 	}
 
+	const engineVersion = ENGINE_CAPABILITIES.mineru.defaultEngineVersion;
 	const assets: MineruAsset[] = [];
 	const documents: PageDocument[] = [];
+	const provenance: CapturedPageProvenance[] = [];
 	const markedPairs = new Set<string>();
 	for (const page of expectedPages) {
 		const pageBlocks = byPage.get(page) ?? [];
 		const blocks: TextBlock[] = [];
+		const blockProv = new Map<
+			TextBlock,
+			{
+				kind: CoverageRegion['kind'];
+				bbox: NormalizedBBox;
+				bboxMeasured: boolean;
+				rawText: string;
+			}
+		>();
 		const frontmatter: PageDocument['frontmatter'] = {
 			page,
 			status: 'clean',
@@ -350,20 +380,41 @@ export async function importMineruArchive(
 			continuesToNext: false,
 		};
 		let figureIndex = 0;
-		const addBlock = (kind: BlockKind, text: string, bbox: NormalizedBBox) => {
+		const addBlock = (
+			kind: BlockKind,
+			text: string,
+			bbox: NormalizedBBox,
+			meta: {
+				regionKind: CoverageRegion['kind'];
+				bboxMeasured: boolean;
+				rawText?: string;
+			},
+		) => {
 			const content =
 				kind === 'code' ? text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd() : text.trim();
 			if (!content) return;
-			blocks.push({
+			const block: TextBlock = {
 				kind,
 				text: content,
 				bbox,
 				id: `p${page}-b${blocks.length + 1}`,
 				confidence: { composite: 1, ocr: 1, dictionary: 1, garble: 1, flagged: false, reasons: [] },
+			};
+			blocks.push(block);
+			blockProv.set(block, {
+				kind: meta.regionKind,
+				bbox,
+				bboxMeasured: meta.bboxMeasured && isValidMeasuredBBox(bbox),
+				rawText: meta.rawText ?? content,
 			});
 		};
 
-		const addFigure = async (node: MineruBlock, bbox: NormalizedBBox) => {
+		const addFigure = async (
+			node: MineruBlock,
+			bbox: NormalizedBBox,
+			bboxMeasured: boolean,
+			regionKind: CoverageRegion['kind'] = 'figure',
+		) => {
 			const source = node.image_path;
 			const extension = extname(source ?? '').toLowerCase();
 			const format = ['.jpg', '.jpeg'].includes(extension) ? 'jpg' : 'png';
@@ -374,12 +425,21 @@ export async function importMineruArchive(
 					? { path: assetPath, data: await file.async('uint8array') }
 					: { path: assetPath, page, crop: bbox },
 			);
-			addBlock('paragraph', `![Figure from page ${page}](${assetPath})`, bbox);
+			const markdown = `![Figure from page ${page}](${assetPath})`;
+			addBlock('paragraph', markdown, bbox, {
+				regionKind,
+				bboxMeasured,
+				rawText: markdown,
+			});
 		};
 
 		if (page === 1) {
 			assets.push({ path: BOOK_COVER_ASSET_PATH, page });
-			addBlock('paragraph', BOOK_COVER_MARKDOWN, PAGE_BOUNDS);
+			addBlock('paragraph', BOOK_COVER_MARKDOWN, PAGE_BOUNDS, {
+				regionKind: 'figure',
+				bboxMeasured: true,
+				rawText: BOOK_COVER_MARKDOWN,
+			});
 		}
 
 		const shading = pageBlocks.some(
@@ -389,6 +449,7 @@ export async function importMineruArchive(
 		);
 		for (const block of preserveMarkedExamples(readingOrder(pageBlocks), markedPairs)) {
 			if (block.type === 'header') continue;
+			const hasBlockBox = block.bbox !== undefined;
 			const bbox = block.bbox ? toNormalizedBBox(block.bbox) : PAGE_BOUNDS;
 			// A few words assigned the entire page are unreliable on blank scans.
 			// Preserve the source rather than deleting a possible dedication or title.
@@ -401,7 +462,7 @@ export async function importMineruArchive(
 				bbox.height > 0.97 &&
 				blockText(block).length < 256
 			) {
-				await addFigure(block, PAGE_BOUNDS);
+				await addFigure(block, PAGE_BOUNDS, true, 'figure');
 				continue;
 			}
 			if (block.type === 'footer' || block.type === 'page_number') {
@@ -425,12 +486,18 @@ export async function importMineruArchive(
 			) {
 				const parts = Array.isArray(block.content) ? block.content : [block];
 				for (const part of parts) {
+					const hasPartBox = part.bbox !== undefined || hasBlockBox;
 					const partBox = part.bbox ? toNormalizedBBox(part.bbox) : bbox;
 					if (part.type === 'table_body') {
-						const table = sanitizeHtmlTable(blockText(part));
+						const rawTable = blockText(part);
+						const table = sanitizeHtmlTable(rawTable);
 						if (table && !isDiagramTable(table, shading))
-							addBlock('table', restoreNumberedPlaceholders(table), partBox);
-						else await addFigure(part, partBox);
+							addBlock('table', restoreNumberedPlaceholders(table), partBox, {
+								regionKind: 'table',
+								bboxMeasured: hasPartBox,
+								rawText: rawTable,
+							});
+						else await addFigure(part, partBox, hasPartBox, 'figure');
 					} else if (
 						part.type === 'image_body' ||
 						part.type === 'chart_body' ||
@@ -439,7 +506,12 @@ export async function importMineruArchive(
 						part.type === 'chart' ||
 						part.type === 'table'
 					) {
-						await addFigure(part, partBox);
+						await addFigure(
+							part,
+							partBox,
+							hasPartBox,
+							part.type === 'equation' ? 'equation' : 'figure',
+						);
 					} else {
 						const code = ['code_body', 'algorithm_body', 'code'].includes(part.type);
 						const text = blockText(part);
@@ -450,13 +522,19 @@ export async function importMineruArchive(
 								text.trim(),
 							)
 						) {
-							await addFigure(part, partBox);
+							await addFigure(part, partBox, hasPartBox, 'figure');
 							continue;
 						}
+						const isCaption = part.type.includes('caption');
 						addBlock(
 							code ? 'code' : 'paragraph',
 							part.type === 'code_body' ? alignTechnicalExample(text) : text,
 							partBox,
+							{
+								regionKind: code ? 'code' : isCaption ? 'caption' : 'prose',
+								bboxMeasured: hasPartBox,
+								rawText: text,
+							},
 						);
 					}
 				}
@@ -465,7 +543,18 @@ export async function importMineruArchive(
 
 			const heading = ['doc_title', 'paragraph_title'].includes(block.type);
 			const text = blockText(block);
-			addBlock(heading ? 'heading' : 'paragraph', text, bbox);
+			const regionKind: CoverageRegion['kind'] = heading
+				? 'heading'
+				: block.type.includes('caption')
+					? 'caption'
+					: block.type.includes('footnote')
+						? 'footnote'
+						: 'prose';
+			addBlock(heading ? 'heading' : 'paragraph', text, bbox, {
+				regionKind,
+				bboxMeasured: hasBlockBox,
+				rawText: text,
+			});
 			const added = blocks.at(-1);
 			if (heading && text.trim() && added) {
 				const inferred = block.type === 'doc_title' ? 1 : text.trimEnd().endsWith(':') ? 3 : 2;
@@ -474,15 +563,84 @@ export async function importMineruArchive(
 					level !== undefined && level >= 1 && level <= 6 && level !== 2 ? level : inferred;
 			}
 		}
+
+		const firstBeforeCombine = blocks[0];
+		const secondBeforeCombine = blocks[1];
 		combineChapterHeadings(blocks);
+		if (firstBeforeCombine && secondBeforeCombine && blocks[0] === secondBeforeCombine) {
+			const p1 = blockProv.get(firstBeforeCombine);
+			const p2 = blockProv.get(secondBeforeCombine);
+			if (p1 && p2) {
+				blockProv.set(secondBeforeCombine, {
+					kind: 'heading',
+					bbox: p1.bboxMeasured && p2.bboxMeasured ? unionMeasuredBBox(p1.bbox, p2.bbox) : p2.bbox,
+					bboxMeasured: p2.bboxMeasured,
+					rawText: secondBeforeCombine.text,
+				});
+			}
+		}
+
 		const chapterHeader = restoreChapterNumber(blocks[0], page, byPage);
+		if (chapterHeader && blocks[0]) {
+			const p0 = blockProv.get(blocks[0]);
+			if (p0) {
+				const headerBox = chapterHeader.bbox ? toNormalizedBBox(chapterHeader.bbox) : undefined;
+				blockProv.set(blocks[0], {
+					...p0,
+					bbox:
+						p0.bboxMeasured && headerBox && isValidMeasuredBBox(headerBox)
+							? unionMeasuredBBox(p0.bbox, headerBox)
+							: p0.bbox,
+					rawText: blocks[0].text,
+				});
+			}
+		}
+
 		const runningHeaders = pageBlocks
 			.filter(block => block.type === 'header' && block !== chapterHeader)
 			.map(block => blockText(block).trim())
 			.filter(Boolean);
 		if (runningHeaders.length) frontmatter.runningHeaders = runningHeaders;
 		documents.push({ frontmatter, blocks });
+
+		const capturedBlocks: CapturedBlockProvenance[] = blocks.map(block => {
+			const meta = blockProv.get(block);
+			const bbox = meta?.bbox ?? block.bbox;
+			const bboxMeasured = (meta?.bboxMeasured ?? false) && isValidMeasuredBBox(bbox);
+			const rawText = meta?.rawText ?? block.text;
+			return {
+				blockId: block.id,
+				kind:
+					meta?.kind ??
+					(block.kind === 'heading'
+						? 'heading'
+						: block.kind === 'code'
+							? 'code'
+							: block.kind === 'table'
+								? 'table'
+								: 'prose'),
+				bbox,
+				bboxMeasured,
+				observations: bboxMeasured
+					? [
+							{
+								source: 'mineru',
+								version: engineVersion,
+								bbox,
+								bboxMeasured: true,
+								text: rawText,
+							},
+						]
+					: [],
+				extractedText: block.text,
+			};
+		});
+		provenance.push({
+			page,
+			...(frontmatter.printedPage ? { printedLabel: frontmatter.printedPage } : {}),
+			blocks: capturedBlocks,
+		});
 	}
 
-	return { documents, assets };
+	return { documents, assets, provenance };
 }

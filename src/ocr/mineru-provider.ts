@@ -4,9 +4,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import {
+	blockKindToRegionKind,
+	type CapturedBlockProvenance,
+	type CapturedObservation,
+	type CapturedPageProvenance,
+	isValidMeasuredBBox,
+} from '../coverage/provenance.ts';
 import { linkCodeContinuations } from '../nlp/code-structure.ts';
 import { linkParagraphContinuations } from '../nlp/layout-reconstructor.ts';
-import type { PageDocument } from '../types/domain.ts';
+import type { NormalizedBBox, PageDocument } from '../types/domain.ts';
 import {
 	applyCodeIndentation,
 	CodeIndentationFindingSchema,
@@ -50,10 +57,146 @@ const findingsSchema = z.array(
 	]),
 );
 
-interface MineruScanResult {
+export interface MineruScanResult {
 	totalPages: number;
 	documents: PageDocument[];
 	assets: { path: string; data: Uint8Array }[];
+	provenance: CapturedPageProvenance[];
+}
+
+export const GLM_OCR_VERSION = 'glm-ocr-1.0';
+
+function unionMeasuredBoxes(boxes: readonly NormalizedBBox[]): NormalizedBBox | undefined {
+	const valid = boxes.filter(isValidMeasuredBBox);
+	if (valid.length === 0) return undefined;
+	let x0 = 1;
+	let y0 = 1;
+	let x1 = 0;
+	let y1 = 0;
+	for (const box of valid) {
+		x0 = Math.min(x0, box.x);
+		y0 = Math.min(y0, box.y);
+		x1 = Math.max(x1, box.x + box.width);
+		y1 = Math.max(y1, box.y + box.height);
+	}
+	const combined: NormalizedBBox = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+	return isValidMeasuredBBox(combined) ? combined : undefined;
+}
+
+/**
+ * Attach secondary GLM-OCR observations (both agreements and disagreements, plus
+ * targeted code-line and layout-recovery crops) onto MinerU provenance before
+ * temporary crop files and archives are discarded. Never promotes unmeasured
+ * placeholder boxes to measured evidence.
+ */
+export function attachMineruGlmProvenance(options: {
+	provenance: readonly CapturedPageProvenance[];
+	documents: readonly PageDocument[];
+	cropBoxes: ReadonlyMap<string, NormalizedBBox>;
+	readings: ReadonlyMap<string, string | null>;
+	codeLineOwners?: ReadonlyMap<string, string>;
+}): CapturedPageProvenance[] {
+	// Clone provenance blocks so caller-owned arrays are never mutated in place.
+	const blockProvById = new Map<string, CapturedBlockProvenance>();
+	const pageProvByPage = new Map<number, CapturedPageProvenance>();
+	for (const pageProv of options.provenance) {
+		const clonedBlocks = pageProv.blocks.map(bp => ({
+			...bp,
+			observations: bp.observations.map(o => ({ ...o })),
+		}));
+		pageProvByPage.set(pageProv.page, { ...pageProv, blocks: clonedBlocks });
+		for (const bp of clonedBlocks) {
+			blockProvById.set(bp.blockId, bp);
+		}
+	}
+
+	const finalBlockIds = new Set(options.documents.flatMap(doc => doc.blocks.map(b => b.id)));
+	const resolveOwnerId = (jobId: string): string => {
+		const mappedCodeOwner = options.codeLineOwners?.get(jobId);
+		if (mappedCodeOwner) return mappedCodeOwner;
+		if (jobId.endsWith('-left') || jobId.endsWith('-right')) {
+			return jobId.replace(/-(?:left|right)$/, '');
+		}
+		if (jobId.endsWith('-tail')) {
+			const baseId = jobId.slice(0, -'-tail'.length);
+			const recoveredId = `${baseId}-recovered-text`;
+			return finalBlockIds.has(recoveredId) ? recoveredId : baseId;
+		}
+		return jobId;
+	};
+
+	const recoveredObservationsByOwner = new Map<string, CapturedObservation[]>();
+	for (const [jobId, reading] of options.readings) {
+		if (reading === null) continue;
+		const ownerId = resolveOwnerId(jobId);
+		const target = blockProvById.get(ownerId);
+		const cropBox =
+			options.cropBoxes.get(jobId) ?? (target?.bboxMeasured ? target.bbox : undefined);
+		if (!cropBox || !isValidMeasuredBBox(cropBox)) continue;
+		const obs: CapturedObservation = {
+			source: 'glm-ocr',
+			version: GLM_OCR_VERSION,
+			bbox: cropBox,
+			bboxMeasured: true,
+			text: reading,
+		};
+		if (target) {
+			target.observations.push(obs);
+		} else {
+			const list = recoveredObservationsByOwner.get(ownerId) ?? [];
+			list.push(obs);
+			recoveredObservationsByOwner.set(ownerId, list);
+		}
+	}
+
+	return options.documents.map(doc => {
+		const page = doc.frontmatter.page;
+		const existingPage = pageProvByPage.get(page);
+		const blocks: CapturedBlockProvenance[] = doc.blocks.map(block => {
+			const existing = blockProvById.get(block.id);
+			if (existing) {
+				const finalKind =
+					block.kind === 'table' && existing.kind === 'code'
+						? 'table'
+						: existing.kind === 'heading' && block.kind === 'paragraph'
+							? 'prose'
+							: existing.kind;
+				const leftBox = options.cropBoxes.get(`${block.id}-left`);
+				const rightBox = options.cropBoxes.get(`${block.id}-right`);
+				const updatedBox =
+					finalKind === 'table' && existing.kind === 'code' && leftBox && rightBox
+						? (unionMeasuredBoxes([existing.bbox, leftBox, rightBox]) ?? existing.bbox)
+						: existing.bbox;
+				return {
+					...existing,
+					kind: finalKind,
+					bbox: updatedBox,
+					extractedText: block.text,
+				};
+			}
+
+			const tailJobId = block.id.endsWith('-recovered-text')
+				? `${block.id.slice(0, -'-recovered-text'.length)}-tail`
+				: block.id;
+			const measuredCropBox = options.cropBoxes.get(tailJobId) ?? options.cropBoxes.get(block.id);
+			const bboxMeasured = isValidMeasuredBBox(measuredCropBox);
+			const observations = bboxMeasured ? (recoveredObservationsByOwner.get(block.id) ?? []) : [];
+			return {
+				blockId: block.id,
+				kind: blockKindToRegionKind(block),
+				bbox: bboxMeasured ? measuredCropBox : block.bbox,
+				bboxMeasured,
+				observations,
+				extractedText: block.text,
+			};
+		});
+		const printedLabel = existingPage?.printedLabel ?? doc.frontmatter.printedPage;
+		return {
+			page,
+			...(printedLabel ? { printedLabel } : {}),
+			blocks,
+		};
+	});
 }
 
 function projectExecutable(runtime: string, executable: string): string | undefined {
@@ -191,7 +334,11 @@ export class MineruOcrProvider {
 		await prepareOcrModels(mineru, this.glmPython);
 		const dir = await mkdtemp(join(tmpdir(), 'pdf2epub-mineru-'));
 		try {
-			const { documents, assets } = await this.readMineruPages(
+			const {
+				documents,
+				assets,
+				provenance: initialProvenance,
+			} = await this.readMineruPages(
 				mineru,
 				pdfPath,
 				join(dir, 'mineru.zip'),
@@ -211,11 +358,19 @@ export class MineruOcrProvider {
 				codeLines.map(finding => [finding.id, new Set(finding.rows.map(row => row.index))]),
 			);
 			const crops = selectGlmCrops(documents, focusedLines);
+			const punctJobs = punctuationCrops(codeLines);
 			const cropJobs = [
 				...crops.map(({ page, block }) => ({ id: block.id, page, crop: block.bbox })),
 				...recoveredRegionCrops(layout),
-				...punctuationCrops(codeLines),
+				...punctJobs,
 			].map(job => ({ ...job, outputPath: join(dir, `${job.id}.png`), dpi: options.dpi ?? 220 }));
+			const cropBoxes = new Map<string, NormalizedBBox>(cropJobs.map(job => [job.id, job.crop]));
+			const codeLineOwners = new Map<string, string>();
+			for (const finding of codeLines) {
+				for (const row of finding.rows) {
+					codeLineOwners.set(`${finding.id}-line-${row.index}`, finding.id);
+				}
+			}
 			const renderAssets = assets.flatMap(asset =>
 				'data' in asset
 					? []
@@ -230,6 +385,7 @@ export class MineruOcrProvider {
 			);
 			await this.renderImages(pdfPath, [...cropJobs, ...renderAssets], dir);
 
+			let glmReadings = new Map<string, string | null>();
 			if (cropJobs.length) {
 				const request = join(dir, 'glm-jobs.json');
 				const response = join(dir, 'glm-results.json');
@@ -246,11 +402,11 @@ export class MineruOcrProvider {
 					showProgress: true,
 				});
 				const raw: unknown = JSON.parse(await readFile(response, 'utf8'));
-				const readings = new Map(readingsSchema.parse(raw).map(result => [result.id, result.text]));
-				const codeReadings = applyLayoutReadings(documents, layout, readings);
+				glmReadings = new Map(readingsSchema.parse(raw).map(result => [result.id, result.text]));
+				const codeReadings = applyLayoutReadings(documents, layout, glmReadings);
 				for (const { block } of crops)
-					applyGlmReading(block, codeReadings.get(block.id) ?? readings.get(block.id) ?? null);
-				applyCodeLineReadings(documents, codeLines, readings);
+					applyGlmReading(block, codeReadings.get(block.id) ?? glmReadings.get(block.id) ?? null);
+				applyCodeLineReadings(documents, codeLines, glmReadings);
 			}
 
 			applyCodeIndentation(documents, codeIndentation);
@@ -284,6 +440,13 @@ export class MineruOcrProvider {
 			}
 			linkCodeContinuations(documents);
 			linkParagraphContinuations(documents);
+			const provenance = attachMineruGlmProvenance({
+				provenance: initialProvenance,
+				documents,
+				cropBoxes,
+				readings: glmReadings,
+				codeLineOwners,
+			});
 			return {
 				totalPages,
 				documents,
@@ -293,6 +456,7 @@ export class MineruOcrProvider {
 						data: 'data' in asset ? asset.data : await readFile(join(dir, asset.path)),
 					})),
 				),
+				provenance,
 			};
 		} finally {
 			await rm(dir, { recursive: true, force: true });
