@@ -249,6 +249,11 @@ describe('reader notice sanitization', () => {
 				'Missing /private/book/coverage/manifest.json. Recreate /private/book/.coverage-enabled.',
 			),
 		).toBe('Missing coverage evidence. Recreate coverage marker.');
+		expect(
+			sanitizeReaderNoticeReason(
+				'Inspect `coverage/report.json` and [pages/page-0001.md] before publishing.',
+			),
+		).toBe('Inspect `coverage evidence` and [workspace content] before publishing.');
 	});
 });
 

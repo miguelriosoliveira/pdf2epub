@@ -64,12 +64,14 @@ it('treats apostrophes in comments as equivalent and flags string or syntax diff
 });
 
 it('unwraps complete backtick fences before comparing code readings', () => {
-	const block = code('const value = 1;');
-	applyGlmReading(block, '````ts\nconst value = 1;\n```');
-	expect(block.text).toBe('const value = 1;');
-	expect(block.confidence.flagged).toBe(false);
-	applyGlmReading(block, '````ts\nconst value = 1;\n`````');
-	expect(block.confidence.reasons).toEqual(['glm-ocr:disagreement']);
+	const longerCloser = code('const value = 1;');
+	applyGlmReading(longerCloser, '```ts\nconst value = 1;\n````');
+	expect(longerCloser.text).toBe('const value = 1;');
+	expect(longerCloser.confidence.flagged).toBe(false);
+
+	const shorterCloser = code('const value = 1;');
+	applyGlmReading(shorterCloser, '````ts\nconst value = 1;\n```');
+	expect(shorterCloser.confidence.reasons).toEqual(['glm-ocr:disagreement']);
 });
 
 it('accepts alignment of comment stars but keeps executable indentation significant', () => {

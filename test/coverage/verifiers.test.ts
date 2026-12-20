@@ -215,6 +215,28 @@ describe('Kind-specific structural verification (01.07)', () => {
 		});
 		expect(intact.ok).toBe(true);
 
+		const unicodeWrapped = verifyProseRegion({
+			source: {
+				...proseSource,
+				id: 'prose-unicode-wrap',
+				lines: [
+					{ nativeText: 'International trade crosses boundaries; inter-' },
+					{ nativeText: '\u00a0national exchange continues.' },
+				],
+			},
+			outputItems: [
+				{
+					location: 'md#unicode-wrap',
+					order: 0,
+					kind: 'prose',
+					lines: ['International trade crosses boundaries; international exchange continues.'],
+				},
+			],
+			outputText: 'International trade crosses boundaries; international exchange continues.',
+			checkpoint: 'transformation',
+		});
+		expect(unicodeWrapped.ok).toBe(true);
+
 		// Missing middle sentence -> FAILS (`missing`, `missing-sentence`)!
 		const missingSentence = verifyProseRegion({
 			source: proseSource,

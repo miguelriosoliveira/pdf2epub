@@ -122,7 +122,7 @@ function navHrefMatchesExpected(actualHref: string, expectedHref: string): boole
 }
 
 function dehyphenate(text: string): string {
-	return text.replace(/(\p{L})-[ \t]*\r?\n[ \t]*(\p{L})/gu, '$1$2');
+	return text.replace(/(\p{L})-[\p{Zs}\t]*\r?\n[\p{Zs}\t]*(\p{L})/gu, '$1$2');
 }
 
 function tokenizeWords(text: string): string[] {

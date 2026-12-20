@@ -17,7 +17,7 @@ export function fencedBody(text: string, allowLeadingWhitespace = false): string
 	const closing = content.slice(closingLineBreak + 1);
 	if (
 		closing.length < 3 ||
-		closing.length > openingEnd ||
+		closing.length < openingEnd ||
 		[...closing].some(character => character !== '`')
 	)
 		return undefined;
