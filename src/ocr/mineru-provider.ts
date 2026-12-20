@@ -11,6 +11,7 @@ import {
 	type CapturedPageProvenance,
 	isValidMeasuredBBox,
 } from '../coverage/provenance.ts';
+import { unionMeasuredBBoxes } from '../geometry.ts';
 import { linkCodeContinuations } from '../nlp/code-structure.ts';
 import { linkParagraphContinuations } from '../nlp/layout-reconstructor.ts';
 import type { NormalizedBBox, PageDocument } from '../types/domain.ts';
@@ -66,23 +67,6 @@ export interface MineruScanResult {
 }
 
 export const GLM_OCR_VERSION = 'glm-ocr:model=unknown';
-
-function unionMeasuredBoxes(boxes: readonly NormalizedBBox[]): NormalizedBBox | undefined {
-	const valid = boxes.filter(isValidMeasuredBBox);
-	if (valid.length === 0) return undefined;
-	let x0 = 1;
-	let y0 = 1;
-	let x1 = 0;
-	let y1 = 0;
-	for (const box of valid) {
-		x0 = Math.min(x0, box.x);
-		y0 = Math.min(y0, box.y);
-		x1 = Math.max(x1, box.x + box.width);
-		y1 = Math.max(y1, box.y + box.height);
-	}
-	const combined: NormalizedBBox = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
-	return isValidMeasuredBBox(combined) ? combined : undefined;
-}
 
 /**
  * Attach secondary GLM-OCR observations (both agreements and disagreements, plus
@@ -166,7 +150,7 @@ export function attachMineruGlmProvenance(options: {
 				const rightBox = options.cropBoxes.get(`${block.id}-right`);
 				const updatedBox =
 					finalKind === 'table' && existing.kind === 'code' && leftBox && rightBox
-						? (unionMeasuredBoxes([existing.bbox, leftBox, rightBox]) ?? existing.bbox)
+						? (unionMeasuredBBoxes([existing.bbox, leftBox, rightBox]) ?? existing.bbox)
 						: existing.bbox;
 				return {
 					...existing,

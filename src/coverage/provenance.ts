@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
+import { isValidMeasuredBBox, unionMeasuredBBoxes } from '../geometry.ts';
 import {
 	formatPageFilename,
 	loadAllPageDocuments,
@@ -47,6 +48,8 @@ import {
 	readSourceInventory,
 	writeCoveragePage,
 } from './store.ts';
+
+export { isValidMeasuredBBox } from '../geometry.ts';
 
 export const COVERAGE_VERIFIER_VERSION = '0.2.0';
 
@@ -152,19 +155,6 @@ function knownEngineIdentityChanged(stored: string, current: string): boolean {
 	);
 }
 
-export function isValidMeasuredBBox(
-	bbox: NormalizedBBox | undefined | null,
-): bbox is NormalizedBBox {
-	if (!bbox) return false;
-	const { x, y, width, height } = bbox;
-	if (![x, y, width, height].every(Number.isFinite)) return false;
-	if (x < 0 || y < 0 || width <= 0 || height <= 0) return false;
-	// Mirror CoveragePageSchema Bounds refinement so subnormal widths never pass here and fail schema parse.
-	if (x + width <= x || y + height <= y) return false;
-	if (x + width > 1 || y + height > 1) return false;
-	return true;
-}
-
 export function isPlaceholderBox(
 	bbox: NormalizedBBox | undefined | null,
 	measured: boolean,
@@ -241,28 +231,6 @@ function bboxOverlaps(a: NormalizedBBox, b: NormalizedBBox, pad = 0.006): boolea
 	return ax0 < bx1 && ax1 > bx0 && ay0 < by1 && ay1 > by0;
 }
 
-function unionBBoxes(boxes: readonly NormalizedBBox[]): NormalizedBBox | undefined {
-	const valid = boxes.filter(isValidMeasuredBBox);
-	if (valid.length === 0) return undefined;
-	let x0 = 1;
-	let y0 = 1;
-	let x1 = 0;
-	let y1 = 0;
-	for (const box of valid) {
-		x0 = Math.min(x0, box.x);
-		y0 = Math.min(y0, box.y);
-		x1 = Math.max(x1, box.x + box.width);
-		y1 = Math.max(y1, box.y + box.height);
-	}
-	const result: NormalizedBBox = {
-		x: x0,
-		y: y0,
-		width: x1 - x0,
-		height: y1 - y0,
-	};
-	return isValidMeasuredBBox(result) ? result : undefined;
-}
-
 function matchOverlappingLines(
 	lines: readonly OcrLine[] | undefined,
 	bbox: NormalizedBBox,
@@ -331,7 +299,7 @@ export function captureOcrBatchProvenance(options: {
 
 				const textLayerLines = matchOverlappingLines(ocrPage?.textLayerLines, block.bbox);
 				if (textLayerLines.length > 0) {
-					const layerBox = unionBBoxes(textLayerLines.map(l => l.bbox)) ?? block.bbox;
+					const layerBox = unionMeasuredBBoxes(textLayerLines.map(l => l.bbox)) ?? block.bbox;
 					observations.push({
 						source: 'text-layer',
 						version: 'pdf-native-text:format-dependent',
@@ -800,6 +768,31 @@ export async function persistOcrProvenance(
 		);
 		if (!exists) region.relationships.push(rel);
 	};
+	const linkContinuation = (
+		lastRegion: CoverageRegion | undefined,
+		firstRegion: CoverageRegion | undefined,
+		kind: 'code' | 'prose',
+		page: number,
+		nextPage: number,
+	) => {
+		if (lastRegion?.kind !== kind || firstRegion?.kind !== kind) return;
+		addRelationUnique(lastRegion, {
+			relation: 'continues-to',
+			page: nextPage,
+			regionId: firstRegion.id,
+		});
+		addRelationUnique(firstRegion, {
+			relation: 'continues-from',
+			page,
+			regionId: lastRegion.id,
+		});
+		if (!incomingPages.has(page) && incomingPages.has(nextPage)) {
+			lastRegion.disposition = { state: 'unverified' };
+		}
+		if (incomingPages.has(page) && !incomingPages.has(nextPage)) {
+			firstRegion.disposition = { state: 'unverified' };
+		}
+	};
 
 	// Build symmetric cross-page continuation links (prose & split code listings)
 	// and same-page caption links across all selected pages.
@@ -842,25 +835,7 @@ export async function persistOcrProvenance(
 			const lastIdx = currDoc.blocks.length - 1;
 			const lastRegion = currBlockMap.get(lastIdx);
 			const firstRegion = nextBlockMap.get(0);
-			if (lastRegion?.kind === 'code' && firstRegion?.kind === 'code') {
-				addRelationUnique(lastRegion, {
-					relation: 'continues-to',
-					page: nextPage,
-					regionId: firstRegion.id,
-				});
-				addRelationUnique(firstRegion, {
-					relation: 'continues-from',
-					page,
-					regionId: lastRegion.id,
-				});
-				// If one side was preserved and the other was newly scanned, invalidate the preserved seam partner.
-				if (!incomingPages.has(page) && incomingPages.has(nextPage)) {
-					lastRegion.disposition = { state: 'unverified' };
-				}
-				if (incomingPages.has(page) && !incomingPages.has(nextPage)) {
-					firstRegion.disposition = { state: 'unverified' };
-				}
-			}
+			linkContinuation(lastRegion, firstRegion, 'code', page, nextPage);
 		}
 
 		// Split prose paragraph continuation across consecutive pages
@@ -868,24 +843,7 @@ export async function persistOcrProvenance(
 			const lastIdx = currDoc.blocks.length - 1;
 			const lastRegion = currBlockMap.get(lastIdx);
 			const firstRegion = nextBlockMap.get(0);
-			if (lastRegion?.kind === 'prose' && firstRegion?.kind === 'prose') {
-				addRelationUnique(lastRegion, {
-					relation: 'continues-to',
-					page: nextPage,
-					regionId: firstRegion.id,
-				});
-				addRelationUnique(firstRegion, {
-					relation: 'continues-from',
-					page,
-					regionId: lastRegion.id,
-				});
-				if (!incomingPages.has(page) && incomingPages.has(nextPage)) {
-					lastRegion.disposition = { state: 'unverified' };
-				}
-				if (incomingPages.has(page) && !incomingPages.has(nextPage)) {
-					firstRegion.disposition = { state: 'unverified' };
-				}
-			}
+			linkContinuation(lastRegion, firstRegion, 'prose', page, nextPage);
 		}
 	}
 
@@ -1516,6 +1474,27 @@ export interface RetryAttemptInput {
 	newDisposition?: CoverageDisposition | undefined;
 }
 
+function readCurrentRegionForMutation(
+	bookDir: string,
+	manifest: CoverageManifest,
+	page: number,
+	regionId: string,
+): { pageRecord: CoveragePage; region: CoveragePage['regions'][number] } {
+	const currentDigests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
+	const existing = readCoveragePage(bookDir, manifest, page, currentDigests);
+	if (existing.status !== 'current') {
+		throw new Error(
+			`Cannot mutate region on page ${page}: coverage evidence is ${existing.reason}`,
+		);
+	}
+	const pageRecord = structuredClone(existing.data);
+	const region = pageRecord.regions.find(candidate => candidate.id === regionId);
+	if (!region) {
+		throw new Error(`Region "${regionId}" not found on page ${page}`);
+	}
+	return { pageRecord, region };
+}
+
 /**
  * Record a bounded retry attempt on a single region while preserving:
  * - all original observations,
@@ -1528,19 +1507,12 @@ export function recordRegionRetry(
 	manifest: CoverageManifest,
 	input: RetryAttemptInput,
 ): CoveragePage {
-	const currentDigests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
-	const existing = readCoveragePage(bookDir, manifest, input.page, currentDigests);
-	if (existing.status !== 'current') {
-		throw new Error(
-			`Cannot record retry on page ${input.page}: coverage evidence is ${existing.reason}`,
-		);
-	}
-
-	const pageRecord = structuredClone(existing.data);
-	const region = pageRecord.regions.find(r => r.id === input.regionId);
-	if (!region) {
-		throw new Error(`Region "${input.regionId}" not found on page ${input.page}`);
-	}
+	const { pageRecord, region } = readCurrentRegionForMutation(
+		bookDir,
+		manifest,
+		input.page,
+		input.regionId,
+	);
 	if (region.recovery.length >= 3) {
 		throw new Error(`Region "${input.regionId}" already reached the maximum of 3 retry attempts`);
 	}
@@ -1600,18 +1572,12 @@ export function acknowledgeUserModification(
 	manifest: CoverageManifest,
 	input: { page: number; regionId: string; reason: string },
 ): CoveragePage {
-	const currentDigests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
-	const existing = readCoveragePage(bookDir, manifest, input.page, currentDigests);
-	if (existing.status !== 'current') {
-		throw new Error(
-			`Cannot acknowledge modification on page ${input.page}: coverage evidence is ${existing.reason}`,
-		);
-	}
-	const pageRecord = structuredClone(existing.data);
-	const region = pageRecord.regions.find(r => r.id === input.regionId);
-	if (!region) {
-		throw new Error(`Region "${input.regionId}" not found on page ${input.page}`);
-	}
+	const { pageRecord, region } = readCurrentRegionForMutation(
+		bookDir,
+		manifest,
+		input.page,
+		input.regionId,
+	);
 	region.disposition = {
 		state: 'user-modified',
 		acknowledged: true,
