@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { expect, it } from 'vitest';
+import { parseTransformationMarkdown } from '../../src/coverage/matcher.ts';
 import { importMineruArchive } from '../../src/ocr/mineru-import.ts';
 
 const numberBox = [0.46, 0.11, 0.54, 0.17];
@@ -156,10 +157,22 @@ it('preserves separate display equations and the spaces around inline operators'
 			),
 		],
 	});
+
 	expect(documents[0]?.blocks.map(entry => entry.text)).toEqual([
 		'$2^{3} = 8 -> \\log_{2}8 = 3$\n$\\log_{2}x = y -> 2^{y} = x$',
 		'For x ≤ 10.',
 	]);
+});
+
+it('preserves rasterized equations as equations while keeping the rendered asset path', async () => {
+	const { documents, assets, provenance } = await importPages({
+		4: [block('equation', 'x^2 + y^2 = r^2', titleBox)],
+	});
+	const markdown = documents[0]?.blocks[0]?.text ?? '';
+	expect(markdown).toBe('![Equation from page 4](figures/page-0004-figure-01.png)');
+	expect(assets).toMatchObject([{ page: 4, crop: { x: 0.31, y: 0.21 } }]);
+	expect(provenance[0]?.blocks[0]?.kind).toBe('equation');
+	expect(parseTransformationMarkdown(markdown).items[0]?.kind).toBe('equation');
 });
 
 it('aligns a one-column OCR drift in technical examples while keeping ordinary code indentation', async () => {

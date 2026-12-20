@@ -64,7 +64,7 @@ export interface MineruScanResult {
 	provenance: CapturedPageProvenance[];
 }
 
-export const GLM_OCR_VERSION = 'glm-ocr-1.0';
+export const GLM_OCR_VERSION = 'glm-ocr:model=unknown';
 
 function unionMeasuredBoxes(boxes: readonly NormalizedBBox[]): NormalizedBBox | undefined {
 	const valid = boxes.filter(isValidMeasuredBBox);

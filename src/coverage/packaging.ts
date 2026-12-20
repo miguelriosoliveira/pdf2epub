@@ -1294,6 +1294,11 @@ export async function parsePackagedEpub(
 				const firstImgAttrs = imgMatches[0] ?? '';
 				const src = getAttr(firstImgAttrs, 'src') ?? '';
 				const alt = getAttr(firstImgAttrs, 'alt') ?? '';
+				const equationPageMatch = /^Equation from page (\d+)$/.exec(alt);
+				const isRasterizedEquation = equationPageMatch !== null;
+				const rasterizedPage = equationPageMatch
+					? Number.parseInt(equationPageMatch[1] ?? '', 10)
+					: undefined;
 				const firstChecked = src
 					? await verifyAsset(spinePath, src)
 					: { present: false, validBytes: false, svgContent: undefined as string | undefined };
@@ -1308,7 +1313,8 @@ export async function parsePackagedEpub(
 				items.push({
 					location: loc,
 					order: globalOrder++,
-					kind: 'figure',
+					kind: isRasterizedEquation ? 'equation' : 'figure',
+					...(rasterizedPage !== undefined ? { page: rasterizedPage } : {}),
 					sectionHref,
 					...(pendingLeadingRule ? { hasLeadingRule: true } : {}),
 					lines: alt ? [alt] : [],
@@ -1361,13 +1367,19 @@ export async function parsePackagedEpub(
 			if (soloImg?.[1]) {
 				const src = getAttr(soloImg[1], 'src') ?? '';
 				const alt = getAttr(soloImg[1], 'alt') ?? '';
+				const equationPageMatch = /^Equation from page (\d+)$/.exec(alt);
+				const isRasterizedEquation = equationPageMatch !== null;
+				const rasterizedPage = equationPageMatch
+					? Number.parseInt(equationPageMatch[1] ?? '', 10)
+					: undefined;
 				const checked = src
 					? await verifyAsset(spinePath, src)
 					: { present: false, validBytes: false, svgContent: undefined as string | undefined };
 				items.push({
 					location: loc,
 					order: globalOrder++,
-					kind: 'figure',
+					kind: isRasterizedEquation ? 'equation' : 'figure',
+					...(rasterizedPage !== undefined ? { page: rasterizedPage } : {}),
 					sectionHref,
 					...(pendingLeadingRule ? { hasLeadingRule: true } : {}),
 					lines: alt ? [alt] : [],

@@ -5,6 +5,7 @@ import {
 	BOOK_COVER_ASSET_PATH,
 	figureAssetPathFromMarkdown,
 	isBookCoverMarkdown,
+	isRasterizedEquationMarkdown,
 } from '../nlp/figure-detector.ts';
 import type { NormalizedBBox, TextBlock } from '../types/domain.ts';
 import type { BookLayoutResult } from './layout-context.ts';
@@ -200,7 +201,16 @@ function unionBBoxes(boxes: NormalizedBBox[]): NormalizedBBox | undefined {
 		if (b.x + b.width > maxX) maxX = b.x + b.width;
 		if (b.y + b.height > maxY) maxY = b.y + b.height;
 	}
+
 	return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+}
+
+function isRasterizedEquationOutput(item: CheckpointOutputItem): boolean {
+	if (!item.asset?.present) return false;
+	const output = item.text ?? item.lines.join('\n');
+	return (
+		isRasterizedEquationMarkdown(output.trim()) || /^Equation from page \d+$/.test(output.trim())
+	);
 }
 
 function verticalOverlapRatio(a: NormalizedBBox, b: NormalizedBBox): number {
@@ -253,6 +263,7 @@ function kindsCompatible(
 	if (sourceKind === outputKind) return true;
 	if (sourceKind === 'unknown' || outputKind === 'unknown') return true;
 	if (sourceKind === 'figure') return outputKind === 'figure' || outputKind === 'caption';
+	if (sourceKind === 'equation' && outputKind === 'figure') return true;
 	if (outputKind === 'figure') return false;
 	if (sourceKind === 'table' || outputKind === 'table') return false;
 	if (sourceKind === 'code' || outputKind === 'code') return false;
@@ -877,15 +888,21 @@ function verifySingleRegionMatch(
 		}
 	}
 
-	// 2) Figure checks: asset presence + clipping (width, height, shifted containment, SVG viewBox) + split caption verification.
-	if (source.kind === 'figure') {
-		const figureItem = outputItems.find(it => it.kind === 'figure') ?? outputItems[0];
+	// 2) Raster preservation checks for figures and rasterized equations.
+	const rasterEquation = source.kind === 'equation' && outputItems.some(it => it.asset);
+	if (source.kind === 'figure' || rasterEquation) {
+		const figureItem =
+			outputItems.find(
+				it =>
+					it.kind === source.kind ||
+					(source.kind === 'equation' && it.kind === 'figure' && it.asset),
+			) ?? outputItems[0];
 		if (!figureItem) {
 			return {
 				ok: false,
 				state: 'missing',
 				category: 'missing',
-				reason: 'Figure has no matched output item',
+				reason: `${source.kind === 'equation' ? 'Rasterized equation' : 'Figure'} has no matched output item`,
 			};
 		}
 		if (figureItem.asset && !figureItem.asset.present) {
@@ -893,7 +910,7 @@ function verifySingleRegionMatch(
 				ok: false,
 				state: 'missing',
 				category: 'missing',
-				reason: `Figure asset is missing (${figureItem.asset.src ?? 'unreferenced'})`,
+				reason: `Raster asset is missing (${figureItem.asset.src ?? 'unreferenced'})`,
 			};
 		}
 		const clipCheck = checkFigureBoundsClipping(
@@ -948,15 +965,15 @@ function verifySingleRegionMatch(
 				ok: false,
 				state: 'uncertain',
 				category: 'uncertain',
-				reason: 'Figure lacks measured bounds and asset verification evidence',
+				reason: `${source.kind === 'equation' ? 'Rasterized equation' : 'Figure'} lacks measured bounds and asset verification evidence`,
 			};
 		}
 		return {
 			ok: true,
 			state: hasAssetEvidence ? 'preserved' : 'verified',
 			evidence: hasAssetEvidence
-				? `Figure asset verified (${checkpoint})`
-				: `Figure bounds verified (${checkpoint})`,
+				? `${source.kind === 'equation' ? 'Rasterized equation' : 'Figure'} asset verified (${checkpoint})`
+				: `${source.kind === 'equation' ? 'Rasterized equation' : 'Figure'} bounds verified (${checkpoint})`,
 		};
 	}
 
@@ -1234,7 +1251,18 @@ function verifySingleRegionMatch(
 		};
 	}
 
-	// 6) Equation check: symbols/tokens must survive completely, and extra interior symbols cannot pass silently.
+	// 6) Rasterized equations are preserved pixels, not text. The package/asset checks prove
+	// that the measured source crop survived; symbol-level OCR checks are intentionally
+	// unavailable for this representation.
+	if (source.kind === 'equation' && outputItems.some(isRasterizedEquationOutput)) {
+		return {
+			ok: true,
+			state: 'preserved',
+			evidence: `Rasterized equation asset preserved (${checkpoint})`,
+		};
+	}
+
+	// Equation text must survive completely, and extra interior symbols cannot pass silently.
 	if (source.kind === 'equation' && expectedText !== undefined) {
 		const srcTokens = tokenizeWithSpans(expectedText);
 		const outTokens = tokenizeWithSpans(combinedOutput);
@@ -2148,7 +2176,10 @@ export function reconcileCheckpoint(
 			if (!kindsCompatible(src.kind, item.kind)) continue;
 
 			let score = 0;
-			if (src.kind === 'figure' && item.kind === 'figure') {
+			if (
+				(src.kind === 'figure' && item.kind === 'figure') ||
+				(src.kind === 'equation' && item.kind === 'equation' && isRasterizedEquationOutput(item))
+			) {
 				score = 0.85;
 				if (item.bbox && item.bboxMeasured !== false && isValidMeasuredBBox(item.bbox)) {
 					score += geometryProposesMatch(src.bbox, item.bbox) * 0.15;
@@ -3035,11 +3066,15 @@ export function sourceInventoryFromBookLayout(layout: BookLayoutResult): SourceI
 
 /**
  * Compatibility adapter for coverage stores created before the canonical source inventory was
- * persisted separately. New verification paths should prefer the canonical inventory.
+ * persisted separately. It is intentionally callable only from an explicit versioned migration.
  */
 export function sourceInventoryFromCoverageInspection(
 	inspection: Extract<WorkspaceCoverageInspection, { status: 'current' }>,
+	migration: { source: 'pre-canonical-coverage-v1'; version: 1 },
 ): SourceInventoryInput {
+	if (migration.source !== 'pre-canonical-coverage-v1' || migration.version !== 1) {
+		throw new Error('Unsupported coverage inventory migration');
+	}
 	const printedLabels: Record<number, string> = {};
 	const regions: SourceRegionInput[] = [];
 
@@ -3237,7 +3272,11 @@ export function parseTransformationMarkdown(
 		if (imgMatch) {
 			const src = (imgMatch[2] ?? '').trim();
 			const asset = options?.assets?.[src] ?? { src, present: false };
-			pushItem('figure', [trimmed], { asset });
+			const equationPage = /^Equation from page (\d+)$/i.exec(imgMatch[1] ?? '')?.[1];
+			pushItem(equationPage ? 'equation' : 'figure', [trimmed], {
+				asset,
+				...(equationPage ? { page: Number.parseInt(equationPage, 10) } : {}),
+			});
 			i++;
 			continue;
 		}
@@ -3327,6 +3366,9 @@ function textBlockKindToCoverageKind(block: TextBlock): CoverageRegion['kind'] {
 		case 'table':
 			return 'table';
 		case 'paragraph':
+			if (isRasterizedEquationMarkdown(block.text)) {
+				return 'equation';
+			}
 			if (figureAssetPathFromMarkdown(block.text) || isBookCoverMarkdown(block.text)) {
 				return 'figure';
 			}
@@ -3344,12 +3386,19 @@ export function transformationInputFromWorkspace(
 ): CheckpointInput {
 	const items: CheckpointOutputItem[] = [];
 	let globalOrder = 0;
+	let pendingLeadingRule = false;
 
 	for (const page of [...selectedPages].sort((a, b) => a - b)) {
 		const doc = readPageFile(bookDir, page);
 		for (let idx = 0; idx < doc.blocks.length; idx++) {
 			const block = doc.blocks[idx];
 			if (!block) continue;
+			if (/^(?:---+|\*\*\*+|___+)$/.test(block.text.trim())) {
+				pendingLeadingRule = true;
+				continue;
+			}
+			const leadingRule = /^(?:---+|\*\*\*+|___+)[ \t]*\r?\n(?:[ \t]*\r?\n)+/.exec(block.text);
+			const transformedText = leadingRule ? block.text.slice(leadingRule[0].length) : block.text;
 			const kind = textBlockKindToCoverageKind(block);
 			const figureRelPath =
 				figureAssetPathFromMarkdown(block.text) ??
@@ -3368,7 +3417,7 @@ export function transformationInputFromWorkspace(
 					...(svgContent !== undefined ? { svgContent } : {}),
 				};
 			}
-			const generatedRole = detectGeneratedRole(block.text);
+			const generatedRole = detectGeneratedRole(transformedText);
 			const isPlaceholder =
 				block.bbox.x === MARKDOWN_PLACEHOLDER_BBOX.x &&
 				block.bbox.y === MARKDOWN_PLACEHOLDER_BBOX.y &&
@@ -3383,8 +3432,9 @@ export function transformationInputFromWorkspace(
 				...(!isPlaceholder && isValidMeasuredBBox(block.bbox)
 					? { bbox: block.bbox, bboxMeasured: true }
 					: { bboxMeasured: false }),
-				lines: block.text.split('\n'),
-				text: block.text,
+				lines: transformedText.split('\n'),
+				text: transformedText,
+				...(leadingRule || pendingLeadingRule ? { hasLeadingRule: true } : {}),
 				perPageWorkspace: true,
 				...(idx === 0 && doc.frontmatter.continuesFromPrev ? { continuesFromPrev: true } : {}),
 				...(idx === doc.blocks.length - 1 && doc.frontmatter.continuesToNext
@@ -3400,6 +3450,7 @@ export function transformationInputFromWorkspace(
 				...(generatedRole ? { generatedRole } : {}),
 				...(block.kind === 'heading' ? { headingLevel: block.headingLevel ?? 1 } : {}),
 			});
+			pendingLeadingRule = false;
 		}
 	}
 
@@ -3417,6 +3468,7 @@ export function persistReconciliationPages(options: {
 	result: CheckpointReconciliationResult;
 	printedLabels?: Record<number, string>;
 	pageContentDigests?: ReadonlyMap<number, string>;
+	priorPages?: readonly CoveragePage[];
 }): CoveragePage[] {
 	const selectedSet = new Set(options.manifest.selectedPages);
 	const regionsByPage = new Map<number, ReconciledRegion[]>();
@@ -3473,6 +3525,14 @@ export function persistReconciliationPages(options: {
 	}
 
 	const computedManifestSha = manifestFingerprint(options.manifest);
+	const priorByRegionId = new Map<string, CoverageRegion>();
+	const priorFindingsByPage = new Map<number, CoveragePage['outputFindings']>();
+	const priorPrintedLabels = new Map<number, string>();
+	for (const priorPage of options.priorPages ?? []) {
+		if (priorPage.printedLabel) priorPrintedLabels.set(priorPage.page, priorPage.printedLabel);
+		priorFindingsByPage.set(priorPage.page, priorPage.outputFindings);
+		for (const region of priorPage.regions) priorByRegionId.set(region.id, region);
+	}
 
 	// Assign each outputFinding to exactly ONE selected page (never duplicating or silently dropping).
 	const outputFindingsByPage = new Map<number, CoveragePage['outputFindings']>();
@@ -3506,19 +3566,61 @@ export function persistReconciliationPages(options: {
 				contentSha256: digests.get(p) ?? '0'.repeat(64),
 			}));
 
-		const regions: CoverageRegion[] = pageRegions.map((reg, idx) => ({
-			id: reg.id,
-			bbox: reg.bbox,
-			order: idx,
-			kind: reg.kind,
-			relationships: reg.relationships.filter(rel => contributorPages.has(rel.page)),
-			outputs: reg.outputs,
-			observations: reg.observations,
-			recovery: [],
-			disposition: reg.disposition,
-		}));
+		const regions: CoverageRegion[] = pageRegions.map((reg, idx) => {
+			const prior = priorByRegionId.get(reg.id);
+			const observations = [...(prior?.observations ?? []), ...reg.observations].filter(
+				(observation, index, all) =>
+					all.findIndex(
+						other =>
+							other.source === observation.source &&
+							other.version === observation.version &&
+							other.bbox.x === observation.bbox.x &&
+							other.bbox.y === observation.bbox.y &&
+							other.bbox.width === observation.bbox.width &&
+							other.bbox.height === observation.bbox.height &&
+							other.text === observation.text,
+					) === index,
+			);
+			const publishablePrior =
+				prior &&
+				['verified', 'preserved', 'excluded', 'user-modified'].includes(prior.disposition.state)
+					? prior
+					: undefined;
+			return {
+				id: reg.id,
+				bbox: reg.bbox,
+				order: idx,
+				kind: reg.kind,
+				relationships: reg.relationships.filter(rel => contributorPages.has(rel.page)),
+				outputs: reg.outputs,
+				observations,
+				recovery: prior?.recovery.slice(0, 3) ?? [],
+				disposition:
+					prior &&
+					['uncertain', 'unverified', 'missing', 'conflicting'].includes(prior.disposition.state)
+						? prior.disposition
+						: publishablePrior &&
+								(reg.disposition.state === 'uncertain' ||
+									reg.disposition.state === 'unverified' ||
+									publishablePrior.disposition.state === 'user-modified')
+							? publishablePrior.disposition
+							: reg.disposition,
+			};
+		});
 
-		const printedLabel = options.printedLabels?.[page];
+		const printedLabel = options.printedLabels?.[page] ?? priorPrintedLabels.get(page);
+		const freshFindings = outputFindingsByPage.get(page) ?? [];
+		const priorFindings = priorFindingsByPage.get(page) ?? [];
+		const mergedFindings = [...freshFindings, ...priorFindings].filter(
+			(finding, index, all) =>
+				all.findIndex(
+					other =>
+						other.location === finding.location &&
+						other.checkpoint === finding.checkpoint &&
+						other.reason === finding.reason &&
+						other.candidatePage === finding.candidatePage,
+				) === index,
+		);
 		const record: CoveragePage = CoveragePageSchema.parse({
 			version: 1,
 			manifestSha256: computedManifestSha,
@@ -3527,7 +3629,7 @@ export function persistReconciliationPages(options: {
 			checkpoint: options.result.checkpoint,
 			contributors,
 			regions,
-			outputFindings: outputFindingsByPage.get(page) ?? [],
+			outputFindings: mergedFindings,
 		});
 
 		writeCoveragePage(options.bookDir, options.manifest, record);

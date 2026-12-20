@@ -1,5 +1,5 @@
 import type { PageDocument } from '../types/domain.ts';
-import { type SourceInventoryInput, sourceInventoryFromCoverageInspection } from './matcher.ts';
+import type { SourceInventoryInput } from './matcher.ts';
 import { parsePackagedEpub, verifyPackagedEpub } from './packaging.ts';
 import type { WorkspaceCoverageInspection } from './provenance.ts';
 import { evaluatePublicationPolicy, type PublicationPolicyEvaluation } from './report.ts';
@@ -25,6 +25,13 @@ export type EpubPublicationDecision = {
 export async function decideEpubPublication(
 	options: DecideEpubPublicationOptions,
 ): Promise<EpubPublicationDecision> {
+	if (
+		options.inspection.status === 'current' &&
+		!options.inventory &&
+		!options.inspection.inventory
+	) {
+		throw new Error('Cannot verify publication without the canonical source inventory.');
+	}
 	const packagedVerification =
 		options.inspection.status === 'legacy'
 			? await parsePackagedEpub(options.epub, { expectedAssets: options.expectedAssets })
@@ -32,10 +39,9 @@ export async function decideEpubPublication(
 					epub: options.epub,
 					inventory:
 						options.inventory ??
-						(options.inspection.status === 'current'
-							? (options.inspection.inventory ??
-								sourceInventoryFromCoverageInspection(options.inspection))
-							: { selectedPages: options.pages.map(page => page.frontmatter.page), regions: [] }),
+						(options.inspection.status === 'current' && options.inspection.inventory
+							? options.inspection.inventory
+							: { selectedPages: [], regions: [] }),
 					expectedAssets: options.expectedAssets,
 					workspacePages: options.workspacePages,
 					fallbackTitle: options.fallbackTitle,

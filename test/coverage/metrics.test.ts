@@ -157,7 +157,7 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 		}
 	});
 
-	it('proves page render buffers remain strictly bounded rather than holding a full book of renders', async () => {
+	it('fails qualification when raw plus downsampled render allocations exceed the cap', async () => {
 		const boundReport = await verifyRenderBuffersBounded({
 			pdfPath: resolve(FIXTURES_DIR, 'notes.pdf'),
 			maxBufferBytes: 256 * 1024,
@@ -168,10 +168,19 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 		expect(boundReport.pagesSimulated).toBe(5);
 		expect(boundReport.rawPageBytes).toBe(800_000);
 		expect(boundReport.unboundedBookBytes).toBe(4_000_000);
-		expect(boundReport.peakBufferBytes).toBeGreaterThan(0);
-		expect(boundReport.peakBufferBytes).toBeLessThanOrEqual(boundReport.maxBufferBytes);
-		expect(boundReport.bounded).toBe(true);
+		expect(boundReport.peakBufferBytes).toBeGreaterThan(boundReport.rawPageBytes);
+		expect(boundReport.peakBufferBytes).toBeGreaterThan(boundReport.maxBufferBytes);
+		expect(boundReport.bounded).toBe(false);
 		expect(boundReport.allPagesOk).toBe(true);
+
+		const honestlyCapped = await verifyRenderBuffersBounded({
+			pdfPath: resolve(FIXTURES_DIR, 'notes.pdf'),
+			maxBufferBytes: 2 * 1024 * 1024,
+			simulatedWidth: 800,
+			simulatedHeight: 1000,
+		});
+		expect(honestlyCapped.peakBufferBytes).toBe(800_000);
+		expect(honestlyCapped.bounded).toBe(true);
 	});
 
 	it('records check time separately from recovery time, tracks memory & temp disk, and reports unmet overhead targets without relaxing fidelity checks', async () => {

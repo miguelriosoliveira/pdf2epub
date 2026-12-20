@@ -1,3 +1,4 @@
+import { isRasterizedEquationMarkdown } from '../nlp/figure-detector.ts';
 import type { NormalizedBBox } from '../types/domain.ts';
 import {
 	type AttributedFinding,
@@ -1705,6 +1706,22 @@ export function verifyEquationRegion(options: {
 	const { source, outputItems, outputText, checkpoint, reconciled } = options;
 	const findings: KindCheckFinding[] = [];
 	const loc = reconciled?.outputs[0]?.location ?? outputItems[0]?.location;
+	const rasterizedAsset = outputItems.some(
+		item =>
+			item.kind === 'equation' &&
+			item.asset?.present === true &&
+			(isRasterizedEquationMarkdown(outputItemText(item)) ||
+				/^Equation from page \d+$/.test(outputItemText(item).trim())),
+	);
+
+	if (rasterizedAsset) {
+		return {
+			regionId: source.id,
+			kind: source.kind,
+			ok: findings.length === 0,
+			findings,
+		};
+	}
 
 	// A) Complete bounds check at extraction using UNION of all measured output boxes
 	//    (prevents clipped superscripts/limits/fractions while tolerating split equation blocks!)

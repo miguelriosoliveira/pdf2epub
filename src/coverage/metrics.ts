@@ -25,6 +25,7 @@ import { verifyPackagedEpub } from './packaging.ts';
 import {
 	COVERAGE_VERIFIER_VERSION,
 	computePageContentDigest,
+	ENGINE_CAPABILITIES,
 	inspectWorkspaceCoverage,
 } from './provenance.ts';
 import {
@@ -38,6 +39,7 @@ import {
 	initializeCoverage,
 	manifestFingerprint,
 	writeCoveragePage,
+	writeSourceInventory,
 } from './store.ts';
 
 // ─── Constants & Initial Ceilings (docs/source-coverage.md) ──────────────────
@@ -624,11 +626,12 @@ export async function measureFalseAlarmRates(
 				pdfSha256: fingerprint(`control-${ctrl.name}`),
 				selectedPages: pageNums,
 				engine: 'mineru',
-				engineVersion: 'mineru-standard-2.0',
+				engineVersion: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
 				configSha256: fingerprint('control-config'),
 				verifierVersion: COVERAGE_VERIFIER_VERSION,
 			};
 			initializeCoverage(tempDir, manifest);
+			writeSourceInventory(tempDir, manifest, ctrl.inventory);
 			const manifestSha = manifestFingerprint(manifest);
 
 			const firstPage = pageNums[0];
@@ -645,7 +648,7 @@ export async function measureFalseAlarmRates(
 						observations: [
 							{
 								source: 'mineru' as const,
-								version: 'mineru-standard-2.0',
+								version: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
 								bbox: r.bbox,
 								text: r.observations[0]?.text ?? '',
 							},
@@ -1151,11 +1154,25 @@ export async function verifyEnforcementEnabled(): Promise<EnforcementCheckReport
 			pdfSha256: fingerprint('probe-pdf'),
 			selectedPages: [1],
 			engine: 'mineru',
-			engineVersion: 'mineru-standard-2.0',
+			engineVersion: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
 			configSha256: fingerprint('probe-config'),
 			verifierVersion: COVERAGE_VERIFIER_VERSION,
 		};
 		initializeCoverage(tempDir, manifest);
+		writeSourceInventory(tempDir, manifest, {
+			selectedPages: [1],
+			regions: [
+				{
+					id: 'r-missing',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+					lines: [],
+					relationships: [],
+				},
+			],
+		});
 		const manifestSha = manifestFingerprint(manifest);
 		const reviewedDigest = computePageContentDigest(tempDir, 1);
 

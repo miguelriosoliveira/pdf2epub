@@ -39,6 +39,8 @@ export type EmbeddedImage = {
 	bbox: NormalizedBBox;
 	/** 8-bit grayscale pixels (0 = black, 255 = white), length === width * height. */
 	pixels: Uint8Array;
+	/** Decoded source plus retained grayscale output at peak. */
+	peakBufferBytes: number;
 };
 
 export type UndecodedImagePlacement = {
@@ -615,7 +617,9 @@ function decodeBoundedGrayscaleImage(
 	ref: XObjectImageRef,
 	objects: PdfObjectMap,
 	maxBufferBytes: number,
-): { width: number; height: number; pixels: Uint8Array } | { error: string } {
+):
+	| { width: number; height: number; pixels: Uint8Array; peakBufferBytes: number }
+	| { error: string } {
 	if (ref.unsupportedReason) return { error: ref.unsupportedReason };
 	const body = objects.get(ref.objectId);
 	if (!body) return { error: `Missing image object ${ref.objectId}` };
@@ -647,7 +651,12 @@ function decodeBoundedGrayscaleImage(
 				}
 			}
 		}
-		return { width: ref.width, height: ref.height, pixels };
+		return {
+			width: ref.width,
+			height: ref.height,
+			pixels,
+			peakBufferBytes: decoded.byteLength + pixels.byteLength,
+		};
 	}
 
 	const scale = Math.sqrt(maxBufferBytes / rawPixels);
@@ -677,7 +686,12 @@ function decodeBoundedGrayscaleImage(
 			pixels[y * targetW + x] = darkest;
 		}
 	}
-	return { width: targetW, height: targetH, pixels };
+	return {
+		width: targetW,
+		height: targetH,
+		pixels,
+		peakBufferBytes: decoded.byteLength + pixels.byteLength,
+	};
 }
 
 function estimateCharAdvance(ch: string, isMonospace: boolean): number {
@@ -1117,6 +1131,9 @@ export function inspectParsedPdfPage(
 								height: oriented.height,
 								bbox,
 								pixels: oriented.pixels,
+								peakBufferBytes:
+									decoded.peakBufferBytes +
+									(oriented.pixels === decoded.pixels ? 0 : oriented.pixels.byteLength),
 							});
 						}
 					}

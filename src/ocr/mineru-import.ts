@@ -13,6 +13,7 @@ import {
 	BOOK_COVER_ASSET_PATH,
 	BOOK_COVER_MARKDOWN,
 	figureAssetPath,
+	rasterizedEquationMarkdown,
 } from '../nlp/figure-detector.ts';
 import type { BlockKind, NormalizedBBox, PageDocument, TextBlock } from '../types/domain.ts';
 import { alignTechnicalExample } from './technical-examples.ts';
@@ -425,7 +426,10 @@ export async function importMineruArchive(
 					? { path: assetPath, data: await file.async('uint8array') }
 					: { path: assetPath, page, crop: bbox },
 			);
-			const markdown = `![Figure from page ${page}](${assetPath})`;
+			const markdown =
+				regionKind === 'equation'
+					? rasterizedEquationMarkdown(page, assetPath)
+					: `![Figure from page ${page}](${assetPath})`;
 			addBlock('paragraph', markdown, bbox, {
 				regionKind,
 				bboxMeasured,

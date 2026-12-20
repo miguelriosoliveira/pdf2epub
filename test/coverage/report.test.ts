@@ -26,6 +26,7 @@ import {
 	initializeCoverage,
 	manifestFingerprint,
 	writeCoveragePage,
+	writeSourceInventory,
 } from '../../src/coverage/store.ts';
 import { buildEpubFromWorkspace } from '../../src/epub/builder.ts';
 import { writeBookManifest, writePageFile } from '../../src/markdown/page-serializer.ts';
@@ -198,6 +199,36 @@ function setupCoverageWorkspace(options: {
 		};
 		writeCoveragePage(bookDir, manifest, pageRecord);
 	}
+	writeSourceInventory(bookDir, manifest, {
+		selectedPages: manifest.selectedPages,
+		regions: options.coveragePages.flatMap(cov =>
+			cov.regions.map(region => ({
+				id: region.id,
+				page: cov.page,
+				order: region.order,
+				kind: region.kind,
+				bbox: region.bbox,
+				lines: region.observations.map(observation => ({
+					bbox: observation.bbox,
+					nativeText: observation.text,
+				})),
+				relationships: region.relationships.map(relationship => ({
+					relation: relationship.relation.includes('continues')
+						? ('continues' as const)
+						: relationship.relation.includes('caption')
+							? ('caption' as const)
+							: relationship.relation.includes('footnote')
+								? ('footnote' as const)
+								: ('precedes' as const),
+					targetPage: relationship.page,
+					targetRegionId: relationship.regionId,
+				})),
+				...(region.disposition.state === 'excluded'
+					? { excluded: { reason: region.disposition.reason } }
+					: {}),
+			})),
+		),
+	});
 
 	return {
 		bookDir,
