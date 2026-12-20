@@ -111,12 +111,41 @@ function normalizeWs(text: string): string {
 	return text.replace(/\s+/g, ' ').trim();
 }
 
+function decodeXmlEntitiesForTable(text: string): string {
+	return text
+		.replace(/&#x([0-9a-fA-F]+);/g, (match, hex: string) => {
+			const cp = Number.parseInt(hex, 16);
+			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+		})
+		.replace(/&#(\d+);/g, (match, dec: string) => {
+			const cp = Number.parseInt(dec, 10);
+			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+		})
+		.replace(/&nbsp;/g, ' ')
+		.replace(/&mdash;/g, '—')
+		.replace(/&ndash;/g, '–')
+		.replace(/&quot;/g, '"')
+		.replace(/&apos;/g, "'")
+		.replace(/&lt;/g, '<')
+		.replace(/&gt;/g, '>')
+		.replace(/&amp;/g, '&');
+}
+
+function navHrefMatchesExpected(actualHref: string, expectedHref: string): boolean {
+	if (actualHref === expectedHref) return true;
+	if (!expectedHref.includes('#')) {
+		const actualFile = actualHref.split('#')[0] ?? actualHref;
+		return actualFile === expectedHref;
+	}
+	return false;
+}
+
 function dehyphenate(text: string): string {
 	return text.replace(/([\p{L}])-\s*\n\s*([\p{L}])/gu, '$1$2');
 }
 
 function tokenizeWords(text: string): string[] {
-	const normalized = dehyphenate(text);
+	const normalized = dehyphenate(text).replace(/<\/?(?:sup|sub)\b[^>]*>/gi, ' ');
 	const matches = normalized.match(/[\p{L}\p{N}]+/gu);
 	return matches ? matches.map(m => m.toLowerCase()) : [];
 }
@@ -990,7 +1019,11 @@ export function parseTableGrid(text: string, explicitSpans?: TableCellSpan[]): P
 					cellMarks.push(cm);
 					marks.add(cm.kind);
 				}
-				const plain = normalizeWs(inner.replace(/<[^>]+>/g, ''));
+				const withScripts = inner
+					.replace(/<sup\b[^>]*>/gi, '^')
+					.replace(/<sub\b[^>]*>/gi, '_')
+					.replace(/<\/(?:sup|sub)\s*>/gi, '');
+				const plain = normalizeWs(decodeXmlEntitiesForTable(withScripts.replace(/<[^>]+>/g, '')));
 				cells.push(plain);
 				logicalRow[colIdx] = plain;
 				for (let dc = 1; dc < colSpan; dc++) {
@@ -2358,7 +2391,8 @@ export function verifyHeadingRegion(options: {
 	if (
 		source.expectedSectionHref !== undefined &&
 		primaryItem?.sectionHref !== undefined &&
-		primaryItem.sectionHref !== source.expectedSectionHref
+		(primaryItem.sectionHref.split('#')[0] ?? primaryItem.sectionHref) !==
+			(source.expectedSectionHref.split('#')[0] ?? source.expectedSectionHref)
 	) {
 		findings.push({
 			checkpoint,
@@ -2384,7 +2418,9 @@ export function verifyHeadingRegion(options: {
 		// Prefer exact expectedSectionHref match when multiple chapters share a heading label (e.g. "Summary").
 		const matchedNav =
 			source.expectedSectionHref !== undefined
-				? (labelMatches.find(t => t.href === source.expectedSectionHref) ?? labelMatches[0])
+				? (labelMatches.find(t =>
+						navHrefMatchesExpected(t.href, source.expectedSectionHref ?? ''),
+					) ?? labelMatches[0])
 				: labelMatches[0];
 		if (!matchedNav) {
 			findings.push({
@@ -2399,7 +2435,7 @@ export function verifyHeadingRegion(options: {
 		} else {
 			if (
 				source.expectedSectionHref !== undefined &&
-				matchedNav.href !== source.expectedSectionHref
+				!navHrefMatchesExpected(matchedNav.href, source.expectedSectionHref)
 			) {
 				findings.push({
 					checkpoint,
@@ -2452,7 +2488,13 @@ function extractOutputTextForRegion(
 		items.push(item);
 		const full = outputItemText(item);
 		if (link.outputRange) {
-			slices.push(full.slice(link.outputRange.start, link.outputRange.end));
+			let start = link.outputRange.start;
+			let end = link.outputRange.end;
+			const openScript = /<(?:sup|sub)\b[^>]*>$/i.exec(full.slice(0, start));
+			if (openScript) start -= openScript[0].length;
+			const closeScript = /^<\/(?:sup|sub)\s*>/i.exec(full.slice(end));
+			if (closeScript) end += closeScript[0].length;
+			slices.push(full.slice(start, end));
 		} else {
 			slices.push(full);
 		}
@@ -2699,6 +2741,7 @@ export function reconcileAndVerifyCheckpoints(
 	checkpoints: {
 		extraction?: CheckpointInput;
 		transformation?: CheckpointInput;
+		packaging?: CheckpointInput;
 	},
 ): MultiCheckpointVerifiedResult {
 	const base: MultiCheckpointReconciliationResult = reconcileCheckpoints(inventory, checkpoints);
@@ -2727,12 +2770,33 @@ export function reconcileAndVerifyCheckpoints(
 		preservedEvidence.push(...verified.preservedEvidence);
 	}
 
+	if (checkpoints.packaging && base.byCheckpoint.packaging) {
+		const verified = verifyReconciledByKind({
+			checkpoint: 'packaging',
+			inventory,
+			input: checkpoints.packaging,
+			reconciled: base.byCheckpoint.packaging,
+		});
+		byCheckpoint.packaging = verified;
+		preservedEvidence.push(...verified.preservedEvidence);
+	}
+
 	const earliestByKey = new Map<string, AttributedFinding>();
-	const extractionCatsByRegion = new Map<string, Set<FindingCategory>>();
-	const extractionFaultTexts = new Set<string>();
-	const extractionItemByLocation = new Map(
-		(checkpoints.extraction?.items ?? []).map(it => [it.location, it]),
-	);
+	const priorCatsByRegion = new Map<string, Set<FindingCategory>>();
+	const priorFaultTexts = new Set<string>();
+	const itemsByCheckpoint: Partial<
+		Record<CoverageCheckpoint, ReadonlyMap<string, CheckpointOutputItem>>
+	> = {
+		...(checkpoints.extraction
+			? { extraction: new Map(checkpoints.extraction.items.map(it => [it.location, it])) }
+			: {}),
+		...(checkpoints.transformation
+			? { transformation: new Map(checkpoints.transformation.items.map(it => [it.location, it])) }
+			: {}),
+		...(checkpoints.packaging
+			? { packaging: new Map(checkpoints.packaging.items.map(it => [it.location, it])) }
+			: {}),
+	};
 	let earliestFailingCheckpoint: CoverageCheckpoint | null = null;
 
 	for (const cp of CHECKPOINT_ORDER) {
@@ -2741,53 +2805,60 @@ export function reconcileAndVerifyCheckpoints(
 		if (res.findings.length > 0 && earliestFailingCheckpoint === null) {
 			earliestFailingCheckpoint = cp;
 		}
+		const cpItemMap = itemsByCheckpoint[cp];
+		const newCatsThisCp: Array<{ regionId: string; category: FindingCategory }> = [];
+		const newTextsThisCp: string[] = [];
+
 		for (const f of res.findings) {
-			if (cp === 'extraction') {
-				// Never record `uncertain` as an extraction failure that suppresses downstream defects!
-				if (f.regionId !== null && f.category !== 'uncertain') {
-					let cats = extractionCatsByRegion.get(f.regionId);
-					if (!cats) {
-						cats = new Set<FindingCategory>();
-						extractionCatsByRegion.set(f.regionId, cats);
-					}
-					cats.add(f.category);
+			// Check whether an EARLIER checkpoint already explains this finding.
+			let explainedByEarlier = false;
+			if (f.regionId !== null) {
+				const prevCats = priorCatsByRegion.get(f.regionId);
+				if (prevCats) {
+					explainedByEarlier =
+						prevCats.has(f.category) || prevCats.has('missing') || prevCats.has('clipped');
 				}
-				if (f.outputText) {
-					const norm = normalizeWs(f.outputText);
-					if (norm) extractionFaultTexts.add(norm);
-				}
-				if (f.outputLocation) {
-					const item = extractionItemByLocation.get(f.outputLocation);
-					if (item) {
-						const normItem = normalizeWs(outputItemText(item));
-						if (normItem) extractionFaultTexts.add(normItem);
-					}
-				}
-			} else {
-				// Avoid spurious downstream attribution ONLY when an earlier extraction fault on the same region
-				// actually explains this downstream finding (whole-region `missing`/`clipped` explains downstream
-				// content/mark loss, while `mark`/`order`/`continuity`/`contradiction` only suppresses the same category).
-				if (f.regionId !== null) {
-					const prevCats = extractionCatsByRegion.get(f.regionId);
-					if (prevCats) {
-						const explainedByExtraction =
-							prevCats.has(f.category) || prevCats.has('missing') || prevCats.has('clipped');
-						if (explainedByExtraction) continue;
-					}
-				}
-				if (
-					f.regionId === null &&
-					f.category === 'unsupported' &&
-					f.outputText &&
-					extractionFaultTexts.has(normalizeWs(f.outputText))
-				) {
-					continue;
+			} else if (
+				f.category === 'unsupported' &&
+				f.outputText &&
+				priorFaultTexts.has(normalizeWs(f.outputText))
+			) {
+				explainedByEarlier = true;
+			}
+
+			if (f.regionId !== null && f.category !== 'uncertain') {
+				newCatsThisCp.push({ regionId: f.regionId, category: f.category });
+			}
+			if (f.outputText) {
+				const norm = normalizeWs(f.outputText);
+				if (norm) newTextsThisCp.push(norm);
+			}
+			if (f.outputLocation && cpItemMap) {
+				const item = cpItemMap.get(f.outputLocation);
+				if (item) {
+					const normItem = normalizeWs(outputItemText(item));
+					if (normItem) newTextsThisCp.push(normItem);
 				}
 			}
+
+			if (explainedByEarlier) continue;
+
 			const key = verifiedFindingKey(f);
 			if (!earliestByKey.has(key)) {
 				earliestByKey.set(key, { ...f, earliestCheckpoint: cp });
 			}
+		}
+
+		for (const entry of newCatsThisCp) {
+			let cats = priorCatsByRegion.get(entry.regionId);
+			if (!cats) {
+				cats = new Set<FindingCategory>();
+				priorCatsByRegion.set(entry.regionId, cats);
+			}
+			cats.add(entry.category);
+		}
+		for (const txt of newTextsThisCp) {
+			priorFaultTexts.add(txt);
 		}
 	}
 
