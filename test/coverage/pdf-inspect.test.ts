@@ -39,7 +39,7 @@ describe('PDF string decoding', () => {
 			'%PDF-1.4',
 			'trailer << /Root 1 0 R >>',
 			'1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
-			'2 0 obj << /Type /Pages /KidsExtra [] /Kids [3 0 R % [ explanation',
+			'2 0 obj << /Type /Pages /KidsExtra [] /Kids [90 nope 3 0 R % [ explanation',
 			'] /Count 1 >> endobj',
 			'3 0 obj << /Type /Page /Parent 2 0 R /MediaBoxExtra [0 0 1 1]',
 			'/MediaBox [0 0 612 792] /ContentsExtra [] /Contents [4 0 R % [ explanation',

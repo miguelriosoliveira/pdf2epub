@@ -221,31 +221,42 @@ function parseEmbeddedEdgeFolio(raw: string):
 	  }
 	| undefined {
 	const trimmed = raw.trim();
-	for (let index = 0; index < trimmed.length; index++) {
-		if (!/\s/.test(trimmed[index] ?? '')) continue;
-		let separatorEnd = index;
-		while (separatorEnd < trimmed.length && /\s/.test(trimmed[separatorEnd] ?? '')) separatorEnd++;
-		const delimiter = trimmed[separatorEnd] ?? '';
-		if (separatorEnd - index === 1 && '—–|·'.includes(delimiter)) {
-			separatorEnd++;
-			const afterDelimiter = separatorEnd;
-			while (separatorEnd < trimmed.length && /\s/.test(trimmed[separatorEnd] ?? ''))
-				separatorEnd++;
-			if (separatorEnd === afterDelimiter) continue;
-		} else if (separatorEnd - index < 2) {
-			index = separatorEnd - 1;
-			continue;
-		}
-		const left = trimmed.slice(0, index).trim();
-		const right = trimmed.slice(separatorEnd).trim();
-		const leading = parseFolioToken(left);
-		if (leading && /^[A-Za-z0-9]+$/.test(left) && right) {
-			return { folio: leading, titleText: right.replace(/\s+/g, ' ').trim() };
-		}
-		const trailing = parseFolioToken(right);
-		if (trailing && /^[A-Za-z0-9]+$/.test(right) && left) {
-			return { folio: trailing, titleText: left.replace(/\s+/g, ' ').trim() };
-		}
+	for (const match of trimmed.matchAll(/\s+/g)) {
+		const parsed = parseEmbeddedEdgeFolioAt(trimmed, match.index, match[0].length);
+		if (parsed) return parsed;
+	}
+	return undefined;
+}
+
+function parseEmbeddedEdgeFolioAt(
+	text: string,
+	separatorStart: number,
+	separatorLength: number,
+):
+	| {
+			folio: { label: string; numericValue: number; format: 'arabic' | 'roman' };
+			titleText: string;
+	  }
+	| undefined {
+	let separatorEnd = separatorStart + separatorLength;
+	const delimiter = text[separatorEnd] ?? '';
+	if (separatorLength === 1 && '—–|·'.includes(delimiter)) {
+		separatorEnd++;
+		const afterDelimiter = separatorEnd;
+		while (separatorEnd < text.length && /\s/.test(text[separatorEnd] ?? '')) separatorEnd++;
+		if (separatorEnd === afterDelimiter) return undefined;
+	} else if (separatorLength < 2) {
+		return undefined;
+	}
+	const left = text.slice(0, separatorStart).trim();
+	const right = text.slice(separatorEnd).trim();
+	const leading = parseFolioToken(left);
+	if (leading && /^[A-Za-z0-9]+$/.test(left) && right) {
+		return { folio: leading, titleText: right.replace(/\s+/g, ' ').trim() };
+	}
+	const trailing = parseFolioToken(right);
+	if (trailing && /^[A-Za-z0-9]+$/.test(right) && left) {
+		return { folio: trailing, titleText: left.replace(/\s+/g, ' ').trim() };
 	}
 	return undefined;
 }

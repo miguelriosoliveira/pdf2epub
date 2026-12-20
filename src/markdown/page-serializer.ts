@@ -63,7 +63,7 @@ function parseAttributes(attrString: string): Record<string, string> {
 	while (cursor < attrString.length) {
 		const keyStart = cursor;
 		while (cursor < attrString.length) {
-			const code = attrString.charCodeAt(cursor);
+			const code = attrString.codePointAt(cursor) ?? 0;
 			if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122))) break;
 			cursor += 1;
 		}

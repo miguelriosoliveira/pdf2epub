@@ -220,7 +220,6 @@ function parsePdfObjects(pdf: Buffer): { objects: PdfObjectMap; rootId: number }
 	while (searchFrom < raw.length) {
 		const header = nextPdfObjectHeader(raw, searchFrom);
 		if (!header) break;
-		searchFrom = header.end;
 		const { id, bodyStart } = header;
 		const endIdx = raw.indexOf('endobj', bodyStart);
 		if (endIdx === -1) break;
@@ -244,34 +243,80 @@ export function nextPdfObjectHeader(
 ): { id: number; bodyStart: number; end: number } | undefined {
 	let cursor = from;
 	while (cursor < raw.length) {
-		while (cursor < raw.length && !/\d/.test(raw[cursor] ?? '')) cursor++;
+		cursor = skipToPdfDigit(raw, cursor);
 		const objectStart = cursor;
-		if (objectStart > 0 && !isPdfWhitespace(raw[objectStart - 1] ?? '')) {
-			cursor = objectStart + 1;
-			continue;
-		}
-		while (cursor < raw.length && /\d/.test(raw[cursor] ?? '')) cursor++;
-		const idText = raw.slice(objectStart, cursor);
-		if (!idText || !isPdfWhitespace(raw[cursor] ?? '')) {
-			cursor = objectStart + 1;
-			continue;
-		}
-		while (cursor < raw.length && isPdfWhitespace(raw[cursor] ?? '')) cursor++;
-		const generationStart = cursor;
-		while (cursor < raw.length && /\d/.test(raw[cursor] ?? '')) cursor++;
-		if (cursor === generationStart || !isPdfWhitespace(raw[cursor] ?? '')) {
-			cursor = objectStart + 1;
-			continue;
-		}
-		while (cursor < raw.length && isPdfWhitespace(raw[cursor] ?? '')) cursor++;
-		if (!raw.startsWith('obj', cursor) || /[A-Za-z0-9_]/.test(raw[cursor + 3] ?? '')) {
-			cursor = objectStart + 1;
-			continue;
-		}
-		const end = cursor + 3;
-		return { id: Number.parseInt(idText, 10), bodyStart: end, end };
+		const header = parsePdfObjectHeaderAt(raw, objectStart);
+		if (header) return header;
+		cursor = objectStart + 1;
 	}
 	return undefined;
+}
+
+function parsePdfObjectHeaderAt(
+	raw: string,
+	objectStart: number,
+): { id: number; bodyStart: number; end: number } | undefined {
+	if (objectStart > 0 && !isPdfWhitespace(raw[objectStart - 1] ?? '')) return undefined;
+
+	const idEnd = skipPdfDigits(raw, objectStart);
+	const generationStart = skipPdfWhitespace(raw, idEnd);
+	if (idEnd === objectStart || generationStart === idEnd) return undefined;
+
+	const generationEnd = skipPdfDigits(raw, generationStart);
+	const keywordStart = skipPdfWhitespace(raw, generationEnd);
+	if (generationEnd === generationStart || keywordStart === generationEnd) return undefined;
+	if (!raw.startsWith('obj', keywordStart) || /\w/.test(raw[keywordStart + 3] ?? ''))
+		return undefined;
+
+	const end = keywordStart + 3;
+	return { id: Number.parseInt(raw.slice(objectStart, idEnd), 10), bodyStart: end, end };
+}
+
+function isPdfDigit(ch: string): boolean {
+	return ch >= '0' && ch <= '9';
+}
+
+function skipToPdfDigit(text: string, from: number): number {
+	let cursor = from;
+	while (cursor < text.length && !isPdfDigit(text[cursor] ?? '')) cursor++;
+	return cursor;
+}
+
+function skipPdfDigits(text: string, from: number): number {
+	let cursor = from;
+	while (cursor < text.length && isPdfDigit(text[cursor] ?? '')) cursor++;
+	return cursor;
+}
+
+function skipPdfWhitespace(text: string, from: number): number {
+	let cursor = from;
+	while (cursor < text.length && isPdfWhitespace(text[cursor] ?? '')) cursor++;
+	return cursor;
+}
+
+function extractPdfIndirectReferences(text: string): number[] {
+	const references: number[] = [];
+	let cursor = 0;
+	while (cursor < text.length) {
+		const objectStart = skipToPdfDigit(text, cursor);
+		if (objectStart >= text.length) break;
+		const objectEnd = skipPdfDigits(text, objectStart);
+		const generationStart = skipPdfWhitespace(text, objectEnd);
+		const generationEnd = skipPdfDigits(text, generationStart);
+		const refStart = skipPdfWhitespace(text, generationEnd);
+		const isReference =
+			generationStart > objectEnd &&
+			generationEnd > generationStart &&
+			refStart > generationEnd &&
+			text[refStart] === 'R';
+		if (isReference) {
+			references.push(Number.parseInt(text.slice(objectStart, objectEnd), 10));
+			cursor = refStart + 1;
+		} else {
+			cursor = objectStart + 1;
+		}
+	}
+	return references;
 }
 
 function parseNumberBox(
@@ -384,8 +429,7 @@ function collectPages(objects: PdfObjectMap, rootId: number): PageRef[] {
 		if (isPagesNode) {
 			const kids = extractArrayBlock(body, 'Kids');
 			if (!kids) return;
-			for (const kid of kids.matchAll(/(\d+)\s+\d+\s+R/g)) {
-				const kidId = Number.parseInt(kid[1] ?? '', 10);
+			for (const kidId of extractPdfIndirectReferences(kids)) {
 				walk(kidId, mediaBox, cropBox, rotate, resources);
 			}
 			return;
@@ -840,9 +884,7 @@ export function inspectParsedPdfPage(
 	const streamIds: number[] = [];
 	const arrayContents = extractArrayBlock(pageBody, 'Contents');
 	if (arrayContents) {
-		for (const ref of arrayContents.matchAll(/(\d+)\s+\d+\s+R/g)) {
-			streamIds.push(Number.parseInt(ref[1] ?? '', 10));
-		}
+		streamIds.push(...extractPdfIndirectReferences(arrayContents));
 	} else {
 		const singleContent = /\/Contents\s+(\d+)\s+\d+\s+R/.exec(pageBody);
 		if (singleContent?.[1]) streamIds.push(Number.parseInt(singleContent[1], 10));

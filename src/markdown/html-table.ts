@@ -175,13 +175,13 @@ function tokenizeHtml(source: string): string[] {
 function parseHtmlTag(
 	token: string,
 ): { closing: boolean; name: string; attributes: string } | undefined {
-	if (token[0] !== '<' || token.at(-1) !== '>') return undefined;
+	if (!token.startsWith('<') || token.at(-1) !== '>') return undefined;
 	let cursor = 1;
 	const closing = token[cursor] === '/';
 	if (closing) cursor += 1;
 	const nameStart = cursor;
 	while (cursor < token.length - 1) {
-		const code = token.charCodeAt(cursor);
+		const code = token.codePointAt(cursor) ?? 0;
 		if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122))) break;
 		cursor += 1;
 	}

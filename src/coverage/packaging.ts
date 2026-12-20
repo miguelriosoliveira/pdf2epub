@@ -478,60 +478,61 @@ type XhtmlToken =
 	  };
 
 function isAsciiLetter(ch: string): boolean {
-	const code = ch.charCodeAt(0);
+	const code = ch.codePointAt(0) ?? Number.NaN;
 	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
 function nextXhtmlToken(input: string, from: number): XhtmlToken | undefined {
 	let start = input.indexOf('<', from);
 	while (start !== -1) {
-		if (input.startsWith('<!--', start)) {
-			const close = input.indexOf('-->', start + 4);
-			const end = close === -1 ? input.length : close + 3;
-			return {
-				kind: 'comment',
-				body: input.slice(start + 4, close === -1 ? end : close),
-				start,
-				end,
-			};
-		}
-		let cursor = start + 1;
-		let closing = false;
-		if (input[cursor] === '/') {
-			closing = true;
-			cursor++;
-		}
-		if (!isAsciiLetter(input[cursor] ?? '')) {
-			start = input.indexOf('<', start + 1);
-			continue;
-		}
-		const nameStart = cursor;
-		while (cursor < input.length) {
-			const ch = input[cursor] ?? '';
-			if (!isAsciiLetter(ch) && !/\d|[:-]/.test(ch)) break;
-			cursor++;
-		}
-		const nameEnd = cursor;
-		const endMarker = input.indexOf('>', cursor);
-		if (endMarker === -1) return undefined;
-		let attrsEnd = endMarker;
-		while (attrsEnd > nameEnd && /\s/.test(input[attrsEnd - 1] ?? '')) attrsEnd--;
-		let selfClosing = false;
-		if (input[attrsEnd - 1] === '/') {
-			selfClosing = true;
-			attrsEnd--;
-		}
-		return {
-			kind: 'tag',
-			name: input.slice(nameStart, nameEnd),
-			attrs: input.slice(nameEnd, attrsEnd),
-			closing,
-			selfClosing,
-			start,
-			end: endMarker + 1,
-		};
+		const token = parseXhtmlTokenAt(input, start);
+		if (token) return token;
+		start = input.indexOf('<', start + 1);
 	}
 	return undefined;
+}
+
+function parseXhtmlTokenAt(input: string, start: number): XhtmlToken | undefined {
+	if (input.startsWith('<!--', start)) {
+		const close = input.indexOf('-->', start + 4);
+		const end = close === -1 ? input.length : close + 3;
+		return {
+			kind: 'comment',
+			body: input.slice(start + 4, close === -1 ? end : close),
+			start,
+			end,
+		};
+	}
+
+	let cursor = start + 1;
+	const closing = input[cursor] === '/';
+	if (closing) cursor++;
+	if (!isAsciiLetter(input[cursor] ?? '')) return undefined;
+
+	const nameStart = cursor;
+	while (cursor < input.length && isXhtmlTagNameCharacter(input[cursor] ?? '')) cursor++;
+	const nameEnd = cursor;
+	const endMarker = input.indexOf('>', cursor);
+	if (endMarker === -1) return undefined;
+
+	let attrsEnd = endMarker;
+	while (attrsEnd > nameEnd && /\s/.test(input[attrsEnd - 1] ?? '')) attrsEnd--;
+	const selfClosing = input[attrsEnd - 1] === '/';
+	if (selfClosing) attrsEnd--;
+
+	return {
+		kind: 'tag',
+		name: input.slice(nameStart, nameEnd),
+		attrs: input.slice(nameEnd, attrsEnd),
+		closing,
+		selfClosing,
+		start,
+		end: endMarker + 1,
+	};
+}
+
+function isXhtmlTagNameCharacter(ch: string): boolean {
+	return isAsciiLetter(ch) || /\d|[:-]/.test(ch);
 }
 
 /**
@@ -1526,21 +1527,12 @@ function tracePairScore(
 	cand: CheckpointOutputItem,
 ): number {
 	if (!expectedPackagedKindsForTrace(item.kind).has(cand.kind)) return 0;
-
-	if (item.kind === 'figure') {
-		const start = item.text.indexOf('(');
-		const end = start === -1 ? -1 : item.text.indexOf(')', start + 1);
-		const srcMatch = end === -1 ? undefined : item.text.slice(start + 1, end);
-		const candSrc = cand.asset?.src ?? '';
-		if (!srcMatch) return 0.8;
-		return candSrc.endsWith(posixPath.basename(srcMatch)) ? 1.0 : 0;
-	}
-
+	if (item.kind === 'figure') return scoreFigureTracePair(item.text, cand);
 	const candWords = traceNormWords(cand.text ?? cand.lines.join(' '));
-	if (itemWords.length === 0 && candWords.length === 0) return 0.8;
+	const emptyWordScore = 0.8 * Number(itemWords.length === 0) * Number(candWords.length === 0);
 	const candInItem = traceOverlapRatio(candWords, itemWords);
 	const itemInCand = traceOverlapRatio(itemWords, candWords);
-	if (candInItem === 0 && itemInCand === 0) return 0;
+	if (candInItem === 0 && itemInCand === 0) return emptyWordScore;
 	const f1 = (2 * candInItem * itemInCand) / (candInItem + itemInCand);
 	// Allow clean 1-to-many split child (entire child text lives inside the parent workspace item)
 	if (candInItem >= 0.85 && candWords.length >= 2) {
@@ -1548,6 +1540,16 @@ function tracePairScore(
 	}
 	// Require solid symmetric similarity so a dropped short block never steals a distant long block
 	return f1 >= 0.55 ? f1 : 0;
+}
+
+function scoreFigureTracePair(text: string, candidate: CheckpointOutputItem): number {
+	const start = text.indexOf('(');
+	const end = start === -1 ? -1 : text.indexOf(')', start + 1);
+	const srcMatch = end === -1 ? undefined : text.slice(start + 1, end);
+	const candidateSource = candidate.asset?.src ?? '';
+	const sourcePresent = Number(Boolean(srcMatch));
+	const matchScore = Number(candidateSource.endsWith(posixPath.basename(srcMatch ?? '')));
+	return (1 - sourcePresent) * 0.8 + sourcePresent * matchScore;
 }
 
 /**

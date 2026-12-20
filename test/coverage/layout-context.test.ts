@@ -218,6 +218,41 @@ function summarizePage(result: Awaited<ReturnType<typeof analyzeBookLayout>>, pa
 }
 
 describe('book-wide layout context and exclusions (01.04)', () => {
+	it('recognizes embedded edge folios while rejecting ordinary prose separators', async () => {
+		const book = makeBookPdf([
+			{
+				commands: [
+					text(20, 376, '1 | Chapter', 9),
+					text(220, 18, 'Appendix  1', 9),
+					text(20, 300, 'Body text on page one.', 10),
+					text(20, 280, 'See Appendix 1', 10),
+				],
+			},
+			{
+				commands: [
+					text(20, 376, '2 | Chapter', 9),
+					text(220, 18, 'Appendix  2', 9),
+					text(20, 300, 'Body text on page two.', 10),
+				],
+			},
+			{
+				commands: [text(20, 376, '3 |Invalid', 9), text(20, 300, 'Body text on page three.', 10)],
+			},
+			{
+				commands: [text(20, 376, 'Margin  words', 9), text(20, 300, 'Body text on page four.', 10)],
+			},
+		]);
+
+		const result = await analyzeBookLayout(book);
+		expect(result.pages.map(page => page.status)).toEqual(['ok', 'ok', 'ok', 'ok']);
+		const meaningfulText = result.pages.flatMap(page =>
+			page.status === 'ok'
+				? page.meaningfulRegions.flatMap(region => region.lines.map(line => line.nativeText ?? ''))
+				: [],
+		);
+		expect(meaningfulText).toContain('See Appendix 1');
+	});
+
 	it('produces identical meaningful content and exclusions alone, as a partial range, and in a full 16-page book', async () => {
 		const book = buildSixteenPageBook();
 
