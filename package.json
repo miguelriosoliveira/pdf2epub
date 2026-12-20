@@ -20,7 +20,8 @@
 		"test": "vitest run",
 		"test:vision": "vitest run test/ocr/vision-provider.test.ts -t \"Apple Vision with generated PDFs\"",
 		"test:watch": "vitest",
-		"test:cov": "vitest run --coverage --coverage.reporter=lcov --coverage.reporter=text-summary",
+		"test:cov": "vitest run --coverage --coverage.reporter=lcov --coverage.reporter=text-summary && pnpm test:python",
+		"test:python": "python3 -m coverage run --branch --source=scripts -m unittest discover -s test/python -p 'test_*.py' && python3 -m coverage xml -o coverage-python.xml",
 		"eval:coverage": "node ./scripts/eval-coverage.ts",
 		"prepare": "husky"
 	},

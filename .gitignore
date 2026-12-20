@@ -5,8 +5,11 @@
 /dist
 /.cache
 /coverage
+/coverage-python.xml
+/.coverage
 /.vitest
 /scripts/__pycache__/
+/test/python/__pycache__/
 
 # misc
 .DS_Store
@@ -28,6 +31,7 @@ pnpm-debug.log*
 /test/**
 !/test/**/
 !/test/**/*.test.ts
+!/test/python/*.py
 !/test/support/temporary-directory.ts
 !/test/fixtures/vision-regressions.pdf
 !/test/fixtures/coverage/*.ts
