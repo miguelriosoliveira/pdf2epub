@@ -266,12 +266,19 @@ function hasProgrammingContext(text: string): boolean {
 	return false;
 }
 
+function isAsciiWordTail(text: string, start: number): boolean {
+	for (let cursor = start; cursor < text.length; cursor += 1) {
+		if (!isAsciiWord(text[cursor] ?? '')) return false;
+	}
+	return true;
+}
+
 function hasSnakeCaseTail(word: string, index: number): boolean | undefined {
 	if (word[index] !== '_') return undefined;
 	const first = word[index + 1] ?? '';
 	if (!isAsciiDigit(first) && !(isAsciiLetter(first) && first === first.toLowerCase()))
 		return false;
-	return [...word.slice(index + 2)].every(isAsciiWord);
+	return isAsciiWordTail(word, index + 2);
 }
 
 function isCamelCaseTail(word: string, index: number): boolean {
@@ -288,7 +295,7 @@ function isCamelCaseTail(word: string, index: number): boolean {
 		capitalCharacter === capitalCharacter.toUpperCase() &&
 		isAsciiLetter(word[capital + 1] ?? '') &&
 		word[capital + 1] === word[capital + 1]?.toLowerCase() &&
-		[...word.slice(capital + 2)].every(isAsciiWord)
+		isAsciiWordTail(word, capital + 2)
 	);
 }
 
