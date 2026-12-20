@@ -9,7 +9,7 @@ import {
 } from '../nlp/figure-detector.ts';
 import type { NormalizedBBox, TextBlock } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
-import { decodeHtmlEntities } from './html-entities.ts';
+import { decodeHtmlEntities, stripMarkupTags } from './html-entities.ts';
 import type { BookLayoutResult } from './layout-context.ts';
 import {
 	type CoverageDisposition,
@@ -362,7 +362,7 @@ function parseTableRows(text: string): string[][] {
 					.replace(/<sup\b[^>]*>/gi, '^')
 					.replace(/<sub\b[^>]*>/gi, '_')
 					.replace(/<\/(?:sup|sub)\s*>/gi, '');
-				const stripped = decodeHtmlEntities(withScripts.replace(/<[^>]+>/g, ''));
+				const stripped = decodeHtmlEntities(stripMarkupTags(withScripts));
 				cells.push(normalizeWhitespace(stripped));
 			}
 			if (cells.length > 0) rows.push(cells);

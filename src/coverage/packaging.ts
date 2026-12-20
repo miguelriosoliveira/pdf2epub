@@ -3,7 +3,7 @@ import { posix as posixPath } from 'node:path';
 import JSZip from 'jszip';
 import { stitchPagesAndGroupChapters } from '../epub/builder.ts';
 import type { PageDocument } from '../types/domain.ts';
-import { decodeHtmlEntities } from './html-entities.ts';
+import { decodeHtmlEntities, stripMarkupTags } from './html-entities.ts';
 import {
 	type CheckpointInput,
 	type CheckpointOutputItem,
@@ -346,9 +346,7 @@ function parseNavTargets(
 			const attrs = m[1] ?? '';
 			const inner = m[2] ?? '';
 			const href = getAttr(attrs, 'href');
-			const label = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ''))
-				.replace(/\s+/g, ' ')
-				.trim();
+			const label = decodeHtmlEntities(stripMarkupTags(inner)).replace(/\s+/g, ' ').trim();
 			if (href && label) {
 				targets.push({
 					rawHref: href,
@@ -431,13 +429,13 @@ function extractCodeTextFromPre(preInner: string): string {
 		if (!m) break;
 		const balanced = extractBalancedSpanInner(body, openLineRe.lastIndex);
 		if (!balanced) break;
-		lines.push(decodeHtmlEntities(balanced.inner.replace(/<[^>]+>/g, '')));
+		lines.push(decodeHtmlEntities(stripMarkupTags(balanced.inner)));
 		pos = balanced.endIndex;
 	}
 	if (lines.length > 0) {
 		return lines.join('\n');
 	}
-	return decodeHtmlEntities(body.replace(/<[^>]+>/g, ''))
+	return decodeHtmlEntities(stripMarkupTags(body))
 		.replace(/^\r?\n/, '')
 		.replace(/\r?\n$/, '');
 }
@@ -1419,7 +1417,7 @@ export async function parsePackagedEpub(
 // ─── Markdown -> Chapter -> Packaged Archive Trace ───────────────────────────
 
 function traceNormWords(text: string): string[] {
-	const decoded = decodeHtmlEntities(text.replace(/<[^>]+>/g, ' ')).toLowerCase();
+	const decoded = decodeHtmlEntities(stripMarkupTags(text, ' ')).toLowerCase();
 	const words = decoded
 		.replace(/[^\p{L}\p{N}]+/gu, ' ')
 		.trim()
