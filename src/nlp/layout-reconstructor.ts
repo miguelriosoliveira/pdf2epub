@@ -432,15 +432,15 @@ export function joinLinesWithDehyphenation(lines: readonly OcrLine[]): string {
 			continue;
 		}
 
-		const hyphenMatch = /([A-Za-z]{2,})[-‐‑]\s*$/.exec(result);
-		const nextStartsLower = /^[a-z]{2,}/.exec(nextText) !== null;
+		const hyphenMatch = trailingHyphenWord(result);
+		const nextStartsLower = startsWithTwoLowercaseLetters(nextText);
 
-		if (hyphenMatch?.[1] && nextStartsLower) {
-			const prefix = hyphenMatch[1].toLowerCase();
+		if (hyphenMatch && nextStartsLower) {
+			const prefix = hyphenMatch.prefix.toLowerCase();
 			if (COMPOUND_PREFIXES.has(prefix)) {
-				result = `${result.replace(/[-‐‑]\s*$/, '-')}${nextText}`;
+				result = `${result.slice(0, hyphenMatch.hyphenIndex)}-${nextText}`;
 			} else {
-				result = `${result.replace(/[-‐‑]\s*$/, '')}${nextText}`;
+				result = `${result.slice(0, hyphenMatch.hyphenIndex)}${nextText}`;
 			}
 		} else {
 			result = `${result} ${nextText}`;
@@ -448,6 +448,27 @@ export function joinLinesWithDehyphenation(lines: readonly OcrLine[]): string {
 	}
 
 	return result.replace(/\s+/g, ' ').trim();
+}
+
+function trailingHyphenWord(text: string): { prefix: string; hyphenIndex: number } | null {
+	let hyphenIndex = text.length - 1;
+	while (hyphenIndex >= 0 && /\s/.test(text[hyphenIndex] ?? '')) hyphenIndex -= 1;
+	if (!'-‐‑'.includes(text[hyphenIndex] ?? '')) return null;
+	let wordStart = hyphenIndex - 1;
+	while (wordStart >= 0 && isAsciiLetter(text[wordStart] ?? '')) wordStart -= 1;
+	const prefix = text.slice(wordStart + 1, hyphenIndex);
+	return prefix.length >= 2 ? { prefix, hyphenIndex } : null;
+}
+
+function isAsciiLetter(char: string): boolean {
+	const code = char.charCodeAt(0);
+	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function startsWithTwoLowercaseLetters(text: string): boolean {
+	const first = text.charCodeAt(0);
+	const second = text.charCodeAt(1);
+	return first >= 97 && first <= 122 && second >= 97 && second <= 122;
 }
 
 function isHeadingLine(line: OcrLine, medianHeight: number, bodyWidth = 0.8): boolean {
