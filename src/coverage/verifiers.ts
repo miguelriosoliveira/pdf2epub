@@ -1,4 +1,5 @@
 import type { NormalizedBBox } from '../types/domain.ts';
+import { decodeHtmlEntities } from './html-entities.ts';
 import {
 	type AttributedFinding,
 	type CheckpointInput,
@@ -109,26 +110,6 @@ function bboxContainment(inner: NormalizedBBox, outer: NormalizedBBox): number {
 
 function normalizeWs(text: string): string {
 	return text.replace(/\s+/g, ' ').trim();
-}
-
-function decodeXmlEntitiesForTable(text: string): string {
-	return text
-		.replace(/&#x([0-9a-fA-F]+);/g, (match, hex: string) => {
-			const cp = Number.parseInt(hex, 16);
-			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-		})
-		.replace(/&#(\d+);/g, (match, dec: string) => {
-			const cp = Number.parseInt(dec, 10);
-			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-		})
-		.replace(/&nbsp;/g, ' ')
-		.replace(/&mdash;/g, '—')
-		.replace(/&ndash;/g, '–')
-		.replace(/&quot;/g, '"')
-		.replace(/&apos;/g, "'")
-		.replace(/&lt;/g, '<')
-		.replace(/&gt;/g, '>')
-		.replace(/&amp;/g, '&');
 }
 
 function navHrefMatchesExpected(actualHref: string, expectedHref: string): boolean {
@@ -1023,7 +1004,7 @@ export function parseTableGrid(text: string, explicitSpans?: TableCellSpan[]): P
 					.replace(/<sup\b[^>]*>/gi, '^')
 					.replace(/<sub\b[^>]*>/gi, '_')
 					.replace(/<\/(?:sup|sub)\s*>/gi, '');
-				const plain = normalizeWs(decodeXmlEntitiesForTable(withScripts.replace(/<[^>]+>/g, '')));
+				const plain = normalizeWs(decodeHtmlEntities(withScripts.replace(/<[^>]+>/g, '')));
 				cells.push(plain);
 				logicalRow[colIdx] = plain;
 				for (let dc = 1; dc < colSpan; dc++) {

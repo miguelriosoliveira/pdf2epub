@@ -3,6 +3,7 @@ import { posix as posixPath } from 'node:path';
 import JSZip from 'jszip';
 import { stitchPagesAndGroupChapters } from '../epub/builder.ts';
 import type { PageDocument } from '../types/domain.ts';
+import { decodeHtmlEntities } from './html-entities.ts';
 import {
 	type CheckpointInput,
 	type CheckpointOutputItem,
@@ -110,26 +111,6 @@ export type PackagedEpubVerificationResult = {
 
 // ─── HTML/XML Decoding & Parsing Helpers ─────────────────────────────────────
 
-function decodeEntities(text: string): string {
-	return text
-		.replace(/&#x([0-9a-fA-F]+);/g, (match, hex: string) => {
-			const cp = Number.parseInt(hex, 16);
-			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-		})
-		.replace(/&#(\d+);/g, (match, dec: string) => {
-			const cp = Number.parseInt(dec, 10);
-			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-		})
-		.replace(/&nbsp;/g, ' ')
-		.replace(/&mdash;/g, '—')
-		.replace(/&ndash;/g, '–')
-		.replace(/&quot;/g, '"')
-		.replace(/&apos;/g, "'")
-		.replace(/&lt;/g, '<')
-		.replace(/&gt;/g, '>')
-		.replace(/&amp;/g, '&');
-}
-
 function safeDecodeUriComponent(raw: string): string {
 	try {
 		return decodeURIComponent(raw);
@@ -147,7 +128,7 @@ function getAttr(attrs: string, name: string): string | undefined {
 		attrs,
 	);
 	const raw = m?.[1] ?? m?.[2];
-	return raw !== undefined ? decodeEntities(raw).trim() : undefined;
+	return raw !== undefined ? decodeHtmlEntities(raw).trim() : undefined;
 }
 
 function resolveArchivePath(baseFile: string, href: string): string {
@@ -335,7 +316,7 @@ function extractIdsFromXhtml(xhtml: string): Set<string> {
 		const attrs = tagMatch[1] ?? '';
 		for (const idMatch of attrs.matchAll(/(?:^|\s)(?:xml:)?id\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
 			const id = idMatch[1] ?? idMatch[2];
-			if (id) ids.add(decodeEntities(id).trim());
+			if (id) ids.add(decodeHtmlEntities(id).trim());
 		}
 	}
 	return ids;
@@ -365,7 +346,7 @@ function parseNavTargets(
 			const attrs = m[1] ?? '';
 			const inner = m[2] ?? '';
 			const href = getAttr(attrs, 'href');
-			const label = decodeEntities(inner.replace(/<[^>]+>/g, ''))
+			const label = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ''))
 				.replace(/\s+/g, ' ')
 				.trim();
 			if (href && label) {
@@ -407,7 +388,7 @@ function extractInlineTextPreservingSupSub(html: string): string {
 
 	// Keep <sup>/<sub> tags so prose footnote anchors & equation indices remain verifiable
 	normalized = normalized.replace(/<(?!\/?(?:sup|sub)\b)[^>]+>/gi, '');
-	return decodeEntities(normalized)
+	return decodeHtmlEntities(normalized)
 		.split('\n')
 		.map(l => l.replace(/\s+/g, ' ').trim())
 		.filter(Boolean)
@@ -450,13 +431,13 @@ function extractCodeTextFromPre(preInner: string): string {
 		if (!m) break;
 		const balanced = extractBalancedSpanInner(body, openLineRe.lastIndex);
 		if (!balanced) break;
-		lines.push(decodeEntities(balanced.inner.replace(/<[^>]+>/g, '')));
+		lines.push(decodeHtmlEntities(balanced.inner.replace(/<[^>]+>/g, '')));
 		pos = balanced.endIndex;
 	}
 	if (lines.length > 0) {
 		return lines.join('\n');
 	}
-	return decodeEntities(body.replace(/<[^>]+>/g, ''))
+	return decodeHtmlEntities(body.replace(/<[^>]+>/g, ''))
 		.replace(/^\r?\n/, '')
 		.replace(/\r?\n$/, '');
 }
@@ -1438,7 +1419,7 @@ export async function parsePackagedEpub(
 // ─── Markdown -> Chapter -> Packaged Archive Trace ───────────────────────────
 
 function traceNormWords(text: string): string[] {
-	const decoded = decodeEntities(text.replace(/<[^>]+>/g, ' ')).toLowerCase();
+	const decoded = decodeHtmlEntities(text.replace(/<[^>]+>/g, ' ')).toLowerCase();
 	const words = decoded
 		.replace(/[^\p{L}\p{N}]+/gu, ' ')
 		.trim()

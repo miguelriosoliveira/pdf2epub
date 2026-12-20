@@ -9,6 +9,7 @@ import {
 } from '../nlp/figure-detector.ts';
 import type { NormalizedBBox, TextBlock } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
+import { decodeHtmlEntities } from './html-entities.ts';
 import type { BookLayoutResult } from './layout-context.ts';
 import {
 	type CoverageDisposition,
@@ -320,6 +321,24 @@ function buildRange(start: number, end: number): TextRange | undefined {
 	return end > start ? { start, end } : undefined;
 }
 
+function extendMatchedOutputRange(
+	kind: CoverageRegion['kind'],
+	text: string,
+	gap: TextRange,
+	start: number,
+	end: number,
+): TextRange {
+	let extendedStart = start;
+	let extendedEnd = end;
+	while (extendedEnd < gap.end && /[.,;:!?)}\]]/.test(text[extendedEnd] ?? '')) extendedEnd++;
+	if (kind !== 'code') return { start: extendedStart, end: extendedEnd };
+	const previousNewline = text.lastIndexOf('\n', extendedStart);
+	extendedStart = Math.max(gap.start, previousNewline === -1 ? 0 : previousNewline + 1);
+	const nextNewline = text.indexOf('\n', extendedEnd);
+	extendedEnd = Math.min(gap.end, nextNewline === -1 ? text.length : nextNewline);
+	return { start: extendedStart, end: extendedEnd };
+}
+
 function normalizeTableRow(line: string): string[] {
 	const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
 	return trimmed.split('|').map(cell => normalizeWhitespace(cell));
@@ -329,26 +348,6 @@ function isGfmSeparatorRow(line: string): boolean {
 	if (!line.includes('|')) return false;
 	const cells = normalizeTableRow(line);
 	return cells.length > 0 && cells.every(c => /^:?-{2,}:?$/.test(c));
-}
-
-function decodeHtmlEntities(text: string): string {
-	return text
-		.replace(/&#x([0-9a-fA-F]+);/g, (match, hex: string) => {
-			const cp = Number.parseInt(hex, 16);
-			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-		})
-		.replace(/&#(\d+);/g, (match, dec: string) => {
-			const cp = Number.parseInt(dec, 10);
-			return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-		})
-		.replace(/&nbsp;/g, ' ')
-		.replace(/&mdash;/g, '—')
-		.replace(/&ndash;/g, '–')
-		.replace(/&quot;/g, '"')
-		.replace(/&apos;/g, "'")
-		.replace(/&lt;/g, '<')
-		.replace(/&gt;/g, '>')
-		.replace(/&amp;/g, '&');
 }
 
 function parseTableRows(text: string): string[][] {
@@ -2343,15 +2342,14 @@ export function reconcileCheckpoint(
 					const lastSrcRel =
 						srcInGap.matchedSourceIndices[srcInGap.matchedSourceIndices.length - 1];
 					if (firstOutTok && lastOutTok && firstSrcRel !== undefined && lastSrcRel !== undefined) {
-						let outStart = gap.start + firstOutTok.start;
-						let outEnd = gap.start + lastOutTok.end;
-						while (outEnd < gap.end && /[.,;:!?)}\]]/.test(fullText[outEnd] ?? '')) outEnd++;
-						if (src.kind === 'code') {
-							const prevNl = fullText.lastIndexOf('\n', outStart);
-							outStart = Math.max(gap.start, prevNl === -1 ? 0 : prevNl + 1);
-							const nextNl = fullText.indexOf('\n', outEnd);
-							outEnd = Math.min(gap.end, nextNl === -1 ? fullText.length : nextNl);
-						}
+						const outputRange = extendMatchedOutputRange(
+							src.kind,
+							fullText,
+							gap,
+							gap.start + firstOutTok.start,
+							gap.start + lastOutTok.end,
+						);
+						const { start: outStart, end: outEnd } = outputRange;
 						const sStart = remainingSrcTokens[firstSrcRel]?.start ?? 0;
 						const sEnd = remainingSrcTokens[lastSrcRel]?.end ?? srcText.length;
 						const coversAllGap =
@@ -2379,15 +2377,14 @@ export function reconcileCheckpoint(
 					const lastOutRel =
 						gapInSrc.matchedSourceIndices[gapInSrc.matchedSourceIndices.length - 1];
 					if (firstOutRel !== undefined && lastOutRel !== undefined) {
-						let outStart = gap.start + (gapTokens[firstOutRel]?.start ?? 0);
-						let outEnd = gap.start + (gapTokens[lastOutRel]?.end ?? gapText.length);
-						while (outEnd < gap.end && /[.,;:!?)}\]]/.test(fullText[outEnd] ?? '')) outEnd++;
-						if (src.kind === 'code') {
-							const prevNl = fullText.lastIndexOf('\n', outStart);
-							outStart = Math.max(gap.start, prevNl === -1 ? 0 : prevNl + 1);
-							const nextNl = fullText.indexOf('\n', outEnd);
-							outEnd = Math.min(gap.end, nextNl === -1 ? fullText.length : nextNl);
-						}
+						const outputRange = extendMatchedOutputRange(
+							src.kind,
+							fullText,
+							gap,
+							gap.start + (gapTokens[firstOutRel]?.start ?? 0),
+							gap.start + (gapTokens[lastOutRel]?.end ?? gapText.length),
+						);
+						const { start: outStart, end: outEnd } = outputRange;
 						const sStart = remainingSrcTokens[firstSrcRel]?.start ?? 0;
 						const sEnd = remainingSrcTokens[lastSrcRel]?.end ?? srcText.length;
 						const coversAllGap =
@@ -3141,6 +3138,23 @@ function detectGeneratedRole(text: string): GeneratedRole | undefined {
 const SOLO_GENERATED_COMMENT_RE =
 	/^<!--\s*pdf2epub:generated:(navigation|accessibility|draft-notice)\s*-->$/i;
 
+function isParagraphBoundary(lines: readonly string[], index: number): boolean {
+	const line = (lines[index] ?? '').trim();
+	const startsGfmTable =
+		line.includes('|') && index + 1 < lines.length && isGfmSeparatorRow(lines[index + 1] ?? '');
+	return (
+		line.length === 0 ||
+		/^(`{3,}|~{3,})/.test(line) ||
+		/^#{1,6}\s+/.test(line) ||
+		/^!\[[^\]]*\]\([^)]+\)$/.test(line) ||
+		line.startsWith('<table') ||
+		/^<(?:nav|aside)\b/i.test(line) ||
+		SOLO_GENERATED_COMMENT_RE.test(line) ||
+		startsGfmTable ||
+		/^(?:---+|\*\*\*+|___+)$/.test(line)
+	);
+}
+
 /**
  * Deterministically parse a transformed Markdown document (supporting headings, multi-backtick
  * fenced code, GFM & HTML tables, figure image links, horizontal rules, and explicit generated
@@ -3204,26 +3218,8 @@ export function parseTransformationMarkdown(
 			i++;
 			const blockLines: string[] = [];
 			while (i < rawLines.length) {
-				const cur = rawLines[i] ?? '';
-				const curTrim = cur.trim();
-				const startsGfmTable =
-					curTrim.includes('|') &&
-					i + 1 < rawLines.length &&
-					isGfmSeparatorRow(rawLines[i + 1] ?? '');
-				if (
-					curTrim.length === 0 ||
-					/^(`{3,}|~{3,})/.test(curTrim) ||
-					/^#{1,6}\s+/.test(curTrim) ||
-					/^!\[[^\]]*\]\([^)]+\)$/.test(curTrim) ||
-					curTrim.startsWith('<table') ||
-					/^<(?:nav|aside)\b/i.test(curTrim) ||
-					SOLO_GENERATED_COMMENT_RE.test(curTrim) ||
-					startsGfmTable ||
-					/^(?:---+|\*\*\*+|___+)$/.test(curTrim)
-				) {
-					break;
-				}
-				blockLines.push(cur);
+				if (isParagraphBoundary(rawLines, i)) break;
+				blockLines.push(rawLines[i] ?? '');
 				i++;
 			}
 			if (blockLines.length > 0) {
@@ -3312,26 +3308,8 @@ export function parseTransformationMarkdown(
 		// Paragraph: stop cleanly before any structural block, generated marker, HTML nav/aside, or GFM table!
 		const paraLines: string[] = [];
 		while (i < rawLines.length) {
-			const cur = rawLines[i] ?? '';
-			const curTrim = cur.trim();
-			const startsGfmTable =
-				curTrim.includes('|') &&
-				i + 1 < rawLines.length &&
-				isGfmSeparatorRow(rawLines[i + 1] ?? '');
-			if (
-				curTrim.length === 0 ||
-				/^(`{3,}|~{3,})/.test(curTrim) ||
-				/^#{1,6}\s+/.test(curTrim) ||
-				/^!\[[^\]]*\]\([^)]+\)$/.test(curTrim) ||
-				curTrim.startsWith('<table') ||
-				/^<(?:nav|aside)\b/i.test(curTrim) ||
-				SOLO_GENERATED_COMMENT_RE.test(curTrim) ||
-				startsGfmTable ||
-				/^(?:---+|\*\*\*+|___+)$/.test(curTrim)
-			) {
-				break;
-			}
-			paraLines.push(cur);
+			if (isParagraphBoundary(rawLines, i)) break;
+			paraLines.push(rawLines[i] ?? '');
 			i++;
 		}
 		if (paraLines.length > 0) {
