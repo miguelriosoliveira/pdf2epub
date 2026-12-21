@@ -7,6 +7,7 @@
 /coverage
 /coverage-python.xml
 /.coverage
+/.scannerwork
 /.vitest
 /scripts/__pycache__/
 /test/python/__pycache__/
