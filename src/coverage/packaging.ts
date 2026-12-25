@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { posix as posixPath } from 'node:path';
 import JSZip from 'jszip';
 import { stitchPagesAndGroupChapters } from '../epub/builder.ts';
+import { figureAssetPathFromMarkdown } from '../nlp/figure-detector.ts';
 import type { PageDocument } from '../types/domain.ts';
 import { decodeHtmlEntities, stripMarkupTags, stripMarkupTagsExcept } from './html-entities.ts';
 import {
@@ -12,6 +13,7 @@ import {
 	reconcileCheckpoint,
 	type SourceInventoryInput,
 } from './matcher.ts';
+import { CoverageRegionKindSchema } from './model.ts';
 import { fingerprint } from './store.ts';
 import {
 	type MultiCheckpointVerifiedResult,
@@ -676,6 +678,14 @@ function scanBodyBlocks(bodyHtml: string): { blocks: RawXhtmlBlock[]; unclosedTa
 
 // ─── Packaged EPUB Archive Parser & Integrity Verifier ───────────────────────
 
+function parseSourceImageAlt(alt: string) {
+	const markdownAlt = /^!\[([^\]]+)]/.exec(alt)?.[1];
+	const match = /^Source image fallback for ([a-z-]+) on page (\d+)$/.exec(markdownAlt ?? alt);
+	const kind = CoverageRegionKindSchema.safeParse(match?.[1]);
+	if (!kind.success || !match?.[2]) return undefined;
+	return { kind: kind.data, page: Number.parseInt(match[2], 10) };
+}
+
 /**
  * Read a packaged EPUB archive from disk or memory, validate package structure, spine, navigation,
  * chapter anchors, private provenance absence, and referenced asset bytes, and project the
@@ -1339,26 +1349,27 @@ export async function parsePackagedEpub(
 				const firstImgAttrs = imgMatches[0] ?? '';
 				const src = getAttr(firstImgAttrs, 'src') ?? '';
 				const alt = getAttr(firstImgAttrs, 'alt') ?? '';
+				const sourceImage = parseSourceImageAlt(alt);
 				const equationPageMatch = /^Equation from page (\d+)$/.exec(alt);
 				const isRasterizedEquation = equationPageMatch !== null;
-				const rasterizedPage = equationPageMatch
-					? Number.parseInt(equationPageMatch[1] ?? '', 10)
-					: undefined;
+				const rasterizedPage =
+					sourceImage?.page ??
+					(equationPageMatch ? Number.parseInt(equationPageMatch[1] ?? '', 10) : undefined);
 				const firstChecked = src
 					? await verifyAsset(spinePath, src)
 					: { present: false, validBytes: false, svgContent: undefined as string | undefined };
-				let allImagesValid = firstChecked.present;
+				let allImagesValid = firstChecked.present && firstChecked.validBytes;
 				for (let imgIdx = 1; imgIdx < imgMatches.length; imgIdx++) {
 					const extraSrc = getAttr(imgMatches[imgIdx] ?? '', 'src');
 					if (extraSrc) {
 						const extraChecked = await verifyAsset(spinePath, extraSrc);
-						if (!extraChecked.present) allImagesValid = false;
+						if (!extraChecked.present || !extraChecked.validBytes) allImagesValid = false;
 					}
 				}
 				items.push({
 					location: loc,
 					order: globalOrder++,
-					kind: isRasterizedEquation ? 'equation' : 'figure',
+					kind: sourceImage ? sourceImage.kind : isRasterizedEquation ? 'equation' : 'figure',
 					...(rasterizedPage !== undefined ? { page: rasterizedPage } : {}),
 					sectionHref,
 					...(pendingLeadingRule ? { hasLeadingRule: true } : {}),
@@ -1369,6 +1380,12 @@ export async function parsePackagedEpub(
 						present: allImagesValid,
 						...(firstChecked.svgContent !== undefined
 							? { svgContent: firstChecked.svgContent }
+							: {}),
+						...(sourceImage
+							? {
+									sourceKind: sourceImage.kind,
+									fallbackReason: `Unresolved source ${sourceImage.kind} preserved as an image`,
+								}
 							: {}),
 					},
 				});
@@ -1412,18 +1429,19 @@ export async function parsePackagedEpub(
 			if (soloImg?.[1]) {
 				const src = getAttr(soloImg[1], 'src') ?? '';
 				const alt = getAttr(soloImg[1], 'alt') ?? '';
+				const sourceImage = parseSourceImageAlt(alt);
 				const equationPageMatch = /^Equation from page (\d+)$/.exec(alt);
 				const isRasterizedEquation = equationPageMatch !== null;
-				const rasterizedPage = equationPageMatch
-					? Number.parseInt(equationPageMatch[1] ?? '', 10)
-					: undefined;
+				const rasterizedPage =
+					sourceImage?.page ??
+					(equationPageMatch ? Number.parseInt(equationPageMatch[1] ?? '', 10) : undefined);
 				const checked = src
 					? await verifyAsset(spinePath, src)
 					: { present: false, validBytes: false, svgContent: undefined as string | undefined };
 				items.push({
 					location: loc,
 					order: globalOrder++,
-					kind: isRasterizedEquation ? 'equation' : 'figure',
+					kind: sourceImage ? sourceImage.kind : isRasterizedEquation ? 'equation' : 'figure',
 					...(rasterizedPage !== undefined ? { page: rasterizedPage } : {}),
 					sectionHref,
 					...(pendingLeadingRule ? { hasLeadingRule: true } : {}),
@@ -1431,8 +1449,14 @@ export async function parsePackagedEpub(
 					text: alt,
 					asset: {
 						src,
-						present: checked.present,
+						present: checked.present && checked.validBytes,
 						...(checked.svgContent !== undefined ? { svgContent: checked.svgContent } : {}),
+						...(sourceImage
+							? {
+									sourceKind: sourceImage.kind,
+									fallbackReason: `Unresolved source ${sourceImage.kind} preserved as an image`,
+								}
+							: {}),
 					},
 				});
 				pendingLeadingRule = false;
@@ -1526,7 +1550,9 @@ function tracePairScore(
 	itemWords: string[],
 	cand: CheckpointOutputItem,
 ): number {
-	if (!expectedPackagedKindsForTrace(item.kind).has(cand.kind)) return 0;
+	const expectedKinds = expectedPackagedKindsForTrace(item.kind);
+	const packagedFallback = item.kind === 'figure' ? parseSourceImageAlt(item.text) : undefined;
+	if (!expectedKinds.has(cand.kind) && packagedFallback?.kind !== cand.kind) return 0;
 	if (item.kind === 'figure') return scoreFigureTracePair(item.text, cand);
 	const candWords = traceNormWords(cand.text ?? cand.lines.join(' '));
 	const emptyWordScore = 0.8 * Number(itemWords.length === 0) * Number(candWords.length === 0);
@@ -1744,6 +1770,63 @@ export function traceWorkspacePagesToPackagedChapters(
 
 // ─── End-to-End Packaged EPUB Verification ───────────────────────────────────
 
+function hydratePackagedFallbackMetadata(
+	input: CheckpointInput,
+	pages: readonly PageDocument[],
+): CheckpointInput {
+	const fallbackByAsset = new Map<
+		string,
+		{
+			bbox: NonNullable<PageDocument['blocks'][number]['bbox']>;
+			page: number;
+			kind: NonNullable<PageDocument['blocks'][number]['sourceImage']>['kind'];
+			reason: string;
+			regionIds: string[];
+		}
+	>();
+	for (const page of pages) {
+		for (const block of page.blocks) {
+			if (!block.sourceImage) continue;
+			const assetPath = figureAssetPathFromMarkdown(block.text);
+			if (!assetPath) continue;
+			fallbackByAsset.set(assetPath, {
+				bbox: block.bbox,
+				page: page.frontmatter.page,
+				kind: block.sourceImage.kind,
+				reason: block.sourceImage.reason,
+				regionIds: block.sourceImage.regionIds ?? [block.id],
+			});
+		}
+	}
+	return {
+		...input,
+		items: input.items.map(item => {
+			const metadata = item.asset?.src ? fallbackByAsset.get(item.asset.src) : undefined;
+			if (
+				!metadata ||
+				!item.asset?.fallbackReason ||
+				!item.asset.sourceKind ||
+				item.asset.sourceKind !== metadata.kind
+			) {
+				return item;
+			}
+			return {
+				...item,
+				page: metadata.page,
+				kind: metadata.kind,
+				bbox: { ...metadata.bbox },
+				bboxMeasured: true,
+				asset: {
+					...item.asset,
+					sourceKind: metadata.kind,
+					fallbackReason: metadata.reason,
+					fallbackRegionIds: [...metadata.regionIds],
+				},
+			};
+		}),
+	};
+}
+
 /**
  * Verify a finished packaged EPUB archive directly against contributing source regions and
  * optional upstream (`extraction`, `transformation`) checkpoints:
@@ -1759,15 +1842,19 @@ export async function verifyPackagedEpub(
 		...(options.expectedAssets ? { expectedAssets: options.expectedAssets } : {}),
 	});
 
+	const checkpointInput =
+		parsed.checkpointInput && options.workspacePages
+			? hydratePackagedFallbackMetadata(parsed.checkpointInput, options.workspacePages)
+			: parsed.checkpointInput;
 	const trace = options.workspacePages
 		? traceWorkspacePagesToPackagedChapters(
 				options.workspacePages,
 				options.fallbackTitle,
-				parsed.checkpointInput?.items ?? [],
+				checkpointInput?.items ?? [],
 			)
 		: undefined;
 
-	if (!parsed.checkpointInput) {
+	if (!checkpointInput) {
 		return {
 			packageStatus: 'invalid',
 			canPublishDraft: false,
@@ -1789,14 +1876,14 @@ export async function verifyPackagedEpub(
 			...(options.upstreamCheckpoints?.transformation
 				? { transformation: options.upstreamCheckpoints.transformation }
 				: {}),
-			packaging: parsed.checkpointInput,
+			packaging: checkpointInput,
 		});
 		return {
 			packageStatus: parsed.packageStatus,
 			canPublishDraft: parsed.canPublishDraft,
 			packageErrors: parsed.packageErrors,
 			assets: parsed.assets,
-			checkpointInput: parsed.checkpointInput,
+			checkpointInput,
 			...(multiCheckpoint.byCheckpoint.packaging
 				? { verified: multiCheckpoint.byCheckpoint.packaging }
 				: {}),
@@ -1805,11 +1892,11 @@ export async function verifyPackagedEpub(
 		};
 	}
 
-	const base = reconcileCheckpoint('packaging', options.inventory, parsed.checkpointInput);
+	const base = reconcileCheckpoint('packaging', options.inventory, checkpointInput);
 	const verified = verifyReconciledByKind({
 		checkpoint: 'packaging',
 		inventory: options.inventory,
-		input: parsed.checkpointInput,
+		input: checkpointInput,
 		reconciled: base,
 	});
 
@@ -1818,7 +1905,7 @@ export async function verifyPackagedEpub(
 		canPublishDraft: parsed.canPublishDraft,
 		packageErrors: parsed.packageErrors,
 		assets: parsed.assets,
-		checkpointInput: parsed.checkpointInput,
+		checkpointInput,
 		verified,
 		...(trace ? { trace } : {}),
 	};

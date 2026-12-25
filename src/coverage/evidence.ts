@@ -2,10 +2,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import {
 	loadAllPageDocuments,
 	readBookManifest,
+	syncManifestStats,
 	writePageFile,
 } from '../markdown/page-serializer.ts';
+import { createOcrProvider } from '../ocr/index.ts';
 import type { NormalizedBBox, PageDocument, TextBlock } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
+import { SourceImageFallbackHandler } from './image-fallback.ts';
 import { analyzeBookLayout } from './layout-context.ts';
 import { LocalOcrRecoveryExecutor } from './local-ocr-recovery.ts';
 import {
@@ -31,6 +34,7 @@ import {
 } from './provenance.ts';
 import {
 	coordinateLocalRecovery,
+	type ImageFallbackHandler,
 	type LocalStrategyExecutor,
 	selectDefaultStrategies,
 } from './recovery.ts';
@@ -41,6 +45,7 @@ export type RefreshWorkspaceEvidenceOptions = {
 	dpi?: number;
 	verifierVersion?: string;
 	recoveryExecutor?: LocalStrategyExecutor;
+	fallback?: ImageFallbackHandler | false;
 	/** Reuse a current canonical inventory while still running bounded local recovery. */
 	preferPersistedInventory?: boolean;
 };
@@ -99,7 +104,19 @@ function recoveredBlock(
 	index: number,
 ): TextBlock {
 	const itemText = item.text ?? item.lines.join('\n');
-	const text = item.hasLeadingRule ? `---\n\n${itemText}` : itemText;
+	const sourceImage =
+		item.asset?.present && item.asset.sourceKind && item.asset.fallbackReason
+			? {
+					kind: item.asset.sourceKind,
+					reason: item.asset.fallbackReason,
+					...(item.asset.fallbackRegionIds?.length
+						? { regionIds: [...item.asset.fallbackRegionIds] }
+						: {}),
+				}
+			: undefined;
+	const imageMarkdown =
+		sourceImage && item.asset?.src ? `![${itemText}](${item.asset.src})` : itemText;
+	const text = item.hasLeadingRule ? `---\n\n${imageMarkdown}` : imageMarkdown;
 	let bbox: NormalizedBBox | undefined;
 	if (item.bbox && isValidMeasuredBBox(item.bbox)) {
 		bbox = item.bbox;
@@ -110,6 +127,17 @@ function recoveredBlock(
 		throw new Error(`Recovered output "${item.location}" has no valid measured bounds.`);
 	}
 	const kind = blockKindForItem(item);
+	const sourceImageConfidence =
+		sourceImage !== undefined
+			? {
+					composite: 1,
+					ocr: 1,
+					dictionary: 1,
+					garble: 1,
+					flagged: false,
+					reasons: [],
+				}
+			: undefined;
 	return {
 		id: existing?.id ?? `p${page}-recovery-${index + 1}`,
 		kind,
@@ -126,14 +154,16 @@ function recoveredBlock(
 							: (existing?.headingLevel ?? 1),
 				}
 			: {}),
-		confidence: existing?.confidence ?? {
-			composite: 0,
-			ocr: 0,
-			dictionary: 0,
-			garble: 0,
-			flagged: true,
-			reasons: ['local-ocr-recovery:review-required'],
-		},
+		confidence: sourceImageConfidence ??
+			existing?.confidence ?? {
+				composite: 0,
+				ocr: 0,
+				dictionary: 0,
+				garble: 0,
+				flagged: true,
+				reasons: ['local-ocr-recovery:review-required'],
+			},
+		...(sourceImage ? { sourceImage } : {}),
 		...(existing?.repairedByLlm !== undefined ? { repairedByLlm: existing.repairedByLlm } : {}),
 		...(existing?.glmOcrSuggestion !== undefined
 			? { glmOcrSuggestion: existing.glmOcrSuggestion }
@@ -186,15 +216,16 @@ export function applyRecoveredCheckpointToWorkspace(
 				...page.frontmatter,
 				flaggedBlocks,
 				confidence:
-					flaggedBlocks > 0
-						? Math.min(...blocks.map(block => block.confidence.composite))
-						: page.frontmatter.confidence,
-				...(flaggedBlocks > 0 ? { status: 'needs-review' as const } : {}),
+					blocks.length > 0 ? Math.min(...blocks.map(block => block.confidence.composite)) : 1,
+				status: flaggedBlocks > 0 ? 'needs-review' : 'clean',
 			},
 			blocks,
 		};
 		writePageFile(bookDir, next);
 		changedPages.push(page.frontmatter.page);
+	}
+	if (changedPages.length > 0 && existsSync(resolveWorkspacePath(bookDir, 'book.json'))) {
+		syncManifestStats(bookDir);
 	}
 	return changedPages;
 }
@@ -311,6 +342,7 @@ type RecoveryRefreshOptions = {
 	selectedPages: readonly number[];
 	sourcePdf: string;
 	bookLanguage: string;
+	ocrEngine: Parameters<typeof createOcrProvider>[0];
 	options: RefreshWorkspaceEvidenceOptions;
 };
 
@@ -351,11 +383,24 @@ async function runRecoveryRefresh(
 			...(options.options.dpi !== undefined ? { dpi: options.options.dpi } : {}),
 			language: options.bookLanguage,
 		});
+	const fallback =
+		options.options.fallback === false
+			? undefined
+			: (options.options.fallback ??
+				(existsSync(options.sourcePdf)
+					? new SourceImageFallbackHandler({
+							bookDir: options.bookDir,
+							sourcePdf: options.sourcePdf,
+							...(options.options.dpi !== undefined ? { dpi: options.options.dpi } : {}),
+							provider: createOcrProvider(options.ocrEngine),
+						})
+					: undefined));
 	const recovery = await coordinateLocalRecovery({
 		checkpoint: 'transformation',
 		inventory: options.inventory,
 		input: options.transformation,
 		executor,
+		...(fallback ? { fallback } : {}),
 		persistence: {
 			bookDir: options.bookDir,
 			manifest: options.manifest,
@@ -376,6 +421,19 @@ async function runRecoveryRefresh(
 			ok: false,
 			reason: 'local-recovery-failed',
 			details: recovery.systemicError?.message ?? 'Local OCR recovery stopped before completion.',
+		};
+	}
+	const unresolvedWithoutSource = !existsSync(options.sourcePdf)
+		? recovery.regionReports.filter(report => report.requiresHumanApproval)
+		: [];
+	if (unresolvedWithoutSource.length > 0) {
+		const affectedPages = [...new Set(unresolvedWithoutSource.map(report => report.page))].join(
+			', ',
+		);
+		return {
+			ok: false,
+			reason: 'source-unavailable',
+			details: `Source PDF is unavailable; page${unresolvedWithoutSource.length === 1 ? '' : 's'} ${affectedPages} cannot be rendered for source-image fallback.`,
 		};
 	}
 	const pages = readCurrentCoveragePages(options.bookDir, options.manifest);
@@ -454,6 +512,7 @@ export async function refreshWorkspaceEvidenceFromSource(
 		selectedPages,
 		sourcePdf,
 		bookLanguage: bookManifest.language,
+		ocrEngine: bookManifest.ocrEngine,
 		options,
 	});
 	if (!recovery.ok) return recovery;

@@ -66,6 +66,9 @@ export type OutputAssetEvidence = {
 	svgContent?: string;
 	widthPx?: number;
 	heightPx?: number;
+	sourceKind?: CoverageRegion['kind'];
+	fallbackReason?: string;
+	fallbackRegionIds?: string[];
 };
 
 export type OutputObservationInput = {
@@ -120,6 +123,8 @@ export type OutputLink = {
 	location: string;
 	sourceRange?: TextRange;
 	outputRange?: TextRange;
+	assetPath?: string;
+	fallbackReason?: string;
 };
 
 export type ReconciliationFinding = {
@@ -905,6 +910,20 @@ function checkObservationContradiction(
 	return null;
 }
 
+function isPreservedImageForSource(source: SourceRegionInput, item: CheckpointOutputItem): boolean {
+	if (
+		item.asset?.present !== true ||
+		!item.asset.fallbackReason?.trim() ||
+		(item.page !== undefined && item.page !== source.page)
+	) {
+		return false;
+	}
+	return (
+		item.asset.sourceKind === source.kind ||
+		item.asset.fallbackRegionIds?.includes(source.id) === true
+	);
+}
+
 function verifySingleRegionMatch(
 	source: SourceRegionInput,
 	outputItems: CheckpointOutputItem[],
@@ -922,6 +941,37 @@ function verifySingleRegionMatch(
 				reason: contradiction,
 			};
 		}
+	}
+
+	const preservedImage = outputItems.find(item => isPreservedImageForSource(source, item));
+	if (preservedImage) {
+		const measuredBounds =
+			preservedImage.bbox !== undefined &&
+			preservedImage.bboxMeasured !== false &&
+			isValidMeasuredBBox(preservedImage.bbox)
+				? preservedImage.bbox
+				: undefined;
+		if (!measuredBounds && checkpoint !== 'packaging') {
+			return {
+				ok: false,
+				state: 'conflicting',
+				category: 'clipped',
+				reason: `Preserved source image for ${source.kind} region ${source.id} lacks valid measured bounds`,
+			};
+		}
+		if (measuredBounds && bboxContainment(source.bbox, measuredBounds) < 1 - 1e-6) {
+			return {
+				ok: false,
+				state: 'conflicting',
+				category: 'clipped',
+				reason: `Preserved source image does not completely cover ${source.kind} region ${source.id}`,
+			};
+		}
+		return {
+			ok: true,
+			state: 'preserved',
+			evidence: `Preserved source image asset "${preservedImage.asset?.src ?? 'unreferenced'}" for ${source.kind} on page ${source.page}`,
+		};
 	}
 
 	// 2) Raster preservation checks for figures.
@@ -1824,6 +1874,8 @@ export function reconcileCheckpoint(
 			location: item.location,
 			...(sourceRange ? { sourceRange } : {}),
 			...(outputRange ? { outputRange } : {}),
+			...(item.asset?.src ? { assetPath: item.asset.src } : {}),
+			...(item.asset?.fallbackReason ? { fallbackReason: item.asset.fallbackReason } : {}),
 		};
 		assignment.outputs.push(link);
 		assignment.outputItems.push(item);
@@ -1872,6 +1924,25 @@ export function reconcileCheckpoint(
 
 	const assignedSourceIds = new Set<string>();
 	const sourceMatchedTokenEnd = new Map<string, number>();
+
+	for (const item of contentItems) {
+		const fallbackIds = item.asset?.fallbackRegionIds;
+		if (!fallbackIds || item.asset?.present !== true || !item.asset.fallbackReason?.trim()) {
+			continue;
+		}
+		for (const source of meaningfulSources) {
+			if (
+				assignedSourceIds.has(source.id) ||
+				!fallbackIds.includes(source.id) ||
+				(item.page !== undefined && item.page !== source.page)
+			) {
+				continue;
+			}
+			const text = itemText(item);
+			recordMatch(source, item, undefined, buildRange(0, text.length), text, false);
+			assignedSourceIds.add(source.id);
+		}
+	}
 
 	// ── Step 1: Geometry-proposed matching at extraction (handles 1-to-1, 1-to-many, and many-to-1!) ──
 	if (checkpoint === 'extraction') {
@@ -2195,7 +2266,17 @@ export function reconcileCheckpoint(
 			if (!kindsCompatible(src.kind, item.kind)) continue;
 
 			let score = 0;
-			if (
+			const preservedSourceImage =
+				item.asset?.present === true &&
+				Boolean(item.asset.fallbackReason?.trim()) &&
+				(item.asset.sourceKind === src.kind ||
+					item.asset.fallbackRegionIds?.includes(src.id) === true);
+			if (preservedSourceImage) {
+				score = 0.9;
+				if (item.bbox && item.bboxMeasured !== false && isValidMeasuredBBox(item.bbox)) {
+					score += geometryProposesMatch(src.bbox, item.bbox) * 0.1;
+				}
+			} else if (
 				(src.kind === 'figure' && item.kind === 'figure') ||
 				(src.kind === 'equation' && item.kind === 'equation' && isRasterizedEquationOutput(item))
 			) {
@@ -3375,6 +3456,9 @@ export function parseTransformationMarkdown(
 }
 
 function textBlockKindToCoverageKind(block: TextBlock): CoverageRegion['kind'] {
+	if (block.sourceImage) {
+		return block.sourceImage.kind;
+	}
 	switch (block.kind) {
 		case 'heading':
 			return 'heading';
@@ -3432,6 +3516,12 @@ export function transformationInputFromWorkspace(
 					src: figureRelPath,
 					present,
 					...(svgContent !== undefined ? { svgContent } : {}),
+					...(block.sourceImage
+						? {
+								sourceKind: block.sourceImage.kind,
+								fallbackReason: block.sourceImage.reason,
+							}
+						: {}),
 				};
 			}
 			const generatedRole = detectGeneratedRole(transformedText);

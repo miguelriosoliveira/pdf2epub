@@ -493,6 +493,18 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			requiresHumanApproval: false,
 			fallback: { status: 'accepted-preserved' },
 		});
+		expect(
+			result.updatedInput.items.find(item => item.location.startsWith('fallback:')),
+		).toMatchObject({
+			asset: {
+				src: 'fallbacks/p1-missing.png',
+				present: true,
+				widthPx: 600,
+				heightPx: 120,
+				sourceKind: inventory.regions[1]?.kind,
+				fallbackReason: expect.any(String),
+			},
+		});
 
 		// Persisted history holds all 3 attempts + preserved disposition
 		const persisted = readCoveragePage(ws.bookDir, ws.manifest, 1, ws.pageDigests);
@@ -1050,7 +1062,7 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			rasterFallbackRes.regionReports.find(r => r.regionId === 'uncertain-box')?.finalState,
 		).toBe('preserved');
 
-		// 4) Arbitrarily oversized full-page fallback crop & NaN dimensions MUST be rejected!
+		// 4) A full page is accepted only as the last-resort crop after the region crop is rejected.
 		const smallInv = makeTwoRegionPage1Inventory();
 		const oversizedRes = await coordinateLocalRecovery({
 			checkpoint: 'extraction',
@@ -1077,5 +1089,10 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			},
 		});
 		expect(oversizedRes.regionReports[0]?.fallback.status).toBe('rejected-invalid');
+		expect(oversizedRes.updatedInput.items).toHaveLength(1);
+		expect(oversizedRes.updatedInput.items[0]).toMatchObject({
+			kind: 'prose',
+			text: 'Compilers verify every source region before publishing.',
+		});
 	});
 });

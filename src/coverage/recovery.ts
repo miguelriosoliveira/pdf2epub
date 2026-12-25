@@ -94,6 +94,10 @@ export type FallbackHandoffRequest = {
 	bbox: NormalizedBBox;
 	/** Slightly widened context bounds (clamped to `[0, 1]`) for visual framing. */
 	contextBBox: NormalizedBBox;
+	/** Scope of the bounds selected for this handoff. */
+	cropScope?: 'region' | 'logical-block' | 'page';
+	/** Source regions which the crop is intended to replace exactly once. */
+	coveredRegionIds?: string[];
 	cause: string;
 	attemptedStrategies: LocalRecoveryStrategy[];
 	observations: OutputObservationInput[];
@@ -242,6 +246,15 @@ function bboxArea(b: NormalizedBBox): number {
 	return Math.max(0, b.width) * Math.max(0, b.height);
 }
 
+function unionBBoxes(boxes: readonly NormalizedBBox[]): NormalizedBBox {
+	if (boxes.length === 1 && boxes[0]) return { ...boxes[0] };
+	const left = Math.min(...boxes.map(box => box.x));
+	const top = Math.min(...boxes.map(box => box.y));
+	const right = Math.max(...boxes.map(box => box.x + box.width));
+	const bottom = Math.max(...boxes.map(box => box.y + box.height));
+	return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 function bboxOverlapArea(a: NormalizedBBox, b: NormalizedBBox): number {
 	const x1 = Math.max(a.x, b.x);
 	const y1 = Math.max(a.y, b.y);
@@ -255,6 +268,94 @@ function bboxContainment(inner: NormalizedBBox, outer: NormalizedBBox): number {
 	const area = bboxArea(inner);
 	if (area <= 0) return 0;
 	return bboxOverlapArea(inner, outer) / area;
+}
+
+type PlannedFallbackCrop = {
+	bbox: NormalizedBBox;
+	contextBBox: NormalizedBBox;
+	cropScope: NonNullable<FallbackHandoffRequest['cropScope']>;
+	regions: SourceRegionInput[];
+};
+
+function sourceBoundsForFallback(source: SourceRegionInput): NormalizedBBox {
+	return unionBBoxes([
+		source.bbox,
+		...source.lines.flatMap(line =>
+			line.bbox && isValidMeasuredBBox(line.bbox) ? [line.bbox] : [],
+		),
+		...(source.marks ?? []).flatMap(mark => (isValidMeasuredBBox(mark.bbox) ? [mark.bbox] : [])),
+	]);
+}
+
+function bboxEquals(left: NormalizedBBox, right: NormalizedBBox): boolean {
+	return (
+		Math.abs(left.x - right.x) < 1e-9 &&
+		Math.abs(left.y - right.y) < 1e-9 &&
+		Math.abs(left.width - right.width) < 1e-9 &&
+		Math.abs(left.height - right.height) < 1e-9
+	);
+}
+
+function planFallbackCrop(
+	source: SourceRegionInput,
+	inventory: SourceInventoryInput,
+): PlannedFallbackCrop {
+	const samePage = inventory.regions.filter(
+		region => region.page === source.page && region.excluded === undefined,
+	);
+	const covered = new Set<string>([source.id]);
+	const regionById = new Map(samePage.map(region => [region.id, region]));
+	let bbox = sourceBoundsForFallback(source);
+	const uncertainBoundary = source.ambiguous === true || source.uncertainClassification === true;
+	let expanded = true;
+	while (expanded) {
+		expanded = false;
+		for (const region of samePage) {
+			if (covered.has(region.id)) continue;
+			const related = [...covered].some(id => {
+				const member = regionById.get(id);
+				return (
+					member?.relationships.some(
+						link => link.relation !== 'precedes' && link.targetRegionId === region.id,
+					) ||
+					region.relationships.some(
+						link => link.relation !== 'precedes' && link.targetRegionId === id,
+					)
+				);
+			});
+			const overlapping = bboxOverlapArea(sourceBoundsForFallback(region), bbox) > 1e-8;
+			if (!related && !overlapping) continue;
+			covered.add(region.id);
+			bbox = unionBBoxes(
+				[...covered].flatMap(id => {
+					const member = regionById.get(id);
+					return member ? [sourceBoundsForFallback(member)] : [];
+				}),
+			);
+			expanded = true;
+		}
+	}
+	const changed = !bboxEquals(bbox, source.bbox) || covered.size > 1 || uncertainBoundary;
+	return {
+		bbox,
+		contextBBox: changed && !uncertainBoundary ? bbox : widenBoundsForContext(bbox),
+		cropScope: changed ? 'logical-block' : 'region',
+		regions: samePage.filter(region => covered.has(region.id)),
+	};
+}
+
+function fullPageFallbackCrop(
+	source: SourceRegionInput,
+	inventory: SourceInventoryInput,
+): PlannedFallbackCrop {
+	return {
+		bbox: { x: 0, y: 0, width: 1, height: 1 },
+		contextBBox: { x: 0, y: 0, width: 1, height: 1 },
+		cropScope: 'page',
+		regions: inventory.regions.filter(
+			region => region.page === source.page && region.excluded === undefined,
+		),
+	};
 }
 
 /**
@@ -605,13 +706,100 @@ function spliceLocalizedReplacement(options: SpliceReplacementOptions): SpliceRe
 	return { ok: true, candidate };
 }
 
+function spliceFallbackReplacement(options: {
+	currentInput: CheckpointInput;
+	currentVerified: VerifiedCheckpointResult;
+	targetRegions: readonly SourceRegionInput[];
+	replaceWholePage: boolean;
+	replacementItem: CheckpointOutputItem;
+	protectedLocations: ReadonlySet<string>;
+	protectedItemDigests: ReadonlyMap<string, string>;
+}): SpliceReplacementResult {
+	const targetIds = new Set(options.targetRegions.map(region => region.id));
+	const targetRecs = options.currentVerified.regions.filter(region => targetIds.has(region.id));
+	const ownedLocations = new Set(
+		targetRecs.flatMap(region => region.outputs.map(out => out.location)),
+	);
+	const pageLocations =
+		options.replaceWholePage && options.targetRegions[0]
+			? new Set(
+					options.currentInput.items
+						.filter(item => item.page === options.targetRegions[0]?.page)
+						.map(item => item.location),
+				)
+			: new Set<string>();
+	const removedLocations = new Set([...ownedLocations, ...pageLocations]);
+	const locationsUsedByOthers = outputLocationsUsedByOtherRegions(
+		options.currentVerified,
+		targetIds,
+	);
+	for (const location of removedLocations) {
+		if (options.protectedLocations.has(location)) {
+			return spliceConflict(
+				`Source image fallback would overwrite protected location "${location}"`,
+			);
+		}
+		if (locationsUsedByOthers.has(location)) {
+			return spliceConflict(
+				`Source image fallback shares output location "${location}" with another region`,
+			);
+		}
+	}
+	const existingLocations = new Set(options.currentInput.items.map(item => item.location));
+	if (
+		!removedLocations.has(options.replacementItem.location) &&
+		existingLocations.has(options.replacementItem.location)
+	) {
+		return spliceConflict(
+			`Source image fallback attempted to overwrite existing location "${options.replacementItem.location}"`,
+		);
+	}
+
+	const candidate = cloneCheckpointInput(options.currentInput);
+	candidate.items.sort((a, b) => a.order - b.order);
+	const keptOrderBefore = candidate.items
+		.filter(item => !removedLocations.has(item.location))
+		.map(item => item.location);
+	const firstRemovedIndex = candidate.items.findIndex(item => removedLocations.has(item.location));
+	const firstTarget = [...options.targetRegions].sort((a, b) =>
+		a.page !== b.page ? a.page - b.page : a.order - b.order,
+	)[0];
+	const insertIndex =
+		removedLocations.size > 0
+			? firstRemovedIndex === -1
+				? candidate.items.length
+				: firstRemovedIndex
+			: firstTarget
+				? insertionIndexForMissingRegion(
+						candidate.items,
+						sourcePositionsByLocation(options.currentVerified),
+						firstTarget,
+					)
+				: candidate.items.length;
+	const kept = candidate.items.filter(item => !removedLocations.has(item.location));
+	const before = kept.slice(0, Math.min(insertIndex, kept.length));
+	const after = kept.slice(Math.min(insertIndex, kept.length));
+	candidate.items = [...before, { ...options.replacementItem }, ...after].map((item, index) => ({
+		...item,
+		order: index,
+	}));
+	const preservationConflict = findSplicePreservationConflict(
+		candidate.items,
+		keptOrderBefore,
+		[options.replacementItem],
+		options.protectedItemDigests,
+	);
+	return preservationConflict ? spliceConflict(preservationConflict) : { ok: true, candidate };
+}
+
 function outputLocationsUsedByOtherRegions(
 	verified: VerifiedCheckpointResult,
-	targetRegionId: string,
+	targetRegionId: string | ReadonlySet<string>,
 ): Set<string> {
+	const targetIds = typeof targetRegionId === 'string' ? new Set([targetRegionId]) : targetRegionId;
 	const locations = new Set<string>();
 	for (const region of verified.regions) {
-		if (region.id === targetRegionId) continue;
+		if (targetIds.has(region.id)) continue;
 		for (const output of region.outputs) locations.add(output.location);
 	}
 	return locations;
@@ -777,11 +965,11 @@ const DISPOSITION_RANK: Record<CoverageRegion['disposition']['state'], number> =
 function checkNeighborRegressions(options: {
 	before: VerifiedCheckpointResult;
 	after: VerifiedCheckpointResult;
-	targetRegionId: string;
+	targetRegionIds: ReadonlySet<string>;
 	affectedIds: ReadonlySet<string>;
 	protectedRegionIds: ReadonlySet<string>;
 }): string | null {
-	const { before, after, targetRegionId, affectedIds, protectedRegionIds } = options;
+	const { before, after, targetRegionIds, affectedIds, protectedRegionIds } = options;
 	const unsupportedRegression = findUnsupportedOutputRegression(before, after);
 	if (unsupportedRegression) return unsupportedRegression;
 
@@ -789,7 +977,7 @@ function checkNeighborRegressions(options: {
 	const afterByRegion = findingsByRegion(after);
 	const beforeRegionMap = new Map(before.regions.map(region => [region.id, region]));
 	for (const afterRegion of after.regions) {
-		if (afterRegion.id === targetRegionId) continue;
+		if (targetRegionIds.has(afterRegion.id)) continue;
 		const regression = checkRegionRegression({
 			afterRegion,
 			beforeRegion: beforeRegionMap.get(afterRegion.id),
@@ -867,32 +1055,34 @@ function checkRegionRegression(options: {
 function verifyCandidateReplacement(options: {
 	before: VerifiedCheckpointResult;
 	after: VerifiedCheckpointResult;
-	targetRegionId: string;
+	targetRegionIds: ReadonlySet<string>;
 	affectedIds: ReadonlySet<string>;
 	protectedRegionIds: ReadonlySet<string>;
 }):
 	| { ok: true }
 	| { ok: false; outcome: 'verification-failed' | 'neighbor-conflict'; reason: string } {
-	const { before, after, targetRegionId, affectedIds, protectedRegionIds } = options;
+	const { before, after, targetRegionIds, affectedIds, protectedRegionIds } = options;
 
-	const targetAfter = after.regions.find(r => r.id === targetRegionId);
-	const targetFindings = after.findings.filter(f => f.regionId === targetRegionId);
-
-	if (
-		!targetAfter ||
-		targetFindings.length > 0 ||
-		(targetAfter.disposition.state !== 'verified' && targetAfter.disposition.state !== 'preserved')
-	) {
-		const reason =
-			targetFindings[0]?.reason ??
-			`Target region ${targetRegionId} stayed in state "${targetAfter?.disposition.state ?? 'unknown'}"`;
-		return { ok: false, outcome: 'verification-failed', reason };
+	for (const targetRegionId of targetRegionIds) {
+		const targetAfter = after.regions.find(region => region.id === targetRegionId);
+		const targetFindings = after.findings.filter(finding => finding.regionId === targetRegionId);
+		if (
+			!targetAfter ||
+			targetFindings.length > 0 ||
+			(targetAfter.disposition.state !== 'verified' &&
+				targetAfter.disposition.state !== 'preserved')
+		) {
+			const reason =
+				targetFindings[0]?.reason ??
+				`Target region ${targetRegionId} stayed in state "${targetAfter?.disposition.state ?? 'unknown'}"`;
+			return { ok: false, outcome: 'verification-failed', reason };
+		}
 	}
 
 	const regression = checkNeighborRegressions({
 		before,
 		after,
-		targetRegionId,
+		targetRegionIds,
 		affectedIds,
 		protectedRegionIds,
 	});
@@ -911,28 +1101,58 @@ export function verifyFallbackCrop(options: {
 	replacement: FallbackReplacement;
 	inventory: SourceInventoryInput;
 	userModifiedRegionIds: ReadonlySet<string>;
+	coveredRegionIds?: ReadonlySet<string>;
+	cropScope?: FallbackHandoffRequest['cropScope'];
 }): { ok: true; evidence: string } | { ok: false; reason: string } {
 	const { source, replacement, inventory, userModifiedRegionIds } = options;
+	const coveredRegionIds = options.coveredRegionIds ?? new Set([source.id]);
+	const cropScope = options.cropScope ?? 'region';
+	const coveredRegions = inventory.regions.filter(
+		region =>
+			region.page === source.page &&
+			region.excluded === undefined &&
+			coveredRegionIds.has(region.id),
+	);
 
 	const invalidAsset = invalidFallbackAssetReason(replacement);
 	if (invalidAsset) return { ok: false, reason: invalidAsset };
+	if (
+		cropScope === 'page' &&
+		replacement.asset.src.toLowerCase().endsWith('.png') &&
+		replacement.asset.bytes !== undefined &&
+		![0x89, 0x50, 0x4e, 0x47].every((value, index) => replacement.asset.bytes?.[index] === value)
+	) {
+		return { ok: false, reason: 'Full-page fallback PNG bytes do not have a valid signature' };
+	}
 	if (!isValidMeasuredBBox(replacement.bbox)) {
 		return { ok: false, reason: 'Fallback crop bbox is invalid or outside [0, 1] page bounds' };
 	}
 
-	// Ensure the fallback crop covers at least 85% of the unresolved source region's area!
+	const requiredCoverage = coveredRegions.length > 0 ? coveredRegions : [source];
+	const uncovered = requiredCoverage.find(
+		region => bboxContainment(region.bbox, replacement.bbox) < 1 - 1e-6,
+	);
 	const containment = bboxContainment(source.bbox, replacement.bbox);
-	if (containment < 0.85) {
+	if (uncovered) {
 		return {
 			ok: false,
-			reason: `Fallback crop covers only ${(containment * 100).toFixed(0)}% of source region bounds (minimum 85%)`,
+			reason: `Fallback crop does not completely cover source region ${uncovered.id}`,
 		};
 	}
 
-	const maxAllowedArea = Math.max(
-		bboxArea(widenBoundsForContext(source.bbox, 0.08, 0.08)),
-		bboxArea(source.bbox) * 3,
-	);
+	const requiredBounds = unionBBoxes(requiredCoverage.map(region => region.bbox));
+	const maxAllowedArea =
+		cropScope === 'page'
+			? 1
+			: cropScope === 'logical-block'
+				? Math.max(
+						bboxArea(widenBoundsForContext(requiredBounds, 0.08, 0.08)),
+						bboxArea(requiredBounds),
+					)
+				: Math.max(
+						bboxArea(widenBoundsForContext(source.bbox, 0.08, 0.08)),
+						bboxArea(source.bbox) * 3,
+					);
 	if (bboxArea(replacement.bbox) > maxAllowedArea + 1e-6) {
 		return {
 			ok: false,
@@ -945,6 +1165,7 @@ export function verifyFallbackCrop(options: {
 		replacement,
 		regions: inventory.regions,
 		userModifiedRegionIds,
+		coveredRegionIds,
 	});
 	if (overlapReason) return { ok: false, reason: overlapReason };
 
@@ -978,9 +1199,11 @@ function fallbackNeighborOverlapReason(options: {
 	replacement: FallbackReplacement;
 	regions: readonly SourceRegionInput[];
 	userModifiedRegionIds: ReadonlySet<string>;
+	coveredRegionIds: ReadonlySet<string>;
 }): string | null {
 	for (const other of options.regions) {
 		if (isExcludedFallbackNeighbor(options.source, other)) continue;
+		if (options.coveredRegionIds.has(other.id)) continue;
 		const overlap = bboxContainment(other.bbox, options.replacement.bbox);
 		if (overlap <= 0.25) continue;
 		const kindLabel = options.userModifiedRegionIds.has(other.id)
@@ -1238,6 +1461,8 @@ function persistedOutputs(
 		location: output.location,
 		...(output.sourceRange ? { sourceRange: output.sourceRange } : {}),
 		...(output.outputRange ? { outputRange: output.outputRange } : {}),
+		...(output.assetPath ? { assetPath: output.assetPath } : {}),
+		...(output.fallbackReason ? { fallbackReason: output.fallbackReason } : {}),
 	}));
 	if (preservedFallback && region.disposition.state === 'preserved' && outputs.length === 0) {
 		outputs.push({ location: preservedFallback.location });
@@ -1817,6 +2042,7 @@ class LocalRecoveryCoordinator {
 		context: RegionRecoveryContext,
 		candidate: CheckpointInput,
 		fallbacks = this.preservedFallbacks,
+		targetRegionIds: ReadonlySet<string> = new Set([context.source.id]),
 	):
 		| { ok: true; candidateVerified: VerifiedCheckpointResult }
 		| { ok: false; outcome: 'verification-failed' | 'neighbor-conflict'; reason: string } {
@@ -1829,7 +2055,7 @@ class LocalRecoveryCoordinator {
 		const check = verifyCandidateReplacement({
 			before: this.currentVerified,
 			after: candidateVerified,
-			targetRegionId: context.source.id,
+			targetRegionIds,
 			affectedIds: context.affectedIds,
 			protectedRegionIds: this.userModifiedRegionIds,
 		});
@@ -1920,23 +2146,40 @@ class LocalRecoveryCoordinator {
 					: 'Local retries exhausted; no image fallback handler configured',
 			};
 		}
-		const requested = await this.requestFallback(context, attempts);
-		if (requested.status === 'systemic') return { status: 'not-needed' };
-		if (requested.status === 'rejected-invalid') {
-			return { status: requested.status, reason: requested.reason };
+		const primary = planFallbackCrop(context.source, this.inventory);
+		const logical =
+			primary.cropScope === 'region'
+				? {
+						...primary,
+						bbox: { ...primary.contextBBox },
+						contextBBox: { ...primary.contextBBox },
+						cropScope: 'logical-block' as const,
+					}
+				: undefined;
+		const fullPage = fullPageFallbackCrop(context.source, this.inventory);
+		const plans = [primary];
+		if (logical && !bboxEquals(logical.bbox, primary.bbox)) plans.push(logical);
+		if (!bboxEquals(plans.at(-1)?.bbox ?? primary.bbox, fullPage.bbox)) plans.push(fullPage);
+		let lastFailure = 'Fallback handler returned no replacement crop';
+		for (const plan of plans) {
+			const requested = await this.requestFallback(context, attempts, plan);
+			if (requested.status === 'systemic') return { status: 'not-needed' };
+			if (requested.status === 'rejected-invalid') {
+				lastFailure = requested.reason;
+				continue;
+			}
+			if (requested.replacement === null) continue;
+			const accepted = this.acceptFallback(context, requested.replacement, plan);
+			if (accepted.status === 'accepted-preserved') return accepted;
+			if (accepted.status === 'rejected-invalid') lastFailure = accepted.reason;
 		}
-		if (requested.replacement === null) {
-			return {
-				status: 'declined',
-				reason: 'Fallback handler returned no replacement crop',
-			};
-		}
-		return this.acceptFallback(context, requested.replacement);
+		return { status: 'rejected-invalid', reason: lastFailure };
 	}
 
 	private async requestFallback(
 		context: RegionRecoveryContext,
 		attempts: readonly RecoveryAttemptRecord[],
+		plan: PlannedFallbackCrop,
 	): Promise<FallbackRequestResult> {
 		if (!this.fallback) throw new Error('Fallback handler is unavailable');
 		try {
@@ -1945,8 +2188,10 @@ class LocalRecoveryCoordinator {
 				page: context.page,
 				kind: context.source.kind,
 				checkpoint: this.checkpoint,
-				bbox: { ...context.source.bbox },
-				contextBBox: widenBoundsForContext(context.source.bbox),
+				bbox: { ...plan.bbox },
+				contextBBox: { ...plan.contextBBox },
+				cropScope: plan.cropScope,
+				coveredRegionIds: plan.regions.map(region => region.id),
 				cause: context.cause,
 				attemptedStrategies: [
 					...context.priorAttempts.map(attempt => attempt.strategy as LocalRecoveryStrategy),
@@ -1971,44 +2216,59 @@ class LocalRecoveryCoordinator {
 	private acceptFallback(
 		context: RegionRecoveryContext,
 		replacement: FallbackReplacement,
+		plan: PlannedFallbackCrop,
 	): FallbackOutcome {
+		const coveredRegionIds = new Set(plan.regions.map(region => region.id));
 		const cropCheck = verifyFallbackCrop({
 			source: context.source,
 			replacement,
 			inventory: this.inventory,
 			userModifiedRegionIds: this.userModifiedRegionIds,
+			coveredRegionIds,
+			cropScope: plan.cropScope,
 		});
 		if (!cropCheck.ok) return { status: 'rejected-invalid', reason: cropCheck.reason };
 
 		const location =
 			replacement.location ?? `fallback:${this.checkpoint}:p${context.page}:${context.source.id}`;
-		const currentRec =
-			this.currentVerified.regions.find(region => region.id === context.source.id) ?? context.rec;
-		const spliced = spliceLocalizedReplacement({
+		const spliced = spliceFallbackReplacement({
 			currentInput: this.currentInput,
 			currentVerified: this.currentVerified,
-			targetRegion: context.source,
-			currentRec,
-			replacementItems: [fallbackItem(context, replacement, location)],
+			targetRegions: plan.regions,
+			replaceWholePage: plan.cropScope === 'page',
+			replacementItem: fallbackItem(
+				context,
+				replacement,
+				location,
+				plan.regions.map(region => region.id),
+			),
 			protectedLocations: this.userModifiedLocations,
 			protectedItemDigests: this.protectedItemDigests,
 		});
 		if (!spliced.ok) return { status: 'rejected-invalid', reason: spliced.reason };
 
-		const meta: PreservedFallbackMeta = {
-			location,
-			bbox: replacement.bbox,
-			evidence: cropCheck.evidence,
-			originalKind: context.source.kind,
-			hasSvg: replacement.asset.svgContent !== undefined,
-		};
 		const candidateFallbacks = new Map(this.preservedFallbacks);
-		candidateFallbacks.set(context.source.id, meta);
-		const check = this.verifyReplacement(context, spliced.candidate, candidateFallbacks);
+		for (const region of plan.regions) {
+			candidateFallbacks.set(region.id, {
+				location,
+				bbox: replacement.bbox,
+				evidence: cropCheck.evidence,
+				originalKind: region.kind,
+				hasSvg: replacement.asset.svgContent !== undefined,
+			});
+		}
+		const check = this.verifyReplacement(
+			context,
+			spliced.candidate,
+			candidateFallbacks,
+			coveredRegionIds,
+		);
 		if (!check.ok) return { status: 'rejected-invalid', reason: check.reason };
 
 		this.acceptVerifiedCandidate(context, spliced.candidate, check.candidateVerified);
-		this.preservedFallbacks.set(context.source.id, meta);
+		for (const [regionId, meta] of candidateFallbacks) {
+			this.preservedFallbacks.set(regionId, meta);
+		}
 		return {
 			status: 'accepted-preserved',
 			location,
@@ -2173,7 +2433,9 @@ function fallbackItem(
 	context: RegionRecoveryContext,
 	replacement: FallbackReplacement,
 	location: string,
+	fallbackRegionIds: readonly string[] = [context.source.id],
 ): CheckpointOutputItem {
+	const fallbackText = `Source image fallback for ${context.source.kind} on page ${context.page}`;
 	return {
 		location,
 		page: context.page,
@@ -2181,14 +2443,19 @@ function fallbackItem(
 		kind: 'figure',
 		bbox: replacement.bbox,
 		bboxMeasured: true,
-		lines: replacement.alt ? [replacement.alt] : [],
-		text: replacement.alt ?? '',
+		lines: [fallbackText],
+		text: fallbackText,
 		asset: {
 			src: replacement.asset.src,
 			present: replacement.asset.present,
 			...(replacement.asset.svgContent !== undefined
 				? { svgContent: replacement.asset.svgContent }
 				: {}),
+			...(replacement.asset.width !== undefined ? { widthPx: replacement.asset.width } : {}),
+			...(replacement.asset.height !== undefined ? { heightPx: replacement.asset.height } : {}),
+			sourceKind: context.source.kind,
+			fallbackReason: context.cause,
+			fallbackRegionIds: [...fallbackRegionIds],
 		},
 	};
 }
