@@ -142,6 +142,9 @@ export class VisionOcrProvider implements OcrProvider {
 		];
 		if (options.crop) {
 			args.push('--crop', formatBBox(options.crop));
+			if (options.cropPadding === false) {
+				args.push('--no-crop-padding');
+			}
 		}
 		if (options.trimWhitespace) {
 			args.push('--trim-whitespace');

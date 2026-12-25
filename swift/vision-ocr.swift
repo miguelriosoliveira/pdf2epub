@@ -701,6 +701,7 @@ func run() throws {
 	var dpiArg = 220.0
 	var outPath = ""
 	var cropArg = ""
+	var cropPadding = true
 	var trimWhitespace = false
 
 	var i = 1
@@ -730,6 +731,8 @@ func run() throws {
 			if i < args.count { cropArg = args[i] }
 		case "--trim-whitespace":
 			trimWhitespace = true
+		case "--no-crop-padding":
+			cropPadding = false
 		default:
 			throw HelperError.message("Unknown argument: \(flag)")
 		}
@@ -787,7 +790,7 @@ func run() throws {
 		let cgImage = try renderPdfPageToCGImage(page: pdfPage, dpi: dpiArg)
 		let croppedImage = cropArg.isEmpty
 			? cgImage
-			: try cropCGImage(cgImage, cropSpec: cropArg, addPadding: !trimWhitespace)
+			: try cropCGImage(cgImage, cropSpec: cropArg, addPadding: cropPadding && !trimWhitespace)
 		let finalImage = trimWhitespace ? trimWhitespaceAndPad(croppedImage) : croppedImage
 		try writePng(cgImage: finalImage, to: outPath)
 

@@ -686,6 +686,23 @@ function parseSourceImageAlt(alt: string) {
 	return { kind: kind.data, page: Number.parseInt(match[2], 10) };
 }
 
+function packagedImageKind(
+	sourceImage: ReturnType<typeof parseSourceImageAlt>,
+	isRasterizedEquation: boolean,
+): CheckpointOutputItem['kind'] {
+	if (sourceImage) return sourceImage.kind;
+	return isRasterizedEquation ? 'equation' : 'figure';
+}
+
+function packagedImagePage(
+	sourceImage: ReturnType<typeof parseSourceImageAlt>,
+	equationPageMatch: RegExpExecArray | null,
+): number | undefined {
+	if (sourceImage) return sourceImage.page;
+	if (!equationPageMatch) return undefined;
+	return Number.parseInt(equationPageMatch[1] ?? '', 10);
+}
+
 /**
  * Read a packaged EPUB archive from disk or memory, validate package structure, spine, navigation,
  * chapter anchors, private provenance absence, and referenced asset bytes, and project the
@@ -1352,9 +1369,7 @@ export async function parsePackagedEpub(
 				const sourceImage = parseSourceImageAlt(alt);
 				const equationPageMatch = /^Equation from page (\d+)$/.exec(alt);
 				const isRasterizedEquation = equationPageMatch !== null;
-				const rasterizedPage =
-					sourceImage?.page ??
-					(equationPageMatch ? Number.parseInt(equationPageMatch[1] ?? '', 10) : undefined);
+				const rasterizedPage = packagedImagePage(sourceImage, equationPageMatch);
 				const firstChecked = src
 					? await verifyAsset(spinePath, src)
 					: { present: false, validBytes: false, svgContent: undefined as string | undefined };
@@ -1369,7 +1384,7 @@ export async function parsePackagedEpub(
 				items.push({
 					location: loc,
 					order: globalOrder++,
-					kind: sourceImage ? sourceImage.kind : isRasterizedEquation ? 'equation' : 'figure',
+					kind: packagedImageKind(sourceImage, isRasterizedEquation),
 					...(rasterizedPage !== undefined ? { page: rasterizedPage } : {}),
 					sectionHref,
 					...(pendingLeadingRule ? { hasLeadingRule: true } : {}),
@@ -1432,16 +1447,14 @@ export async function parsePackagedEpub(
 				const sourceImage = parseSourceImageAlt(alt);
 				const equationPageMatch = /^Equation from page (\d+)$/.exec(alt);
 				const isRasterizedEquation = equationPageMatch !== null;
-				const rasterizedPage =
-					sourceImage?.page ??
-					(equationPageMatch ? Number.parseInt(equationPageMatch[1] ?? '', 10) : undefined);
+				const rasterizedPage = packagedImagePage(sourceImage, equationPageMatch);
 				const checked = src
 					? await verifyAsset(spinePath, src)
 					: { present: false, validBytes: false, svgContent: undefined as string | undefined };
 				items.push({
 					location: loc,
 					order: globalOrder++,
-					kind: sourceImage ? sourceImage.kind : isRasterizedEquation ? 'equation' : 'figure',
+					kind: packagedImageKind(sourceImage, isRasterizedEquation),
 					...(rasterizedPage !== undefined ? { page: rasterizedPage } : {}),
 					sectionHref,
 					...(pendingLeadingRule ? { hasLeadingRule: true } : {}),
