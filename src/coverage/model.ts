@@ -1,27 +1,17 @@
 import { z } from 'zod';
-import { NormalizedBBoxSchema, OcrEngineSchema } from '../types/domain.ts';
+import {
+	CoverageRegionKindSchema,
+	NormalizedBBoxSchema,
+	OcrEngineSchema,
+} from '../types/domain.ts';
 
 const Version = z.literal(1);
 const Page = z.number().int().positive();
 const Sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const Label = z.string().regex(/\S/);
 const Checkpoint = z.enum(['extraction', 'transformation', 'packaging']);
-export const CoverageRegionKindSchema = z.enum([
-	'prose',
-	'heading',
-	'code',
-	'table',
-	'equation',
-	'figure',
-	'caption',
-	'footnote',
-	'annotation',
-	'running-matter',
-	'folio',
-	'decoration',
-	'noise',
-	'unknown',
-]);
+
+export { CoverageRegionKindSchema };
 
 export const CoverageManifestSchema = z.strictObject({
 	version: Version,
@@ -94,6 +84,8 @@ const Region = z
 				location: Label,
 				sourceRange: Range.optional(),
 				outputRange: Range.optional(),
+				assetPath: Label.optional(),
+				fallbackReason: Label.optional(),
 			}),
 		),
 		observations: z.array(Observation),

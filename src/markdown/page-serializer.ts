@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { isValidMeasuredBBox } from '../geometry.ts';
 import {
 	type BookManifest,
 	BookManifestSchema,
@@ -10,12 +11,14 @@ import {
 	PageFrontmatterSchema,
 	parseBBox,
 	type TextBlock,
+	TextBlockSchema,
 } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
 import { createBookMarkdown } from './book-markdown.ts';
 
 const FRONTMATTER_REGEX = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 const FLAGGED_CLOSE_REGEX = /^<!--\s*\/@flagged\s*-->$/;
+const SOURCE_IMAGE_CLOSE_REGEX = /^<!--\s*\/@source-image\s*-->$/;
 const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/m;
 const pageMarkdown = createBookMarkdown();
 
@@ -44,17 +47,33 @@ function parseHeading(line: string): { marker: string; text: string } | undefine
 		: { marker: line.slice(0, markerEnd), text };
 }
 
-function parseFlaggedAnnotation(line: string): string | undefined {
+function parseAnnotation(line: string, name: string): string | undefined {
 	if (!line.startsWith('<!--')) return undefined;
 	let cursor = 4;
 	while (cursor < line.length && (line[cursor] ?? '').trim() === '') cursor += 1;
-	if (!line.startsWith('@flagged', cursor)) return undefined;
-	cursor += '@flagged'.length;
+	if (!line.startsWith(name, cursor)) return undefined;
+	cursor += name.length;
 	const requiredWhitespace = cursor;
 	while (cursor < line.length && (line[cursor] ?? '').trim() === '') cursor += 1;
 	if (cursor === requiredWhitespace || !line.endsWith('-->')) return undefined;
 	const attributes = line.slice(cursor, -3).trim();
 	return attributes.includes('>') ? undefined : attributes;
+}
+
+function readAnnotationContent(
+	lines: readonly string[],
+	start: number,
+	close: RegExp,
+): { content: string; nextIndex: number } {
+	const innerLines: string[] = [];
+	for (let index = start; index < lines.length; index += 1) {
+		const candidate = lines[index] ?? '';
+		if (close.test(candidate.trim())) {
+			return { content: innerLines.join('\n').trim(), nextIndex: index + 1 };
+		}
+		innerLines.push(candidate);
+	}
+	throw new Error('Markdown annotation is missing its closing marker.');
 }
 
 function parseAttributes(attrString: string): Record<string, string> {
@@ -110,6 +129,22 @@ function renderBlockMarkdown(block: TextBlock): string {
 	let content = trimmed;
 	if (block.kind === 'heading') content = `${'#'.repeat(block.headingLevel ?? 1)} ${trimmed}`;
 	else if (block.kind === 'code') content = `${fence}\n${block.text.trimEnd()}\n${fence}`;
+	if (block.sourceImage) {
+		const header = [
+			'<!-- @source-image',
+			`id="${escapeAttrValue(block.id)}"`,
+			`bbox="${formatBBox(block.bbox)}"`,
+			`kind="${Buffer.from(block.sourceImage.kind, 'utf8').toString('base64url')}"`,
+			`reason="${Buffer.from(block.sourceImage.reason, 'utf8').toString('base64url')}"`,
+			...(block.sourceImage.regionIds
+				? [
+						`regions="${Buffer.from(JSON.stringify(block.sourceImage.regionIds), 'utf8').toString('base64url')}"`,
+					]
+				: []),
+			'-->',
+		].join(' ');
+		return `${header}\n${content}\n<!-- /@source-image -->`;
+	}
 	if (!block.confidence.flagged) {
 		return content;
 	}
@@ -208,6 +243,45 @@ function parseTextContentToBlock(
 	};
 }
 
+function parseSourceImageBlock(
+	rawContent: string,
+	fallbackId: string,
+	attrs: Record<string, string>,
+): TextBlock {
+	if (!attrs.id || !attrs.bbox || !attrs.kind || !attrs.reason) {
+		throw new Error('Source-image annotation is missing id, bounds, kind, or reason metadata.');
+	}
+	const sourceKind = Buffer.from(attrs.kind, 'base64url').toString('utf8');
+	const fallbackReason = Buffer.from(attrs.reason, 'base64url').toString('utf8');
+	if (!sourceKind || !fallbackReason) {
+		throw new Error('Source-image annotation contains invalid kind or reason metadata.');
+	}
+	let regionIds: string[] | undefined;
+	if (attrs.regions) {
+		const decoded: unknown = JSON.parse(Buffer.from(attrs.regions, 'base64url').toString('utf8'));
+		const parsed = TextBlockSchema.shape.sourceImage.unwrap().shape.regionIds.safeParse(decoded);
+		if (!parsed.success) {
+			throw new Error('Source-image annotation contains invalid covered region metadata.');
+		}
+		regionIds = parsed.data;
+	}
+	const base = parseTextContentToBlock(rawContent, fallbackId);
+	const bbox = parseBBox(attrs.bbox);
+	if (!isValidMeasuredBBox(bbox)) {
+		throw new Error('Source-image annotation contains invalid measured bounds.');
+	}
+	return TextBlockSchema.parse({
+		...base,
+		id: attrs.id,
+		bbox,
+		sourceImage: {
+			kind: sourceKind,
+			reason: fallbackReason,
+			...(regionIds ? { regionIds } : {}),
+		},
+	});
+}
+
 function isMarkdownTable(markdown: string): boolean {
 	if (/^<table>[\s\S]*<\/table>$/.test(markdown)) return true;
 	const lines = markdown.split(/\r?\n/).map(line => line.trim());
@@ -257,25 +331,29 @@ export function parsePageDocument(markdown: string): PageDocument {
 			continue;
 		}
 
-		const flaggedOpen = parseFlaggedAnnotation(currentLine);
+		const flaggedOpen = parseAnnotation(currentLine, '@flagged');
 		if (flaggedOpen !== undefined) {
 			const attrs = parseAttributes(flaggedOpen);
-			index += 1;
-			const innerLines: string[] = [];
-			while (index < lines.length) {
-				const candidate = lines[index] ?? '';
-				if (FLAGGED_CLOSE_REGEX.test(candidate.trim())) {
-					index += 1;
-					break;
-				}
-				innerLines.push(candidate);
-				index += 1;
-			}
-			const content = innerLines.join('\n').trim();
+			const annotated = readAnnotationContent(lines, index + 1, FLAGGED_CLOSE_REGEX);
+			index = annotated.nextIndex;
+			const { content } = annotated;
 			if (content) {
 				blocks.push(
 					parseTextContentToBlock(content, `p${frontmatter.page}-b${blockCounter}`, attrs),
 				);
+				blockCounter += 1;
+			}
+			continue;
+		}
+
+		const sourceImageOpen = parseAnnotation(currentLine, '@source-image');
+		if (sourceImageOpen !== undefined) {
+			const attrs = parseAttributes(sourceImageOpen);
+			const annotated = readAnnotationContent(lines, index + 1, SOURCE_IMAGE_CLOSE_REGEX);
+			index = annotated.nextIndex;
+			const { content } = annotated;
+			if (content) {
+				blocks.push(parseSourceImageBlock(content, `p${frontmatter.page}-b${blockCounter}`, attrs));
 				blockCounter += 1;
 			}
 			continue;
@@ -336,7 +414,8 @@ export function parsePageDocument(markdown: string): PageDocument {
 			if (
 				!trimmed ||
 				listEnds.has(index) ||
-				parseFlaggedAnnotation(trimmed) !== undefined ||
+				parseAnnotation(trimmed, '@flagged') !== undefined ||
+				parseAnnotation(trimmed, '@source-image') !== undefined ||
 				parseHeading(trimmed)
 			) {
 				break;

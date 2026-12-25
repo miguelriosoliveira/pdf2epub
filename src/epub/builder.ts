@@ -677,7 +677,7 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		const refreshed = await refreshWorkspaceEvidenceFromSource(options.bookDir, {
 			preferPersistedInventory: true,
 		});
-		if (!refreshed.ok) {
+		if (!refreshed.ok && refreshed.reason !== 'source-unavailable') {
 			throw new Error(`Could not refresh current coverage evidence: ${refreshed.details}`);
 		}
 	}

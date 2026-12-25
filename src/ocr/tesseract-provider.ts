@@ -1,11 +1,14 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { createWorker } from 'tesseract.js';
 import type { OcrBatchOutput, OcrLine, OcrPageResult } from '../types/domain.ts';
 import { resolveFilePath } from '../workspace-path.ts';
+import { PDF_HELPER } from './model-setup.ts';
 import type { OcrProvider, OcrRecognizeOptions, RenderPageImageOptions } from './provider.ts';
 import { VisionOcrProvider } from './vision-provider.ts';
 
@@ -67,6 +70,31 @@ export class TesseractOcrProvider implements OcrProvider {
 		const resolvedPdf = resolveFilePath(options.pdfPath);
 		const resolvedOut = resolveFilePath(options.outputPath);
 		mkdirSync(dirname(resolvedOut), { recursive: true });
+		if (options.crop || options.trimWhitespace) {
+			const requestPath = join(dirname(resolvedOut), `.pdf2epub-render-${randomUUID()}.json`);
+			try {
+				await writeFile(
+					requestPath,
+					JSON.stringify([
+						{
+							page: options.page,
+							outputPath: resolvedOut,
+							dpi: options.dpi ?? 200,
+							...(options.crop ? { crop: options.crop } : {}),
+							...(options.trimWhitespace ? { trimWhitespace: true } : {}),
+						},
+					]),
+				);
+				await execFileAsync(
+					process.env.PDF2EPUB_PYTHON || 'python3',
+					[PDF_HELPER, 'render', resolvedPdf, requestPath],
+					{ maxBuffer: 16 * 1024 * 1024 },
+				);
+				return resolvedOut;
+			} finally {
+				await rm(requestPath, { force: true });
+			}
+		}
 		const prefix = resolvedOut.replace(/\.png$/i, '');
 		await execFileAsync('pdftoppm', [
 			'-png',

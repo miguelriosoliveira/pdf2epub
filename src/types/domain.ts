@@ -6,6 +6,24 @@ export type PageStatus = (typeof PAGE_STATUSES)[number];
 export const BLOCK_KINDS = ['heading', 'paragraph', 'code', 'table'] as const;
 export type BlockKind = (typeof BLOCK_KINDS)[number];
 
+export const COVERAGE_REGION_KINDS = [
+	'prose',
+	'heading',
+	'code',
+	'table',
+	'equation',
+	'figure',
+	'caption',
+	'footnote',
+	'annotation',
+	'running-matter',
+	'folio',
+	'decoration',
+	'noise',
+	'unknown',
+] as const;
+export const CoverageRegionKindSchema = z.enum(COVERAGE_REGION_KINDS);
+
 export const LAYOUT_PROFILES = ['auto', 'narrative', 'technical'] as const;
 export type LayoutProfile = (typeof LAYOUT_PROFILES)[number];
 export const LayoutProfileSchema = z.enum(LAYOUT_PROFILES);
@@ -64,6 +82,13 @@ export const TextBlockSchema = z.object({
 	text: z.string(),
 	bbox: NormalizedBBoxSchema,
 	confidence: ConfidenceBreakdownSchema,
+	sourceImage: z
+		.object({
+			kind: CoverageRegionKindSchema,
+			reason: z.string().trim().min(1),
+			regionIds: z.array(z.string().min(1)).min(1).optional(),
+		})
+		.optional(),
 	repairedByLlm: z.boolean().optional(),
 	glmOcrSuggestion: z.string().optional(),
 });
@@ -117,7 +142,7 @@ export const BookManifestSchema = z.object({
 export type BookManifest = z.infer<typeof BookManifestSchema>;
 
 export function formatBBox(bbox: NormalizedBBox): string {
-	return [bbox.x, bbox.y, bbox.width, bbox.height].map(v => v.toFixed(4)).join(',');
+	return [bbox.x, bbox.y, bbox.width, bbox.height].map(String).join(',');
 }
 
 export function parseBBox(raw: string): NormalizedBBox {
@@ -126,9 +151,9 @@ export function parseBBox(raw: string): NormalizedBBox {
 		throw new Error(`Invalid bbox string: "${raw}"`);
 	}
 	return NormalizedBBoxSchema.parse({
-		x: Math.min(1, Math.max(0, parts[0] ?? 0)),
-		y: Math.min(1, Math.max(0, parts[1] ?? 0)),
-		width: Math.min(1, Math.max(0, parts[2] ?? 0)),
-		height: Math.min(1, Math.max(0, parts[3] ?? 0)),
+		x: parts[0] ?? 0,
+		y: parts[1] ?? 0,
+		width: parts[2] ?? 0,
+		height: parts[3] ?? 0,
 	});
 }
