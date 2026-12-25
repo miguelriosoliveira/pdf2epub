@@ -35,7 +35,7 @@ function readPngDimensions(bytes: Uint8Array): { width: number; height: number }
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const width = view.getUint32(16);
 	const height = view.getUint32(20);
-	const ihdr = String.fromCharCode(...bytes.slice(12, 16));
+	const ihdr = String.fromCodePoint(...bytes.slice(12, 16));
 	const expectedIhdrLength = view.getUint32(8);
 	let hasIend = false;
 	let hasImageData = false;
@@ -45,7 +45,7 @@ function readPngDimensions(bytes: Uint8Array): { width: number; height: number }
 		if (nextOffset > bytes.byteLength) {
 			throw new Error('Rendered source crop contains a truncated PNG chunk.');
 		}
-		const type = String.fromCharCode(...bytes.slice(offset + 4, offset + 8));
+		const type = String.fromCodePoint(...bytes.slice(offset + 4, offset + 8));
 		if (type === 'IDAT' && length > 0) hasImageData = true;
 		if (type === 'IEND' && length === 0) hasIend = true;
 		offset = nextOffset;
@@ -101,7 +101,7 @@ function classifyRenderError(error: unknown, sourcePdf: string, page: number): E
 	}
 	const code =
 		typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : undefined;
-	if (code === 'ENOSPC') {
+	if (code === 'ENOSPC' || code === 'EDQUOT' || code === 'EROFS') {
 		return new SystemicRecoveryError(
 			'EXHAUSTED_STORAGE',
 			`Could not persist source crop for page ${page}: storage is exhausted.`,
@@ -168,6 +168,7 @@ export class SourceImageFallbackHandler implements ImageFallbackHandler {
 				outputPath,
 				dpi: this.options.dpi ?? 300,
 				crop,
+				cropPadding: false,
 			});
 			if (renderedPath !== outputPath && existsSync(renderedPath)) {
 				writeFileSync(outputPath, readFileSync(renderedPath));

@@ -3520,6 +3520,9 @@ export function transformationInputFromWorkspace(
 						? {
 								sourceKind: block.sourceImage.kind,
 								fallbackReason: block.sourceImage.reason,
+								...(block.sourceImage.regionIds
+									? { fallbackRegionIds: [...block.sourceImage.regionIds] }
+									: {}),
 							}
 						: {}),
 				};

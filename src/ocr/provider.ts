@@ -16,6 +16,8 @@ export interface RenderPageImageOptions {
 	outputPath: string;
 	dpi?: number;
 	crop?: NormalizedBBox;
+	/** Keep the requested crop exact rather than adding renderer-specific pixel padding. */
+	cropPadding?: boolean;
 	/** Tighten a coarse crop to visible ink and add an equal pixel margin. */
 	trimWhitespace?: boolean;
 }

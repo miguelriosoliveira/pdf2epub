@@ -46,6 +46,8 @@ export type RefreshWorkspaceEvidenceOptions = {
 	verifierVersion?: string;
 	recoveryExecutor?: LocalStrategyExecutor;
 	fallback?: ImageFallbackHandler | false;
+	/** Let publication policy report unresolved page-scoped fallbacks when the source is absent. */
+	deferMissingSourceToPublicationPolicy?: boolean;
 	/** Reuse a current canonical inventory while still running bounded local recovery. */
 	preferPersistedInventory?: boolean;
 };
@@ -97,6 +99,62 @@ function blockKindForItem(item: CheckpointOutputItem): TextBlock['kind'] {
 	}
 }
 
+function recoveredSourceImage(item: CheckpointOutputItem): TextBlock['sourceImage'] {
+	const asset = item.asset;
+	if (!asset?.present || !asset.sourceKind || !asset.fallbackReason) return undefined;
+	return {
+		kind: asset.sourceKind,
+		reason: asset.fallbackReason,
+		...(asset.fallbackRegionIds?.length ? { regionIds: [...asset.fallbackRegionIds] } : {}),
+	};
+}
+
+function recoveredBBox(
+	item: CheckpointOutputItem,
+	existing: TextBlock | undefined,
+): NormalizedBBox {
+	if (item.bbox && isValidMeasuredBBox(item.bbox)) return item.bbox;
+	if (existing && isValidMeasuredBBox(existing.bbox)) return existing.bbox;
+	throw new Error(`Recovered output "${item.location}" has no valid measured bounds.`);
+}
+
+function recoveredHeadingLevel(
+	item: CheckpointOutputItem,
+	existing: TextBlock | undefined,
+): number {
+	const level = item.headingLevel;
+	if (level !== undefined && Number.isInteger(level) && level >= 1 && level <= 6) {
+		return level;
+	}
+	return existing?.headingLevel ?? 1;
+}
+
+function recoveredConfidence(
+	sourceImage: TextBlock['sourceImage'],
+	existing: TextBlock | undefined,
+): TextBlock['confidence'] {
+	if (sourceImage) {
+		return {
+			composite: 1,
+			ocr: 1,
+			dictionary: 1,
+			garble: 1,
+			flagged: false,
+			reasons: [],
+		};
+	}
+	return (
+		existing?.confidence ?? {
+			composite: 0,
+			ocr: 0,
+			dictionary: 0,
+			garble: 0,
+			flagged: true,
+			reasons: ['local-ocr-recovery:review-required'],
+		}
+	);
+}
+
 function recoveredBlock(
 	item: CheckpointOutputItem,
 	existing: TextBlock | undefined,
@@ -104,71 +162,72 @@ function recoveredBlock(
 	index: number,
 ): TextBlock {
 	const itemText = item.text ?? item.lines.join('\n');
-	const sourceImage =
-		item.asset?.present && item.asset.sourceKind && item.asset.fallbackReason
-			? {
-					kind: item.asset.sourceKind,
-					reason: item.asset.fallbackReason,
-					...(item.asset.fallbackRegionIds?.length
-						? { regionIds: [...item.asset.fallbackRegionIds] }
-						: {}),
-				}
-			: undefined;
+	const sourceImage = recoveredSourceImage(item);
 	const imageMarkdown =
 		sourceImage && item.asset?.src ? `![${itemText}](${item.asset.src})` : itemText;
 	const text = item.hasLeadingRule ? `---\n\n${imageMarkdown}` : imageMarkdown;
-	let bbox: NormalizedBBox | undefined;
-	if (item.bbox && isValidMeasuredBBox(item.bbox)) {
-		bbox = item.bbox;
-	} else if (existing && isValidMeasuredBBox(existing.bbox)) {
-		bbox = existing.bbox;
-	}
-	if (!bbox) {
-		throw new Error(`Recovered output "${item.location}" has no valid measured bounds.`);
-	}
+	const bbox = recoveredBBox(item, existing);
 	const kind = blockKindForItem(item);
-	const sourceImageConfidence =
-		sourceImage !== undefined
-			? {
-					composite: 1,
-					ocr: 1,
-					dictionary: 1,
-					garble: 1,
-					flagged: false,
-					reasons: [],
-				}
-			: undefined;
 	return {
 		id: existing?.id ?? `p${page}-recovery-${index + 1}`,
 		kind,
 		text,
 		bbox,
-		...(kind === 'heading'
-			? {
-					headingLevel:
-						item.headingLevel !== undefined &&
-						Number.isInteger(item.headingLevel) &&
-						item.headingLevel >= 1 &&
-						item.headingLevel <= 6
-							? item.headingLevel
-							: (existing?.headingLevel ?? 1),
-				}
-			: {}),
-		confidence: sourceImageConfidence ??
-			existing?.confidence ?? {
-				composite: 0,
-				ocr: 0,
-				dictionary: 0,
-				garble: 0,
-				flagged: true,
-				reasons: ['local-ocr-recovery:review-required'],
-			},
+		...(kind === 'heading' ? { headingLevel: recoveredHeadingLevel(item, existing) } : {}),
+		confidence: recoveredConfidence(sourceImage, existing),
 		...(sourceImage ? { sourceImage } : {}),
 		...(existing?.repairedByLlm !== undefined ? { repairedByLlm: existing.repairedByLlm } : {}),
 		...(existing?.glmOcrSuggestion !== undefined
 			? { glmOcrSuggestion: existing.glmOcrSuggestion }
 			: {}),
 	};
+}
+
+function groupCheckpointItemsByPage(input: CheckpointInput): Map<number, CheckpointOutputItem[]> {
+	const itemsByPage = new Map<number, CheckpointOutputItem[]>();
+	const locationPattern = /^pages\/page-(\d+)\.md#block-(\d+)$/;
+	for (const item of input.items) {
+		const locationPage = locationPattern.exec(item.location)?.[1];
+		const page = item.page ?? (locationPage ? Number(locationPage) : undefined);
+		if (page === undefined) continue;
+		const list = itemsByPage.get(page) ?? [];
+		list.push(item);
+		itemsByPage.set(page, list);
+	}
+	return itemsByPage;
+}
+
+function applyRecoveredPage(
+	bookDir: string,
+	page: PageDocument,
+	items: readonly CheckpointOutputItem[],
+): boolean {
+	if (items.length === 0) return false;
+	const pageNumber = page.frontmatter.page;
+	const byLocation = new Map(
+		page.blocks.map((block, index) => [
+			`pages/page-${String(pageNumber).padStart(4, '0')}.md#block-${index + 1}`,
+			block,
+		]),
+	);
+	const blocks = [...items]
+		.sort((a, b) => a.order - b.order)
+		.map((item, index) => recoveredBlock(item, byLocation.get(item.location), pageNumber, index));
+	if (JSON.stringify(blocks) === JSON.stringify(page.blocks)) return false;
+	const flaggedBlocks = blocks.filter(block => block.confidence.flagged).length;
+	const next: PageDocument = {
+		...page,
+		frontmatter: {
+			...page.frontmatter,
+			flaggedBlocks,
+			confidence:
+				blocks.length > 0 ? Math.min(...blocks.map(block => block.confidence.composite)) : 1,
+			status: flaggedBlocks > 0 ? 'needs-review' : 'clean',
+		},
+		blocks,
+	};
+	writePageFile(bookDir, next);
+	return true;
 }
 
 export function applyRecoveredCheckpointToWorkspace(
@@ -184,45 +243,13 @@ export function applyRecoveredCheckpointToWorkspace(
 		);
 	}
 	const docs = loadAllPageDocuments(bookDir);
-	const locationPattern = /^pages\/page-(\d+)\.md#block-(\d+)$/;
-	const itemsByPage = new Map<number, CheckpointOutputItem[]>();
-	for (const item of input.items) {
-		const locationPage = locationPattern.exec(item.location);
-		const page = item.page ?? (locationPage?.[1] ? Number(locationPage[1]) : undefined);
-		if (page === undefined) continue;
-		const list = itemsByPage.get(page) ?? [];
-		list.push(item);
-		itemsByPage.set(page, list);
-	}
+	const itemsByPage = groupCheckpointItemsByPage(input);
 
 	const changedPages: number[] = [];
 	for (const page of docs) {
-		const items = (itemsByPage.get(page.frontmatter.page) ?? []).sort((a, b) => a.order - b.order);
-		if (items.length === 0) continue;
-		const byLocation = new Map(
-			page.blocks.map((block, index) => [
-				`pages/page-${String(page.frontmatter.page).padStart(4, '0')}.md#block-${index + 1}`,
-				block,
-			]),
-		);
-		const blocks = items.map((item, index) =>
-			recoveredBlock(item, byLocation.get(item.location), page.frontmatter.page, index),
-		);
-		if (JSON.stringify(blocks) === JSON.stringify(page.blocks)) continue;
-		const flaggedBlocks = blocks.filter(block => block.confidence.flagged).length;
-		const next: PageDocument = {
-			...page,
-			frontmatter: {
-				...page.frontmatter,
-				flaggedBlocks,
-				confidence:
-					blocks.length > 0 ? Math.min(...blocks.map(block => block.confidence.composite)) : 1,
-				status: flaggedBlocks > 0 ? 'needs-review' : 'clean',
-			},
-			blocks,
-		};
-		writePageFile(bookDir, next);
-		changedPages.push(page.frontmatter.page);
+		if (applyRecoveredPage(bookDir, page, itemsByPage.get(page.frontmatter.page) ?? [])) {
+			changedPages.push(page.frontmatter.page);
+		}
 	}
 	if (changedPages.length > 0 && existsSync(resolveWorkspacePath(bookDir, 'book.json'))) {
 		syncManifestStats(bookDir);
@@ -372,29 +399,38 @@ function restoreBaselineReconciliation(
 	});
 }
 
-async function runRecoveryRefresh(
-	options: RecoveryRefreshOptions,
-): Promise<{ ok: true; pages: CoveragePage[] } | RefreshEvidenceFailure> {
-	const pageDigests = persistBaselineReconciliation(options);
-	const executor =
+function recoveryExecutorForRefresh(options: RecoveryRefreshOptions): LocalStrategyExecutor {
+	return (
 		options.options.recoveryExecutor ??
 		new LocalOcrRecoveryExecutor({
 			sourcePdf: options.sourcePdf,
 			...(options.options.dpi !== undefined ? { dpi: options.options.dpi } : {}),
 			language: options.bookLanguage,
-		});
-	const fallback =
-		options.options.fallback === false
-			? undefined
-			: (options.options.fallback ??
-				(existsSync(options.sourcePdf)
-					? new SourceImageFallbackHandler({
-							bookDir: options.bookDir,
-							sourcePdf: options.sourcePdf,
-							...(options.options.dpi !== undefined ? { dpi: options.options.dpi } : {}),
-							provider: createOcrProvider(options.ocrEngine),
-						})
-					: undefined));
+		})
+	);
+}
+
+function imageFallbackForRefresh(
+	options: RecoveryRefreshOptions,
+): ImageFallbackHandler | undefined {
+	const configured = options.options.fallback;
+	if (configured === false) return undefined;
+	if (configured) return configured;
+	if (!existsSync(options.sourcePdf)) return undefined;
+	return new SourceImageFallbackHandler({
+		bookDir: options.bookDir,
+		sourcePdf: options.sourcePdf,
+		...(options.options.dpi !== undefined ? { dpi: options.options.dpi } : {}),
+		provider: createOcrProvider(options.ocrEngine),
+	});
+}
+
+async function runRecoveryRefresh(
+	options: RecoveryRefreshOptions,
+): Promise<{ ok: true; pages: CoveragePage[] } | RefreshEvidenceFailure> {
+	const pageDigests = persistBaselineReconciliation(options);
+	const executor = recoveryExecutorForRefresh(options);
+	const fallback = imageFallbackForRefresh(options);
 	const recovery = await coordinateLocalRecovery({
 		checkpoint: 'transformation',
 		inventory: options.inventory,
@@ -426,14 +462,18 @@ async function runRecoveryRefresh(
 	const unresolvedWithoutSource = !existsSync(options.sourcePdf)
 		? recovery.regionReports.filter(report => report.requiresHumanApproval)
 		: [];
-	if (unresolvedWithoutSource.length > 0) {
-		const affectedPages = [...new Set(unresolvedWithoutSource.map(report => report.page))].join(
-			', ',
+	if (
+		unresolvedWithoutSource.length > 0 &&
+		!options.options.deferMissingSourceToPublicationPolicy
+	) {
+		const pages = [...new Set(unresolvedWithoutSource.map(report => report.page))].sort(
+			(a, b) => a - b,
 		);
+		const affectedPages = pages.join(', ');
 		return {
 			ok: false,
 			reason: 'source-unavailable',
-			details: `Source PDF is unavailable; page${unresolvedWithoutSource.length === 1 ? '' : 's'} ${affectedPages} cannot be rendered for source-image fallback.`,
+			details: `Source PDF is unavailable; page${pages.length === 1 ? '' : 's'} ${affectedPages} cannot be rendered for source-image fallback.`,
 		};
 	}
 	const pages = readCurrentCoveragePages(options.bookDir, options.manifest);

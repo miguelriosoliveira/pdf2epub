@@ -15,6 +15,7 @@ import {
 	type LocalStrategyExecutor,
 	MAX_LOCAL_STRATEGIES_PER_REGION,
 	SystemicRecoveryError,
+	verifyFallbackCrop,
 } from '../../src/coverage/recovery.ts';
 import { fingerprint, initializeCoverage, readCoveragePage } from '../../src/coverage/store.ts';
 
@@ -588,6 +589,39 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			status: 'rejected-invalid',
 		});
 		expect(resEmpty.regionReports[0]?.finalState).toBe('missing');
+	});
+
+	it('rejects a fallback crop that omits measured source marks', () => {
+		const inventory = makeTwoRegionPage1Inventory();
+		const target = inventory.regions[1];
+		const neighbor = inventory.regions[0];
+		if (!target || !neighbor) throw new Error('Expected two source regions.');
+		const source = {
+			...target,
+			marks: [
+				{
+					kind: 'underline' as const,
+					bbox: { x: 0.1, y: 0.63, width: 0.8, height: 0.02 },
+				},
+			],
+		};
+		const check = verifyFallbackCrop({
+			source,
+			replacement: {
+				asset: { src: 'fallbacks/clipped-mark.png', present: true },
+				bbox: source.bbox,
+			},
+			inventory: {
+				selectedPages: [1],
+				regions: [neighbor, source],
+			},
+			userModifiedRegionIds: new Set(),
+		});
+
+		expect(check).toMatchObject({
+			ok: false,
+			reason: expect.stringContaining('does not completely cover source region'),
+		});
 	});
 
 	it('protects user-edited neighbors, rejects neighbor-clobbering strategies, and continues independent pages on localized failure', async () => {

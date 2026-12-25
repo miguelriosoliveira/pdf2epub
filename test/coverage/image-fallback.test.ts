@@ -2,10 +2,17 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { applyRecoveredCheckpointToWorkspace } from '../../src/coverage/evidence.ts';
-import { SourceImageFallbackHandler } from '../../src/coverage/image-fallback.ts';
+import {
+	applyRecoveredCheckpointToWorkspace,
+	refreshWorkspaceEvidenceFromSource,
+} from '../../src/coverage/evidence.ts';
+import {
+	SourceImageFallbackHandler,
+	type SourceImageFallbackOptions,
+} from '../../src/coverage/image-fallback.ts';
 import {
 	type CheckpointInput,
+	persistReconciliationPages,
 	reconcileCheckpoint,
 	transformationInputFromWorkspace,
 } from '../../src/coverage/matcher.ts';
@@ -13,7 +20,9 @@ import {
 	parsePackagedEpub,
 	traceWorkspacePagesToPackagedChapters,
 } from '../../src/coverage/packaging.ts';
+import { COVERAGE_VERIFIER_VERSION, ENGINE_CAPABILITIES } from '../../src/coverage/provenance.ts';
 import type { FallbackHandoffRequest } from '../../src/coverage/recovery.ts';
+import { fingerprint, initializeCoverage, writeSourceInventory } from '../../src/coverage/store.ts';
 import { buildEpubFromWorkspace, stitchPagesAndGroupChapters } from '../../src/epub/builder.ts';
 import {
 	parsePageDocument,
@@ -132,14 +141,16 @@ describe('production source-image fallback', () => {
 		const bookDir = createTempDir();
 		const sourcePdf = join(bookDir, 'source.pdf');
 		writeFileSync(sourcePdf, 'source');
-		let renderedCrop: unknown;
+		let renderOptions:
+			| Parameters<SourceImageFallbackOptions['provider']['renderPageImage']>[0]
+			| undefined;
 		const handler = new SourceImageFallbackHandler({
 			bookDir,
 			sourcePdf,
 			dpi: 300,
 			provider: {
 				async renderPageImage(options) {
-					renderedCrop = options.crop;
+					renderOptions = options;
 					mkdirSync(dirname(options.outputPath), { recursive: true });
 					writeFileSync(options.outputPath, PNG_BYTES);
 					return options.outputPath;
@@ -150,7 +161,10 @@ describe('production source-image fallback', () => {
 
 		const replacement = await handler.requestFallback(fallbackRequest);
 
-		expect(renderedCrop).toEqual(fallbackRequest.bbox);
+		expect(renderOptions).toMatchObject({
+			crop: fallbackRequest.bbox,
+			cropPadding: false,
+		});
 		expect(replacement).toMatchObject({
 			bbox: fallbackRequest.bbox,
 			alt: `Source image fallback for ${fallbackRequest.kind} on page 7`,
@@ -214,6 +228,27 @@ describe('production source-image fallback', () => {
 		);
 	});
 
+	it('treats exhausted or read-only storage as a systemic fallback failure', async () => {
+		const bookDir = createTempDir();
+		const sourcePdf = join(bookDir, 'source.pdf');
+		writeFileSync(sourcePdf, 'source');
+		const handler = new SourceImageFallbackHandler({
+			bookDir,
+			sourcePdf,
+			provider: {
+				async renderPageImage() {
+					throw Object.assign(new Error('read-only filesystem'), { code: 'EROFS' });
+				},
+			},
+		});
+
+		await expect(handler.requestFallback(request())).rejects.toMatchObject({
+			name: 'SystemicRecoveryError',
+			code: 'EXHAUSTED_STORAGE',
+			originalCode: 'EROFS',
+		});
+	});
+
 	it('identifies the source page when rendering produces no usable asset', async () => {
 		const bookDir = createTempDir();
 		const sourcePdf = join(bookDir, 'source.pdf');
@@ -256,6 +291,280 @@ describe('production source-image fallback', () => {
 			name: 'Error',
 			message: expect.stringContaining('page 9'),
 		});
+	});
+
+	it('reconstructs grouped fallback evidence from a serialized workspace page', async () => {
+		const bookDir = createTempDir();
+		const sourcePdf = join(bookDir, 'source.pdf');
+		writeFileSync(sourcePdf, 'source');
+		const bbox = { x: 0, y: 0, width: 1, height: 1 };
+		const coveredRegionIds = ['equation-7', 'diagram-7'];
+		const fallbackRequest = request({
+			bbox,
+			contextBBox: bbox,
+			cropScope: 'page',
+			coveredRegionIds,
+		});
+		writePageFile(bookDir, {
+			frontmatter: {
+				page: 7,
+				status: 'needs-review',
+				confidence: 0.4,
+				flaggedBlocks: 1,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'p7-grouped',
+					kind: 'paragraph',
+					text: 'uncertain grouped content',
+					bbox,
+					confidence: {
+						composite: 0.4,
+						ocr: 0.4,
+						dictionary: 0.4,
+						garble: 0,
+						flagged: true,
+						reasons: ['group requires image fallback'],
+					},
+				},
+			],
+		});
+		const expectedInput = transformationInputFromWorkspace(bookDir, [7]);
+		const handler = new SourceImageFallbackHandler({
+			bookDir,
+			sourcePdf,
+			provider: {
+				async renderPageImage(options) {
+					mkdirSync(dirname(options.outputPath), { recursive: true });
+					writeFileSync(options.outputPath, PNG_BYTES);
+					return options.outputPath;
+				},
+			},
+		});
+		const replacement = await handler.requestFallback(fallbackRequest);
+		if (!replacement) throw new Error('Expected the fallback handler to render a replacement.');
+		const fallbackText =
+			replacement.alt ?? `Source image fallback for ${fallbackRequest.kind} on page 7`;
+		const fallbackItem: CheckpointInput['items'][number] = {
+			location: 'pages/page-0007.md#block-1',
+			page: 7,
+			order: 0,
+			kind: 'figure',
+			bbox: replacement.bbox,
+			bboxMeasured: true,
+			lines: [fallbackText],
+			text: fallbackText,
+			asset: {
+				src: replacement.asset.src,
+				present: replacement.asset.present,
+				...(replacement.asset.svgContent !== undefined
+					? { svgContent: replacement.asset.svgContent }
+					: {}),
+				...(replacement.asset.width !== undefined ? { widthPx: replacement.asset.width } : {}),
+				...(replacement.asset.height !== undefined ? { heightPx: replacement.asset.height } : {}),
+				sourceKind: fallbackRequest.kind,
+				fallbackReason: fallbackRequest.cause,
+				fallbackRegionIds: coveredRegionIds,
+			},
+		};
+
+		expect(
+			applyRecoveredCheckpointToWorkspace(bookDir, { items: [fallbackItem] }, expectedInput, [7]),
+		).toEqual([7]);
+		const serialized = readFileSync(join(bookDir, 'pages', 'page-0007.md'), 'utf8');
+		const parsed = parsePageDocument(serialized);
+		expect(parsed.blocks[0]?.sourceImage).toEqual({
+			kind: 'equation',
+			reason: fallbackRequest.cause,
+			regionIds: coveredRegionIds,
+		});
+
+		const reconstructed = transformationInputFromWorkspace(bookDir, [7]);
+		expect(reconstructed.items[0]?.asset?.fallbackRegionIds).toEqual(coveredRegionIds);
+		const reconciled = reconcileCheckpoint(
+			'transformation',
+			{
+				selectedPages: [7],
+				regions: [
+					{
+						id: 'equation-7',
+						page: 7,
+						order: 0,
+						kind: 'equation',
+						bbox: { x: 0.2, y: 0.3, width: 0.4, height: 0.12 },
+						lines: [],
+						relationships: [],
+					},
+					{
+						id: 'diagram-7',
+						page: 7,
+						order: 1,
+						kind: 'figure',
+						bbox: { x: 0.16, y: 0.55, width: 0.48, height: 0.25 },
+						lines: [],
+						relationships: [],
+					},
+				],
+			},
+			reconstructed,
+		);
+		expect(reconciled.regions.map(region => region.disposition.state)).toEqual([
+			'preserved',
+			'preserved',
+		]);
+		expect(reconciled.findings).toEqual([]);
+	});
+
+	it('reconciles grouped fallbacks end to end after refresh', async () => {
+		const bookDir = createTempDir();
+		const sourcePdf = join(bookDir, 'source.pdf');
+		writeFileSync(sourcePdf, 'synthetic source PDF');
+		const assetPath = 'figures/page-0007-figure-123.png';
+		const bbox = { x: 0.1, y: 0.2, width: 0.8, height: 0.6 };
+		const coveredRegionIds = ['equation-7', 'diagram-7'];
+		mkdirSync(join(bookDir, 'pages', 'figures'), { recursive: true });
+		writeFileSync(join(bookDir, 'pages', assetPath), PNG_BYTES);
+		writePageFile(bookDir, {
+			frontmatter: {
+				page: 7,
+				status: 'clean',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'p7-grouped',
+					kind: 'paragraph',
+					text: `![Source image fallback for equation on page 7](${assetPath})`,
+					bbox,
+					confidence: cleanConfidence(),
+					sourceImage: {
+						kind: 'equation',
+						reason: 'The grouped technical block could not be transcribed safely.',
+						regionIds: coveredRegionIds,
+					},
+				},
+			],
+		});
+		writeBookManifest(bookDir, {
+			title: 'Refreshed Fallback Book',
+			author: 'Test',
+			language: 'en',
+			sourcePdf,
+			totalPages: 7,
+			scannedPages: [7],
+			threshold: 0.82,
+			ocrEngine: 'mineru',
+			createdAt: new Date().toISOString(),
+			updatedAt: new Date().toISOString(),
+			stats: {
+				cleanPages: 1,
+				flaggedPages: 0,
+				reviewedPages: 0,
+				totalFlaggedBlocks: 0,
+			},
+		});
+		const manifest = {
+			version: 1 as const,
+			pdfSha256: fingerprint('synthetic source PDF'),
+			selectedPages: [7],
+			engine: 'mineru' as const,
+			engineVersion: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
+			configSha256: '1'.repeat(64),
+			verifierVersion: COVERAGE_VERIFIER_VERSION,
+		};
+		const inventory = {
+			selectedPages: [7],
+			regions: [
+				{
+					id: 'equation-7',
+					page: 7,
+					order: 0,
+					kind: 'equation' as const,
+					bbox: { x: 0.2, y: 0.3, width: 0.4, height: 0.12 },
+					lines: [],
+					relationships: [],
+				},
+				{
+					id: 'diagram-7',
+					page: 7,
+					order: 1,
+					kind: 'figure' as const,
+					bbox: { x: 0.16, y: 0.55, width: 0.48, height: 0.25 },
+					lines: [{ nativeText: 'A' }],
+					marks: [
+						{
+							kind: 'arrow' as const,
+							bbox: { x: 0.35, y: 0.6, width: 0.2, height: 0.03 },
+						},
+					],
+					relationships: [],
+				},
+			],
+		};
+		initializeCoverage(bookDir, manifest);
+		writeSourceInventory(bookDir, manifest, inventory);
+		persistReconciliationPages({
+			bookDir,
+			manifest,
+			result: reconcileCheckpoint(
+				'transformation',
+				inventory,
+				transformationInputFromWorkspace(bookDir, [7]),
+			),
+		});
+
+		let recoveryRuns = 0;
+		const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir, {
+			preferPersistedInventory: true,
+			recoveryExecutor: {
+				async runStrategy() {
+					recoveryRuns++;
+					return { observations: [] };
+				},
+			},
+		});
+
+		if (!refreshed.ok) throw new Error(`${refreshed.reason}: ${refreshed.details}`);
+		expect(recoveryRuns).toBe(0);
+		expect(refreshed.ok && refreshed.pages[0]?.regions).toMatchObject([
+			{
+				id: 'equation-7',
+				disposition: { state: 'preserved' },
+				outputs: [
+					{
+						assetPath,
+						fallbackReason: 'The grouped technical block could not be transcribed safely.',
+					},
+				],
+			},
+			{
+				id: 'diagram-7',
+				disposition: { state: 'preserved' },
+				outputs: [
+					{
+						assetPath,
+						fallbackReason: 'The grouped technical block could not be transcribed safely.',
+					},
+				],
+			},
+		]);
+		expect(transformationInputFromWorkspace(bookDir, [7]).items[0]?.asset).toMatchObject({
+			src: assetPath,
+			fallbackRegionIds: coveredRegionIds,
+		});
+
+		const epubPath = join(bookDir, 'refreshed-fallback.epub');
+		const built = await buildEpubFromWorkspace({ bookDir, outputPath: epubPath });
+		expect(existsSync(epubPath)).toBe(true);
+		expect(built.report.summary.preservedImageRegions).toBe(2);
+		expect(built.report.sections.imageRegions.map(region => region.regionId).sort()).toEqual(
+			[...coveredRegionIds].sort(),
+		);
 	});
 
 	it('round-trips measured fallback metadata and replaces only the affected workspace block', async () => {

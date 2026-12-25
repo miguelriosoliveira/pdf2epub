@@ -307,6 +307,7 @@ function planFallbackCrop(
 	const regionById = new Map(samePage.map(region => [region.id, region]));
 	let bbox = sourceBoundsForFallback(source);
 	const uncertainBoundary = source.ambiguous === true || source.uncertainClassification === true;
+	if (uncertainBoundary) bbox = widenBoundsForContext(bbox);
 	let expanded = true;
 	while (expanded) {
 		expanded = false;
@@ -338,7 +339,7 @@ function planFallbackCrop(
 	const changed = !bboxEquals(bbox, source.bbox) || covered.size > 1 || uncertainBoundary;
 	return {
 		bbox,
-		contextBBox: changed && !uncertainBoundary ? bbox : widenBoundsForContext(bbox),
+		contextBBox: changed ? { ...bbox } : widenBoundsForContext(bbox),
 		cropScope: changed ? 'logical-block' : 'region',
 		regions: samePage.filter(region => covered.has(region.id)),
 	};
@@ -356,6 +357,25 @@ function fullPageFallbackCrop(
 			region => region.page === source.page && region.excluded === undefined,
 		),
 	};
+}
+
+function fallbackCropPlans(
+	source: SourceRegionInput,
+	inventory: SourceInventoryInput,
+): PlannedFallbackCrop[] {
+	const primary = planFallbackCrop(source, inventory);
+	const plans = [primary];
+	if (primary.cropScope === 'region' && !bboxEquals(primary.contextBBox, primary.bbox)) {
+		plans.push({
+			...primary,
+			bbox: { ...primary.contextBBox },
+			contextBBox: { ...primary.contextBBox },
+			cropScope: 'logical-block',
+		});
+	}
+	const fullPage = fullPageFallbackCrop(source, inventory);
+	if (!bboxEquals(plans.at(-1)?.bbox ?? primary.bbox, fullPage.bbox)) plans.push(fullPage);
+	return plans;
 }
 
 /**
@@ -764,18 +784,13 @@ function spliceFallbackReplacement(options: {
 	const firstTarget = [...options.targetRegions].sort((a, b) =>
 		a.page !== b.page ? a.page - b.page : a.order - b.order,
 	)[0];
-	const insertIndex =
-		removedLocations.size > 0
-			? firstRemovedIndex === -1
-				? candidate.items.length
-				: firstRemovedIndex
-			: firstTarget
-				? insertionIndexForMissingRegion(
-						candidate.items,
-						sourcePositionsByLocation(options.currentVerified),
-						firstTarget,
-					)
-				: candidate.items.length;
+	const insertIndex = fallbackInsertionIndex({
+		items: candidate.items,
+		removedLocations,
+		firstRemovedIndex,
+		firstTarget,
+		currentVerified: options.currentVerified,
+	});
 	const kept = candidate.items.filter(item => !removedLocations.has(item.location));
 	const before = kept.slice(0, Math.min(insertIndex, kept.length));
 	const after = kept.slice(Math.min(insertIndex, kept.length));
@@ -790,6 +805,26 @@ function spliceFallbackReplacement(options: {
 		options.protectedItemDigests,
 	);
 	return preservationConflict ? spliceConflict(preservationConflict) : { ok: true, candidate };
+}
+
+function fallbackInsertionIndex(options: {
+	items: readonly CheckpointOutputItem[];
+	removedLocations: ReadonlySet<string>;
+	firstRemovedIndex: number;
+	firstTarget: SourceRegionInput | undefined;
+	currentVerified: VerifiedCheckpointResult;
+}): number {
+	if (options.removedLocations.size > 0) {
+		return options.firstRemovedIndex === -1 ? options.items.length : options.firstRemovedIndex;
+	}
+	if (options.firstTarget) {
+		return insertionIndexForMissingRegion(
+			options.items,
+			sourcePositionsByLocation(options.currentVerified),
+			options.firstTarget,
+		);
+	}
+	return options.items.length;
 }
 
 function outputLocationsUsedByOtherRegions(
@@ -1093,6 +1128,24 @@ function verifyCandidateReplacement(options: {
 	return { ok: true };
 }
 
+function maxFallbackCropArea(
+	cropScope: FallbackHandoffRequest['cropScope'],
+	requiredBounds: NormalizedBBox,
+	sourceBounds: NormalizedBBox,
+): number {
+	if (cropScope === 'page') return 1;
+	if (cropScope === 'logical-block') {
+		return Math.max(
+			bboxArea(widenBoundsForContext(requiredBounds, 0.08, 0.08)),
+			bboxArea(requiredBounds),
+		);
+	}
+	return Math.max(
+		bboxArea(widenBoundsForContext(sourceBounds, 0.08, 0.08)),
+		bboxArea(sourceBounds) * 3,
+	);
+}
+
 /**
  * Validate a fallback image crop returned by `ImageFallbackHandler` before accepting it.
  */
@@ -1130,7 +1183,7 @@ export function verifyFallbackCrop(options: {
 
 	const requiredCoverage = coveredRegions.length > 0 ? coveredRegions : [source];
 	const uncovered = requiredCoverage.find(
-		region => bboxContainment(region.bbox, replacement.bbox) < 1 - 1e-6,
+		region => bboxContainment(sourceBoundsForFallback(region), replacement.bbox) < 1 - 1e-6,
 	);
 	const containment = bboxContainment(source.bbox, replacement.bbox);
 	if (uncovered) {
@@ -1140,19 +1193,8 @@ export function verifyFallbackCrop(options: {
 		};
 	}
 
-	const requiredBounds = unionBBoxes(requiredCoverage.map(region => region.bbox));
-	const maxAllowedArea =
-		cropScope === 'page'
-			? 1
-			: cropScope === 'logical-block'
-				? Math.max(
-						bboxArea(widenBoundsForContext(requiredBounds, 0.08, 0.08)),
-						bboxArea(requiredBounds),
-					)
-				: Math.max(
-						bboxArea(widenBoundsForContext(source.bbox, 0.08, 0.08)),
-						bboxArea(source.bbox) * 3,
-					);
+	const requiredBounds = unionBBoxes(requiredCoverage.map(sourceBoundsForFallback));
+	const maxAllowedArea = maxFallbackCropArea(cropScope, requiredBounds, source.bbox);
 	if (bboxArea(replacement.bbox) > maxAllowedArea + 1e-6) {
 		return {
 			ok: false,
@@ -1731,18 +1773,14 @@ class LocalRecoveryCoordinator {
 
 	private persistedFallbackMeta(region: CoverageRegion): PreservedFallbackMeta | null {
 		if (region.disposition.state !== 'preserved') return null;
-		if (
-			region.kind === 'figure' &&
-			!region.disposition.evidence.startsWith('Verified fallback image crop ')
-		) {
-			return null;
-		}
 		const linked = this.input.items.find(item =>
 			region.outputs.some(output => output.location === item.location),
 		);
 		if (
 			linked?.kind !== 'figure' ||
 			linked.asset?.present !== true ||
+			linked.asset.sourceKind === undefined ||
+			!linked.asset.fallbackReason?.trim() ||
 			!linked.bbox ||
 			!isValidMeasuredBBox(linked.bbox)
 		) {
@@ -2146,20 +2184,7 @@ class LocalRecoveryCoordinator {
 					: 'Local retries exhausted; no image fallback handler configured',
 			};
 		}
-		const primary = planFallbackCrop(context.source, this.inventory);
-		const logical =
-			primary.cropScope === 'region'
-				? {
-						...primary,
-						bbox: { ...primary.contextBBox },
-						contextBBox: { ...primary.contextBBox },
-						cropScope: 'logical-block' as const,
-					}
-				: undefined;
-		const fullPage = fullPageFallbackCrop(context.source, this.inventory);
-		const plans = [primary];
-		if (logical && !bboxEquals(logical.bbox, primary.bbox)) plans.push(logical);
-		if (!bboxEquals(plans.at(-1)?.bbox ?? primary.bbox, fullPage.bbox)) plans.push(fullPage);
+		const plans = fallbackCropPlans(context.source, this.inventory);
 		let lastFailure = 'Fallback handler returned no replacement crop';
 		for (const plan of plans) {
 			const requested = await this.requestFallback(context, attempts, plan);
