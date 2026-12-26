@@ -7,6 +7,10 @@ Run project commands from this repository root. The canonical checks are
 provide `SONAR_TOKEN` for local scans; CI authenticates before using the same
 command.
 
+Agent governance commands are documented in `docs/agent-governance.md`.
+Use `pnpm agent:governance classify`, `verify-evidence`, and `baseline` to
+classify paths, reject stale evidence, and reproduce the confidence baseline.
+
 When reviewing a pull request, comment `@coderabbitai review`. A local
 `coderabbit review` is opportunistic: run it when the CLI and quota are
 available, and skip rate-limit or availability failures without blocking the

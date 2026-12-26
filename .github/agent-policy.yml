@@ -1,0 +1,30 @@
+version: 1
+defaultRisk: high
+rules:
+  - risk: low
+    paths:
+      - docs/**
+      - README.md
+      - ROADMAP.md
+      - GLOSSARY.md
+  - risk: medium
+    paths:
+      - test/**
+  - risk: high
+    paths:
+      - .github/**
+      - AGENTS.md
+      - src/**
+      - scripts/**
+      - swift/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig.json
+      - vitest.config.ts
+      - biome.json
+      - requirements-test.txt
+      - sonar-project.properties
+      - .sonar-config.json
+      - .coderabbit.yaml
+      - renovate.json

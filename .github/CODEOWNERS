@@ -1,0 +1,18 @@
+# Human-owned governance and high-risk implementation paths.
+* @miguelriosoliveira
+/.github/** @miguelriosoliveira
+/AGENTS.md @miguelriosoliveira
+/package.json @miguelriosoliveira
+/pnpm-lock.yaml @miguelriosoliveira
+/pnpm-workspace.yaml @miguelriosoliveira
+/tsconfig.json @miguelriosoliveira
+/vitest.config.ts @miguelriosoliveira
+/biome.json @miguelriosoliveira
+/requirements-test.txt @miguelriosoliveira
+/sonar-project.properties @miguelriosoliveira
+/.sonar-config.json @miguelriosoliveira
+/.coderabbit.yaml @miguelriosoliveira
+/renovate.json @miguelriosoliveira
+/src/** @miguelriosoliveira
+/scripts/** @miguelriosoliveira
+/swift/** @miguelriosoliveira

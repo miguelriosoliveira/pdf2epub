@@ -1,0 +1,167 @@
+version: 1
+tasks:
+  - id: pr-52-agent-plan
+    title: Document agent quality and trust plan
+    kind: documentation
+    changedPaths:
+      - docs/agent-quality-plan.md
+    functionalResult: passed
+    regressions: 0
+    criticalFindings: 0
+    ciOutcome: passed
+    humanInterventions: 1
+    elapsedMinutes: 179.07
+    costUsd: null
+    costReason: Historical agent cost was not instrumented for this pull request.
+    evidenceRef: https://github.com/miguelriosoliveira/pdf2epub/pull/52
+  - id: pr-51-source-image-fallback
+    title: Preserve uncertain content as source images
+    kind: feature
+    changedPaths:
+      - src/coverage/evidence.ts
+      - src/coverage/image-fallback.ts
+      - src/coverage/matcher.ts
+      - src/coverage/metrics.ts
+      - src/coverage/model.ts
+      - src/coverage/packaging.ts
+      - src/coverage/recovery.ts
+      - src/coverage/verifiers.ts
+      - src/epub/builder.ts
+      - src/markdown/page-serializer.ts
+      - src/nlp/figure-detector.ts
+      - src/ocr/provider.ts
+      - src/ocr/tesseract-provider.ts
+      - src/ocr/vision-provider.ts
+      - src/types/domain.ts
+      - swift/vision-ocr.swift
+      - test/coverage/image-fallback.test.ts
+      - test/coverage/matcher.test.ts
+      - test/coverage/packaging.test.ts
+      - test/coverage/recovery.test.ts
+      - test/coverage/verifiers.test.ts
+      - test/markdown/page-serializer.test.ts
+      - test/ocr/process-path-safety.test.ts
+    functionalResult: passed
+    regressions: 0
+    criticalFindings: 0
+    ciOutcome: passed
+    humanInterventions: 1
+    elapsedMinutes: 303.98
+    costUsd: null
+    costReason: Historical agent cost was not instrumented for this pull request.
+    evidenceRef: https://github.com/miguelriosoliveira/pdf2epub/pull/51
+  - id: pr-50-local-quality-gates
+    title: Enforce local quality gates
+    kind: governance
+    changedPaths:
+      - .github/workflows/ci.yaml
+      - .gitignore
+      - AGENTS.md
+      - package.json
+      - pnpm-lock.yaml
+      - sonar-project.properties
+      - vitest.config.ts
+    functionalResult: passed
+    regressions: 0
+    criticalFindings: 0
+    ciOutcome: passed
+    humanInterventions: 1
+    elapsedMinutes: 17.6
+    costUsd: null
+    costReason: Historical agent cost was not instrumented for this pull request.
+    evidenceRef: https://github.com/miguelriosoliveira/pdf2epub/pull/50
+  - id: pr-49-dependency-update
+    title: Update dependencies
+    kind: maintenance
+    changedPaths:
+      - .github/workflows/ci.yaml
+      - package.json
+      - pnpm-lock.yaml
+    functionalResult: passed
+    regressions: 0
+    criticalFindings: 0
+    ciOutcome: passed
+    humanInterventions: 1
+    elapsedMinutes: 204.4
+    costUsd: null
+    costReason: Historical agent cost was not instrumented for this pull request.
+    evidenceRef: https://github.com/miguelriosoliveira/pdf2epub/pull/49
+  - id: pr-44-remove-duplication
+    title: Remove Sonar duplication blocks
+    kind: maintenance
+    changedPaths:
+      - src/coverage/html-entities.ts
+      - src/coverage/matcher.ts
+      - src/coverage/packaging.ts
+      - src/coverage/provenance.ts
+      - src/coverage/verifiers.ts
+      - src/geometry.ts
+      - src/ocr/mineru-provider.ts
+      - test/coverage/shared-helpers.test.ts
+    functionalResult: passed
+    regressions: 0
+    criticalFindings: 0
+    ciOutcome: passed
+    humanInterventions: 1
+    elapsedMinutes: 7.08
+    costUsd: null
+    costReason: Historical agent cost was not instrumented for this pull request.
+    evidenceRef: https://github.com/miguelriosoliveira/pdf2epub/pull/44
+  - id: pr-43-recovery-coverage
+    title: Raise local OCR recovery coverage
+    kind: regression
+    changedPaths:
+      - test/coverage/local-ocr-recovery.test.ts
+    functionalResult: passed
+    regressions: 0
+    criticalFindings: 0
+    ciOutcome: passed
+    humanInterventions: 1
+    elapsedMinutes: 2.03
+    costUsd: null
+    costReason: Historical agent cost was not instrumented for this pull request.
+    evidenceRef: https://github.com/miguelriosoliveira/pdf2epub/pull/43
+  - id: pr-42-coderabbit-status
+    title: Suppress CodeRabbit review status comments
+    kind: maintenance
+    changedPaths:
+      - .coderabbit.yaml
+    functionalResult: passed
+    regressions: 0
+    criticalFindings: 0
+    ciOutcome: passed
+    humanInterventions: 1
+    elapsedMinutes: 4.35
+    costUsd: null
+    costReason: Historical agent cost was not instrumented for this pull request.
+    evidenceRef: https://github.com/miguelriosoliveira/pdf2epub/pull/42
+  - id: pr-41-sonar-hardening
+    title: Configure Sonar coverage and harden ratings
+    kind: governance
+    changedPaths:
+      - .github/workflows/ci.yaml
+      - .sonar-config.json
+      - package.json
+      - sonar-project.properties
+      - src/coverage/layout-context.ts
+      - src/coverage/provenance.ts
+      - src/coverage/store.ts
+      - src/llm/repair.ts
+      - src/markdown/page-serializer.ts
+      - src/nlp/layout-reconstructor.ts
+      - src/ocr/alternative-ocr.ts
+      - src/ocr/local-runner.ts
+      - src/ocr/mineru-provider.ts
+      - src/ocr/tesseract-provider.ts
+      - src/web/server.ts
+      - src/workspace-path.ts
+      - test/ocr/process-path-safety.test.ts
+    functionalResult: passed
+    regressions: 0
+    criticalFindings: 0
+    ciOutcome: passed
+    humanInterventions: 1
+    elapsedMinutes: 22.33
+    costUsd: null
+    costReason: Historical agent cost was not instrumented for this pull request.
+    evidenceRef: https://github.com/miguelriosoliveira/pdf2epub/pull/41

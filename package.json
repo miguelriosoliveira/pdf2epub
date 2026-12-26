@@ -24,6 +24,7 @@
 		"test:python": "python3 -m coverage run --branch --source=scripts -m unittest discover -s test/python -p 'test_*.py' && python3 -m coverage report --fail-under=21 && python3 -m coverage xml -o coverage-python.xml",
 		"sonar:scan": "sonar-scanner-npm",
 		"eval:coverage": "node ./scripts/eval-coverage.ts",
+		"agent:governance": "node ./scripts/agent-governance.ts",
 		"prepare": "husky"
 	},
 	"dependencies": {

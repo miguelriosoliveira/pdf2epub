@@ -1,0 +1,62 @@
+name: Agent governance
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  classify-agent-risk:
+    name: Classify agent risk
+    runs-on: ubuntu-latest
+    outputs:
+      risk: ${{ steps.classify.outputs.risk }}
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install trusted dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Read changed paths from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate \
+            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
+            --slurp \
+            --jq 'add | map(.filename)' > agent-changed-paths.json
+
+      - name: Classify changed paths
+        id: classify
+        run: |
+          pnpm agent:governance classify-paths \
+            --paths-file agent-changed-paths.json > agent-risk.json
+          cat agent-risk.json
+          risk="$(node -e "const fs = require('node:fs'); process.stdout.write(JSON.parse(fs.readFileSync('agent-risk.json', 'utf8')).risk)")"
+          printf 'risk=%s\n' "$risk" >> "$GITHUB_OUTPUT"
+
+  agent-governance:
+    name: Agent governance
+    needs: classify-agent-risk
+    runs-on: ubuntu-latest
+    environment:
+      name: agent-governance-review
+    steps:
+      - name: Record classified risk
+        run: echo "Human approval recorded for ${{ needs.classify-agent-risk.outputs.risk }} risk"
