@@ -82,6 +82,7 @@ describe('OCR process and path safety', () => {
 				outputPath,
 				dpi: 300,
 				crop: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
+				trimWhitespace: true,
 				cropPadding: false,
 			});
 
@@ -90,7 +91,10 @@ describe('OCR process and path safety', () => {
 				command: 'pdftoppm',
 				args: expect.arrayContaining(['-f', '3', '-l', '3', '-singlefile']),
 			});
-			expect(readFileSync(outputPath).subarray(0, 8)).toEqual(png.subarray(0, 8));
+			const output = readFileSync(outputPath);
+			expect(output.subarray(0, 8)).toEqual(png.subarray(0, 8));
+			expect(output.readUInt32BE(16)).toBe(25);
+			expect(output.readUInt32BE(20)).toBe(25);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
