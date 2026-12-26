@@ -75,17 +75,17 @@ function readAnnotationContent(
 	start: number,
 	close: RegExp,
 	allowUnclosedAtEnd = false,
-): { content: string; nextIndex: number } {
+): { content: string; nextIndex: number; closed: boolean } {
 	const innerLines: string[] = [];
 	for (let index = start; index < lines.length; index += 1) {
 		const candidate = lines[index] ?? '';
 		if (close.test(candidate.trim())) {
-			return { content: innerLines.join('\n').trim(), nextIndex: index + 1 };
+			return { content: innerLines.join('\n').trim(), nextIndex: index + 1, closed: true };
 		}
 		innerLines.push(candidate);
 	}
 	if (allowUnclosedAtEnd) {
-		return { content: innerLines.join('\n').trim(), nextIndex: lines.length };
+		return { content: innerLines.join('\n').trim(), nextIndex: lines.length, closed: false };
 	}
 	throw new Error('Markdown annotation is missing its closing marker.');
 }
@@ -367,6 +367,39 @@ function parseSourceImageBlock(
 	});
 }
 
+function malformedSourceImageBlock(
+	rawContent: string,
+	fallbackId: string,
+	attrs: Record<string, string>,
+	error: unknown,
+): TextBlock {
+	const base = parseTextContentToBlock(
+		rawContent || '[Malformed source-image annotation: missing content]',
+		fallbackId,
+	);
+	let bbox = base.bbox;
+	try {
+		if (attrs.bbox) bbox = parseBBox(attrs.bbox);
+	} catch {
+		// Keep the parser placeholder when malformed metadata also invalidates the bounds.
+	}
+	const detail = error instanceof Error ? error.message : String(error);
+	return {
+		...base,
+		...(attrs.id ? { id: attrs.id } : {}),
+		kind: 'paragraph',
+		bbox,
+		confidence: {
+			composite: 0,
+			ocr: 0,
+			dictionary: 0,
+			garble: 0,
+			flagged: true,
+			reasons: [`malformed-source-image:${detail}`],
+		},
+	};
+}
+
 function isMarkdownTable(markdown: string): boolean {
 	if (/^<table>[\s\S]*<\/table>$/.test(markdown)) return true;
 	const lines = markdown.split(/\r?\n/).map(line => line.trim());
@@ -433,14 +466,28 @@ export function parsePageDocument(markdown: string): PageDocument {
 
 		const sourceImageOpen = parseAnnotation(currentLine, '@source-image');
 		if (sourceImageOpen !== undefined) {
-			const attrs = parseStrictAttributes(sourceImageOpen);
-			const annotated = readAnnotationContent(lines, index + 1, SOURCE_IMAGE_CLOSE_REGEX);
+			let attrs = parseAttributes(sourceImageOpen);
+			let metadataError: unknown;
+			try {
+				attrs = parseStrictAttributes(sourceImageOpen);
+			} catch (error) {
+				metadataError = error;
+			}
+			const annotated = readAnnotationContent(lines, index + 1, SOURCE_IMAGE_CLOSE_REGEX, true);
 			index = annotated.nextIndex;
 			const { content } = annotated;
-			if (content) {
+			try {
+				if (metadataError) throw metadataError;
+				if (!annotated.closed) {
+					throw new Error('Source-image annotation is missing its closing marker.');
+				}
 				blocks.push(parseSourceImageBlock(content, `p${frontmatter.page}-b${blockCounter}`, attrs));
-				blockCounter += 1;
+			} catch (error) {
+				blocks.push(
+					malformedSourceImageBlock(content, `p${frontmatter.page}-b${blockCounter}`, attrs, error),
+				);
 			}
+			blockCounter += 1;
 			continue;
 		}
 
