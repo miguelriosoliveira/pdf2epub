@@ -50,6 +50,40 @@ código, policy, lockfile ou scripts do PR. Assim, alterar o classificador,
 `agent-policy.yml` ou o próprio workflow na proposta não muda o gate que avalia
 a proposta.
 
+Repositórios públicos precisam permitir `pull_request_target` explicitamente
+por uma política de Actions. A política efetiva deve atingir apenas
+`.github/workflows/agent-governance.yaml` e liberar somente esse evento:
+
+```bash
+gh api --method POST \
+  repos/miguelriosoliveira/pdf2epub/actions/policies \
+  -H "X-GitHub-Api-Version: 2026-03-10" \
+  --input - <<'JSON'
+{
+  "name": "main agent governance event",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [".github/workflows/agent-governance.yaml"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": ["pull_request_target"]
+      }
+    }
+  ]
+}
+JSON
+```
+
+O canário de uma mudança de governança deve alterar apenas um path em `docs/**`.
+Ele precisa classificar como `low`, aguardar a aprovação do Environment e
+concluir com os SHAs de head e base ainda idênticos aos revistos.
+
 ## Evidência vinculada a SHAs
 
 Uma evidência tem esta forma:
