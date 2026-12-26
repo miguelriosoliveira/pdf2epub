@@ -60,7 +60,7 @@ describe('agent verification evidence', () => {
 		expect(() =>
 			parseVerificationEvidence({
 				...EVIDENCE,
-				checks: [{ name: 'lint', status: 'failed' }],
+				checks: [...EVIDENCE.checks, { name: 'additional-review', status: 'failed' }],
 			}),
 		).toThrow(/eligible-for-shadow/u);
 

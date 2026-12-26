@@ -97,6 +97,10 @@ describe('checked-in agent governance fixtures', () => {
 			ruleset.rules.find(rule => rule.type === 'required_deployments')?.parameters
 				?.required_deployment_environments ?? [];
 		const defaultBranchExpression = ['$', '{{ github.event.repository.default_branch }}'].join('');
+		const workflowText = readFileSync(
+			resolve(ROOT, '.github/workflows/agent-governance.yaml'),
+			'utf8',
+		);
 
 		expect(codeOwners.split('\n')).toContain('* @miguelriosoliveira');
 		expect(contexts).toEqual(['ci', 'macOS Vision integration', 'Agent governance']);
@@ -114,6 +118,10 @@ describe('checked-in agent governance fixtures', () => {
 			needs: 'classify-agent-risk',
 			environment: { name: 'agent-governance-review' },
 		});
+		expect(workflowText).toContain('--slurp');
+		expect(workflowText).toContain('previous_filename');
+		expect(workflowText).toContain('EXPECTED_HEAD_SHA');
+		expect(workflowText).toContain('EXPECTED_BASE_SHA');
 		expect(requiredDeployments).toEqual(['agent-governance-review']);
 		expect(environments['agent-governance-review']?.can_admins_bypass).toBe(false);
 		expect(environments['agent-governance-review']?.reviewers).toEqual([

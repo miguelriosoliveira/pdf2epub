@@ -28,6 +28,19 @@ function runGit(args: string[]): string {
 	return execFileSync('git', args, { encoding: 'utf8' }).trim();
 }
 
+function changedPathsForRefs(baseRef: string, headRef: string): string[] {
+	return execFileSync('git', [
+		'diff',
+		'--name-only',
+		'-z',
+		'--no-renames',
+		`${baseRef}...${headRef}`,
+	])
+		.toString('utf8')
+		.split('\0')
+		.filter(Boolean);
+}
+
 function readPolicyFromRef(ref: string): {
 	path: string;
 	raw: Uint8Array;
@@ -40,9 +53,7 @@ function readPolicyFromRef(ref: string): {
 function currentState(baseRef: string, headRef: string) {
 	const { raw } = readPolicyFromRef(headRef);
 	const policy = parseAgentRiskPolicy(parse(raw.toString('utf8')));
-	const changedPaths = runGit(['diff', '--name-only', `${baseRef}...${headRef}`])
-		.split('\n')
-		.filter(Boolean);
+	const changedPaths = changedPathsForRefs(baseRef, headRef);
 	return {
 		policy,
 		changedPaths,

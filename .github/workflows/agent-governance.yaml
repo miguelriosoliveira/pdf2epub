@@ -14,6 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       risk: ${{ steps.classify.outputs.risk }}
+      head-sha: ${{ steps.classify.outputs.head-sha }}
+      base-sha: ${{ steps.classify.outputs.base-sha }}
+      policy-sha: ${{ steps.classify.outputs.policy-sha }}
     steps:
       - name: Checkout trusted default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,11 +39,30 @@ jobs:
       - name: Read changed paths from GitHub
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
           gh api --paginate \
             "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --slurp \
-            --jq 'add | map(.filename)' > agent-changed-paths.json
+            > agent-changed-pages.json
+          node -e "
+            const fs = require('node:fs');
+            const pages = JSON.parse(fs.readFileSync('agent-changed-pages.json', 'utf8'));
+            const files = pages.flat();
+            const expected = Number(process.env.EXPECTED_FILES);
+            if (files.length !== expected) {
+              throw new Error('Expected ' + expected + ' changed files, received ' + files.length);
+            }
+            const paths = [...new Set(files.flatMap(file => [
+              file.filename,
+              ...(file.previous_filename ? [file.previous_filename] : []),
+            ]))];
+            fs.writeFileSync('agent-changed-paths.json', JSON.stringify(paths));
+          "
+          current_head="$(gh api \
+            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}" \
+            --jq '.head.sha')"
+          test "$current_head" = "${{ github.event.pull_request.head.sha }}"
 
       - name: Classify changed paths
         id: classify
@@ -49,7 +71,11 @@ jobs:
             --paths-file agent-changed-paths.json > agent-risk.json
           cat agent-risk.json
           risk="$(node -e "const fs = require('node:fs'); process.stdout.write(JSON.parse(fs.readFileSync('agent-risk.json', 'utf8')).risk)")"
+          policy_sha="$(shasum -a 256 .github/agent-policy.yml | cut -d ' ' -f 1)"
           printf 'risk=%s\n' "$risk" >> "$GITHUB_OUTPUT"
+          printf 'head-sha=%s\n' "${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          printf 'base-sha=%s\n' "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+          printf 'policy-sha=%s\n' "$policy_sha" >> "$GITHUB_OUTPUT"
 
   agent-governance:
     name: Agent governance
@@ -58,5 +84,17 @@ jobs:
     environment:
       name: agent-governance-review
     steps:
-      - name: Record classified risk
-        run: echo "Human approval recorded for ${{ needs.classify-agent-risk.outputs.risk }} risk"
+      - name: Verify approved revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ needs.classify-agent-risk.outputs.head-sha }}
+          EXPECTED_BASE_SHA: ${{ needs.classify-agent-risk.outputs.base-sha }}
+        run: |
+          current="$(gh api \
+            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}" \
+            --jq '{head: .head.sha, base: .base.sha}')"
+          current_head="$(printf '%s' "$current" | node -e "const fs = require('node:fs'); process.stdout.write(JSON.parse(fs.readFileSync(0, 'utf8')).head)")"
+          current_base="$(printf '%s' "$current" | node -e "const fs = require('node:fs'); process.stdout.write(JSON.parse(fs.readFileSync(0, 'utf8')).base)")"
+          test "$current_head" = "$EXPECTED_HEAD_SHA"
+          test "$current_base" = "$EXPECTED_BASE_SHA"
+          echo "Human approval recorded for ${{ needs.classify-agent-risk.outputs.risk }} risk at $EXPECTED_HEAD_SHA using policy ${{ needs.classify-agent-risk.outputs.policy-sha }}"
