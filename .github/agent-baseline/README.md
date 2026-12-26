@@ -24,3 +24,7 @@ pnpm agent:governance baseline \
 
 The generated report is a first observation, not an authorization to merge.
 Only a future policy or reviewed shadow period can promote a task class.
+
+When adding future observations, record a numeric `costUsd` whenever usage data
+exists. Otherwise keep it `null` and state the reason; never substitute zero for
+an unknown cost.
