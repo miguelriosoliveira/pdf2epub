@@ -1,0 +1,26 @@
+# Agent confidence baseline
+
+`tasks.yml` is the versioned input for the first confidence baseline. It records
+eight recent pull requests across documentation, features, maintenance,
+regression, dependency, testing and governance work.
+
+The initial values are intentionally conservative:
+
+- regressions mean known post-merge regressions observed when the baseline was
+  captured;
+- critical findings mean unresolved critical findings at merge;
+- human interventions currently count the explicit human merge as one;
+- cost remains `null` with a required `costReason` because historical agent cost
+  was not instrumented;
+- `evidenceRef` points to the source PR.
+
+Generate the report without timestamps or environmental output:
+
+```bash
+pnpm agent:governance baseline \
+  --input .github/agent-baseline/tasks.yml \
+  --output .github/agent-baseline/report.json
+```
+
+The generated report is a first observation, not an authorization to merge.
+Only a future policy or reviewed shadow period can promote a task class.
