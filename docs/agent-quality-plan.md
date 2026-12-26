@@ -16,7 +16,10 @@ Este plano trata de agentes que alteram o código do repositório. A qualidade d
 Já existem boas fundações que devem ser mantidas:
 
 - [`AGENTS.md`](../AGENTS.md) define os checks canônicos (`pnpm lint:check`, `pnpm typecheck` e `pnpm test:cov`), o uso do Sonar e um ciclo de revisão/fix com limite explícito.
-- [CI](../.github/workflows/ci.yaml) executa lint, typecheck, cobertura e Sonar no Ubuntu, além da suíte de integração do Apple Vision no macOS.
+- [CI](../.github/workflows/ci.yaml) executa lint, typecheck, cobertura e Sonar
+  no Ubuntu, além da suíte de integração do Apple Vision no macOS. A
+  autenticação e o scan do Sonar são pulados em PRs vindos de forks, devido aos
+  secrets indisponíveis nesses runs.
 - [`refine-user-story`](../.agents/skills/refine-user-story/SKILL.md) já orienta o agente a inspecionar issue, comentários, código e testes antes de fechar escopo, critérios de aceitação e decomposição.
 - [`docs/source-coverage.md`](source-coverage.md) já estabelece um padrão forte para o produto: inventário independente, reconciliação nos dois sentidos, injeção de falhas, fixtures offline e avaliação real separada.
 - [`docs/fidelity-review.md`](fidelity-review.md) registra revisões contra o PDF original e deixa explícitas as limitações de amostras e de páginas classificadas como `clean`.
@@ -56,7 +59,15 @@ A hierarquia de confiança apresentada por Lauren pode ser traduzida para este p
 
 A orientação é gastar a maior parte do esforço nas primeiras camadas. Um agente sempre poderá ignorar uma instrução; não poderá ignorar um tipo que não compila ou um teste obrigatório que falha.
 
-**Aplicação ao pdf2epub:** use os contratos de cobertura/publicação e os limites entre OCR, workspace, revisão e empacotamento como fronteiras explícitas. Preserve a distinção entre confiança do OCR, cobertura da fonte, revisão humana e qualidade do EPUB. Uma página `clean` não equivale a uma transcrição perfeita, e `--allow-unreviewed` produz um draft, não uma comprovação de qualidade.
+**Aplicação ao pdf2epub:** use os contratos de cobertura/publicação e os limites
+entre OCR, workspace, revisão e empacotamento como fronteiras explícitas.
+Preserve a distinção entre confiança do OCR, cobertura da fonte, revisão
+humana e qualidade do EPUB. Uma página `clean` não equivale a uma transcrição
+perfeita. Em workspaces com coverage, `--allow-unreviewed` não ignora páginas
+que precisam de revisão; exportações incompletas exigem `--draft`, que marca o
+resultado e adiciona avisos acessíveis. Em workspaces legados,
+`--allow-unreviewed` ainda permite a exportação, mas a política não marca o
+resultado como draft: ele permanece `legacy-unverified`.
 
 ### 2.2 Feche loops com evidência e com poder de veto
 
