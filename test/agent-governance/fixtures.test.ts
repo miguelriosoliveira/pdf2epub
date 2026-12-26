@@ -106,7 +106,7 @@ describe('checked-in agent governance fixtures', () => {
 		expect(contexts).toEqual(['ci', 'macOS Vision integration', 'Agent governance']);
 		expect(ruleset.bypass_actors).toEqual([]);
 		expect(workflow.on.pull_request_target).toBeDefined();
-		expect(workflow.jobs['classify-agent-risk']?.steps?.[0]).toMatchObject({
+		expect(workflow.jobs.classify_agent_risk?.steps?.[0]).toMatchObject({
 			uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
 			with: {
 				ref: defaultBranchExpression,
@@ -115,7 +115,7 @@ describe('checked-in agent governance fixtures', () => {
 		});
 		expect(workflow.jobs['agent-governance']).toMatchObject({
 			name: 'Agent governance',
-			needs: 'classify-agent-risk',
+			needs: 'classify_agent_risk',
 			environment: { name: 'agent-governance-review' },
 		});
 		expect(workflowText).toContain('--slurp');

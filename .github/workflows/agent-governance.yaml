@@ -9,14 +9,14 @@ permissions:
   pull-requests: read
 
 jobs:
-  classify-agent-risk:
+  classify_agent_risk:
     name: Classify agent risk
     runs-on: ubuntu-latest
     outputs:
       risk: ${{ steps.classify.outputs.risk }}
-      head-sha: ${{ steps.classify.outputs.head-sha }}
-      base-sha: ${{ steps.classify.outputs.base-sha }}
-      policy-sha: ${{ steps.classify.outputs.policy-sha }}
+      head_sha: ${{ steps.classify.outputs.head_sha }}
+      base_sha: ${{ steps.classify.outputs.base_sha }}
+      policy_sha: ${{ steps.classify.outputs.policy_sha }}
     steps:
       - name: Checkout trusted default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,13 +73,13 @@ jobs:
           risk="$(node -e "const fs = require('node:fs'); process.stdout.write(JSON.parse(fs.readFileSync('agent-risk.json', 'utf8')).risk)")"
           policy_sha="$(shasum -a 256 .github/agent-policy.yml | cut -d ' ' -f 1)"
           printf 'risk=%s\n' "$risk" >> "$GITHUB_OUTPUT"
-          printf 'head-sha=%s\n' "${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
-          printf 'base-sha=%s\n' "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-          printf 'policy-sha=%s\n' "$policy_sha" >> "$GITHUB_OUTPUT"
+          printf 'head_sha=%s\n' "${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          printf 'base_sha=%s\n' "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+          printf 'policy_sha=%s\n' "$policy_sha" >> "$GITHUB_OUTPUT"
 
   agent-governance:
     name: Agent governance
-    needs: classify-agent-risk
+    needs: classify_agent_risk
     runs-on: ubuntu-latest
     environment:
       name: agent-governance-review
@@ -87,8 +87,8 @@ jobs:
       - name: Verify approved revision
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_HEAD_SHA: ${{ needs.classify-agent-risk.outputs.head-sha }}
-          EXPECTED_BASE_SHA: ${{ needs.classify-agent-risk.outputs.base-sha }}
+          EXPECTED_HEAD_SHA: ${{ needs.classify_agent_risk.outputs.head_sha }}
+          EXPECTED_BASE_SHA: ${{ needs.classify_agent_risk.outputs.base_sha }}
         run: |
           current="$(gh api \
             "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}" \
@@ -97,4 +97,4 @@ jobs:
           current_base="$(printf '%s' "$current" | node -e "const fs = require('node:fs'); process.stdout.write(JSON.parse(fs.readFileSync(0, 'utf8')).base)")"
           test "$current_head" = "$EXPECTED_HEAD_SHA"
           test "$current_base" = "$EXPECTED_BASE_SHA"
-          echo "Human approval recorded for ${{ needs.classify-agent-risk.outputs.risk }} risk at $EXPECTED_HEAD_SHA using policy ${{ needs.classify-agent-risk.outputs.policy-sha }}"
+          echo "Human approval recorded for ${{ needs.classify_agent_risk.outputs.risk }} risk at $EXPECTED_HEAD_SHA using policy ${{ needs.classify_agent_risk.outputs.policy_sha }}"
