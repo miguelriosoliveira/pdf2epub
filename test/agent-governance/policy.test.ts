@@ -43,6 +43,17 @@ describe('agent risk classification', () => {
 		});
 	});
 
+	it('keeps recursive directory matches separate from similarly prefixed files', () => {
+		expect(classifyChangedPaths(POLICY, ['docs/guide.md', 'docs-build.ts'])).toEqual({
+			risk: 'medium',
+			paths: [
+				{ path: 'docs/guide.md', risk: 'low' },
+				{ path: 'docs-build.ts', risk: 'medium' },
+			],
+			reasons: ['used default medium risk for docs-build.ts'],
+		});
+	});
+
 	it('always treats changes to its own policy as high risk', () => {
 		const permissivePolicy: AgentRiskPolicy = {
 			version: 1,
@@ -68,17 +79,18 @@ describe('agent risk classification', () => {
 	});
 
 	it('preserves ambiguous Git filenames instead of normalizing them', () => {
-		const paths = parseAgentChangedPaths(['\\nREADME.md', ' trailing-space.txt ']);
+		const newlinePath = `${String.fromCharCode(10)}README.md`;
+		const paths = parseAgentChangedPaths([newlinePath, ' trailing-space.txt ']);
 
-		expect(paths).toEqual(['\\nREADME.md', ' trailing-space.txt ']);
+		expect(paths).toEqual([newlinePath, ' trailing-space.txt ']);
 		expect(classifyChangedPaths(POLICY, paths)).toEqual({
 			risk: 'medium',
 			paths: [
-				{ path: '\\nREADME.md', risk: 'medium' },
+				{ path: newlinePath, risk: 'medium' },
 				{ path: ' trailing-space.txt ', risk: 'medium' },
 			],
 			reasons: [
-				'used default medium risk for \\nREADME.md',
+				`used default medium risk for ${newlinePath}`,
 				'used default medium risk for  trailing-space.txt ',
 			],
 		});

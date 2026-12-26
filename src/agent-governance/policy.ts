@@ -79,7 +79,7 @@ export function parseAgentChangedPaths(value: unknown): string[] {
 
 function pathMatchesPattern(path: string, pattern: string): boolean {
 	if (pattern.endsWith('/**')) {
-		return path.startsWith(pattern.slice(0, -3));
+		return path.startsWith(pattern.slice(0, -2));
 	}
 	if (pattern.endsWith('/*')) {
 		const prefix = pattern.slice(0, -1);
