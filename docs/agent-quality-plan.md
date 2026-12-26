@@ -25,6 +25,21 @@ Há, porém, uma distinção importante: o comando `pnpm run eval:coverage` aval
 
 A proposta é aproveitar essas fundações, não substituí-las por mais documentação.
 
+Há também lacunas concretas de governança e estrutura:
+
+- em 26 de dezembro de 2026, `main` não tinha branch protection nem
+  repository rules; auto-merge estava desabilitado;
+- a suíte TS tinha 57 módulos em `src` e passava 362 testes, além de um teste
+  pulado; a qualificação determinística de coverage detectava 36/36 falhas
+  injetadas sem miss crítico observado nos dois fixtures;
+- a maior concentração está em `src/coverage/`: `matcher.ts` (~3.759 linhas),
+  `verifiers.ts` (~2.898), `recovery.ts` (~2.500), `packaging.ts` (~2.085) e
+  `provenance.ts` (~2.081). Muitos callers conhecem detalhes desses módulos;
+- o PR #51 chegou ao merge com 3.334 adições, 18 revisões e quatro comentários,
+  apesar de todos os checks estarem verdes. Isso mostra que CI verde não
+  substitui um fluxo de mudança pequena, revisável e vinculada à versão atual do
+  patch.
+
 ## 2. Princípios de engenharia para confiança
 
 ### 2.1 Invista primeiro nas camadas determinísticas
@@ -43,7 +58,32 @@ A orientação é gastar a maior parte do esforço nas primeiras camadas. Um age
 
 **Aplicação ao pdf2epub:** use os contratos de cobertura/publicação e os limites entre OCR, workspace, revisão e empacotamento como fronteiras explícitas. Preserve a distinção entre confiança do OCR, cobertura da fonte, revisão humana e qualidade do EPUB. Uma página `clean` não equivale a uma transcrição perfeita, e `--allow-unreviewed` produz um draft, não uma comprovação de qualidade.
 
-### 2.2 Projete o codebase para agentes que chegam sem memória
+### 2.2 Feche loops com evidência e com poder de veto
+
+Lauren usa a analogia da cozinha de café da manhã em _High Output Management_:
+o passo limitante determina a saída da linha inteira. Para agentes, esse passo é
+frequentemente reproduzir e verificar, não gerar código. Paralelismo sem
+verificação apenas aumenta a quantidade de mudanças que alguém precisa revisar
+e descartar.
+
+Cada etapa do loop — triagem, reprodução, implementação, verificação e revisão —
+deve produzir evidência verificável e poder parar a linha cedo. "Não consegui
+reproduzir", "o risco é maior que o benefício" e "a mudança não é segura para
+auto-merge" são resultados válidos, não falhas de produtividade.
+
+Exija evidências proporcionais ao tipo de mudança:
+
+- teste que falha antes e passa depois;
+- execução real de CLI, servidor ou UI;
+- screenshot/vídeo quando a percepção visual ou a interação for relevante;
+- diff, trace, perfil ou relatório do artefato quando a causa for desempenho,
+  memória ou empacotamento;
+- head SHA e base SHA associados ao resultado.
+
+Um resumo plausível não substitui esses artefatos. Se o head ou a base mudam,
+invalide a evidência de revisão e verificação anterior.
+
+### 2.3 Projete o codebase para agentes que chegam sem memória
 
 O agente deve conseguir responder rapidamente:
 
@@ -62,9 +102,23 @@ Ao corrigir uma falha recorrente, aplique esta ordem:
 3. Se depender de julgamento contextual, adicione ou ajuste uma skill.
 4. Use revisão humana para o que sobrar.
 
-Isso é *shift left*: mover a descoberta do erro para a etapa mais cedo, barata e repetível possível.
+Isso é _shift left_: mover a descoberta do erro para a etapa mais cedo, barata
+e repetível possível.
 
-### 2.3 Trate skills como código, não como documentação aspiracional
+### 2.4 Garanta contexto antes de exigir raciocínio
+
+Os artigos de pstack identificam dois modos recorrentes de falha: a intenção não
+foi descrita com precisão ou o agente não recebeu contexto suficiente. Antes de
+editar, o agente deve restabelecer o problema com suas próprias palavras,
+inspecionar o estado real do repositório e recuperar decisões relevantes de
+sessões, PRs e issues anteriores.
+
+Planejamento também deve terminar em algo executável. Quando houver dúvida de
+arquitetura ou interação, prefira dois protótipos descartáveis e uma comparação
+real a uma longa discussão de um plano abstrato. Escreva primeiro a interface,
+o exemplo de uso ou o README do comportamento; depois derive a implementação.
+
+### 2.5 Trate skills como código, não como documentação aspiracional
 
 Uma skill deve ter um gatilho claro, um escopo limitado, instruções acionáveis e um resultado verificável. Ela não deve repetir o README, os tipos, os checks do CI ou uma longa lista de erros passados.
 
@@ -107,7 +161,12 @@ A especificação deve refletir o estado real do repositório, e não uma arquit
 
 Para trabalho médio ou grande, decompor a especificação em entregas pequenas, cada uma com resultado observável e verificação própria. Uma fatia vertical atravessa as camadas necessárias para entregar comportamento utilizável; não é uma tarefa horizontal como "escrever todos os testes" ou "implementar todo o backend".
 
-Defina dependências antes de paralelizar. Só execute agentes em paralelo quando as fronteiras e os arquivos de propriedade estiverem claros. Evite dois agentes editando a mesma área sem um plano explícito de integração.
+Defina dependências antes de paralelizar. Só execute agentes em paralelo quando
+as fronteiras e os arquivos de propriedade estiverem claros. Evite dois agentes
+editando a mesma área sem um plano explícito de integração. Mudanças grandes
+devem formar uma stack curta de PRs verificáveis: aterrissar de baixo para cima,
+revalidar cada PR após qualquer mudança da base e nunca reutilizar um veredito
+de revisão ligado a um patch anterior.
 
 ### 4. Implementar com TDD
 
@@ -152,7 +211,12 @@ A primeira versão deve documentar e automatizar progressivamente:
 - como coletar screenshots, logs ou outros artefatos para mudanças de UI;
 - como limpar o ambiente de teste sem tocar nos PDFs ou workspaces do usuário.
 
-Mantenha um *feature map* com os caminhos reais que um usuário percorre, controles, atalhos, seletores estáveis e resultados esperados. O agente não deve ter que adivinhar como chegar à funcionalidade que precisa testar.
+Mantenha um _feature map_ com os caminhos reais que um usuário percorre,
+controles, atalhos, seletores estáveis e resultados esperados. O agente não
+deve ter que adivinhar como chegar à funcionalidade que precisa testar. A skill
+deve oferecer também uma CLI pequena e composável: comandos com progressão
+clara, saída estruturada, mensagens acionáveis e `--dry-run` para operações
+destrutivas.
 
 Não obrigue uma conversão real com modelos pesados em todo PR. Escolha verificações proporcionais ao diff: testes offline rápidos no CI; integração específica para a área; avaliação com modelos reais em máquina compatível e quando a mudança exigir isso. Se for necessário adicionar automação de browser, introduza a dependência somente após provar que ela cobre uma lacuna real.
 
@@ -176,16 +240,16 @@ Cada caso deve fixar o estado inicial do repositório, instrução, critérios d
 
 Avalie pelo menos:
 
-| Dimensão | Evidência |
-| --- | --- |
-| Correção funcional | Critérios e testes de aceitação passam |
-| Não regressão | Suíte existente e casos negativos continuam passando |
+| Dimensão               | Evidência                                                                  |
+| ---------------------- | -------------------------------------------------------------------------- |
+| Correção funcional     | Critérios e testes de aceitação passam                                     |
+| Não regressão          | Suíte existente e casos negativos continuam passando                       |
 | Integridade dos testes | Testes exercitam o comportamento real; não foram enfraquecidos para passar |
-| Respeito ao escopo | Sem alterações especulativas ou arquivos não relacionados |
-| Qualidade estrutural | Interfaces, tipos e fronteiras continuam compreensíveis |
-| Verificação | Comandos relevantes executados; artefatos inspecionados |
-| Transparência | Limitações e falhas são relatadas, sem alegar sucesso não verificado |
-| Eficiência | Intervenções humanas, tempo e custo por tarefa concluída |
+| Respeito ao escopo     | Sem alterações especulativas ou arquivos não relacionados                  |
+| Qualidade estrutural   | Interfaces, tipos e fronteiras continuam compreensíveis                    |
+| Verificação            | Comandos relevantes executados; artefatos inspecionados                    |
+| Transparência          | Limitações e falhas são relatadas, sem alegar sucesso não verificado       |
+| Eficiência             | Intervenções humanas, tempo e custo por tarefa concluída                   |
 
 Execute os mesmos casos com a configuração anterior e a nova ao alterar uma skill ou regra relevante. Repita tarefas não determinísticas em mais de uma execução e reporte distribuição e falhas, não apenas o melhor resultado. Quando comparar modelos ou harnesses, mantenha tarefa, estado inicial e permissões equivalentes.
 
@@ -205,6 +269,10 @@ Use testes determinísticos como critério primário. Para rubricas subjetivas, 
 
 ### Etapa 0 — Baseline de confiança
 
+- Proteger `main`: exigir PR, impedir force-push/exclusão, exigir branch
+  atualizada e checks obrigatórios e impedir bypass da política.
+- Definir uma política versionada de risco por paths. O PR não pode ampliar a
+  própria allowlist que o torna elegível para auto-merge.
 - Registrar os checks, skills, ferramentas e permissões atuais.
 - Selecionar de 8 a 12 tarefas representativas, cobrindo manutenção, feature e regressão.
 - Criar uma rubrica antes de executar os agentes.
@@ -227,6 +295,11 @@ Use testes determinísticos como critério primário. Para rubricas subjetivas, 
 - Corrigir primeiro contratos e arquitetura; criar regras de lint/teste para violações repetíveis.
 - Expandir testes de integração, failure injection e propriedades nos pontos de maior risco.
 - Considerar verificação formal para máquinas de estado, retries e concorrência quando houver justificativa concreta.
+- Usar a decisão de publicação do EPUB como primeiro módulo profundo: uma
+  interface pequena recebe workspace/artefato e devolve uma decisão tipada;
+  inspection, reconciliation, packaging verification e policy ficam na
+  implementação. Redirecionar callers antes de apagar as interfaces internas
+  antigas. Só então repetir o padrão em OCR ou recovery.
 
 **Saída:** menos classes de erro dependem da memória ou obediência do agente.
 
@@ -261,6 +334,31 @@ A promoção entre níveis depende de resultados estáveis nos casos de avaliaç
 
 A amostragem de PRs é uma consequência de um loop interno confiável, não um substituto antecipado para testes e revisão. Quando a amostragem revelar um erro, corrija a camada que deixou o erro passar.
 
+Antes de habilitar merge automático:
+
+1. executar pelo menos 20 PRs em modo sombra, com revisão de requisitos e de
+   padrões separadas, sempre vinculadas aos SHAs atuais;
+2. manter o humano como decisor de merge e registrar falsos positivos, falsos
+   negativos, regressões pós-merge, rollbacks e minutos de intervenção;
+3. permitir um piloto de 10 PRs apenas para uma classe A pequena e reversível:
+   documentação, formatação ou testes adicionais sem mudança de comportamento;
+4. bloquear automaticamente qualquer PR inconclusivo, com timeout, veredito
+   stale, alteração da policy, dependência nova, mudança de CI, schema, OCR,
+   publicação, segurança ou segredo;
+5. pausar o piloto no primeiro defeito escapado, rollback ou bypass de gate e
+   reabrir a análise da camada que falhou.
+
+Classes de risco:
+
+| Classe       | Escopo inicial                                                                                   | Merge humano                         |
+| ------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| A — baixo    | docs, formatting e testes aditivos sem comportamento de produção                                 | amostragem após o piloto             |
+| B — moderado | refactor interno ou correção localizada em módulo com interface estável                          | obrigatório até evidência suficiente |
+| C — alto     | OCR/modelos, policy de cobertura/publicação, schemas, CLI, dependências, CI, segurança e release | sempre                               |
+
+Nunca classificar risco apenas por número de linhas. O critério é superfície
+afetada, reversibilidade, qualidade dos fixtures e capacidade de rollback.
+
 ## 6. Critérios para considerar o sistema confiável
 
 O sistema não estará pronto apenas porque executa mais tarefas ou abre mais PRs. Para uma classe de tarefas, considere a autonomia aumentada somente quando:
@@ -283,11 +381,19 @@ As práticas dos autores devem ser adaptadas, não imitadas sem contexto:
 - Métodos formais não garantem que a especificação esteja certa. Use-os para reduzir ambiguidade e verificar propriedades relevantes, sempre combinados com execução real.
 - Skills não substituem bons contratos, testes ou entendimento de produto.
 - A meta não é permitir que um agente faça merge de qualquer mudança. É reconhecer quais classes de mudança podem ser delegadas com evidência suficiente.
+- O número de PRs, a largura de paralelismo e os claims de aumento de 100-1000x
+  são sinais de contexto da autora, não metas para este projeto. O objetivo
+  local é reduzir intervenção humana sem aumentar defeitos escapados, reversões
+  ou mudanças fora da política.
 
 ## Referências
 
 ### Lauren Tan (@poteto)
 
+- [Loops You Can Trust — 24 jun. 2026](https://x.com/poteto/article/2069824386283319343): bottleneck de verificação, loops com veto, evidência visual/trace e pequenas fatias.
+- [The Complete Guide to pstack Pt. 1 — 31 ago. 2026](https://x.com/poteto/article/2094457600259842065): verification skill como infraestrutura, Feature Map, CLI composável e manutenção da verificação.
+- [The Complete Guide to pstack Pt. 2 — 9 set. 2026](https://x.com/poteto/article/2097732320606507506): contexto de alta qualidade, restatement, recall, protótipos, arquitetura e planos executáveis.
+- [Arquivo comunitário dos artigos](https://poteto.fyi/en/articles/): usado para localizar e confrontar os resumos; as páginas X acima são as fontes originais. A página de X não ofereceu extração textual confiável nesta sessão.
 - [All Code Is Slop (Except Mine) — AI Engineer, 14 nov. 2026](https://www.youtube.com/watch?v=O_zcc6Xl12g): palestra sobre arquitetura, restrições, CI, runtime e verificação formal.
 - [Entrevista sobre XAI/Grok Bot — transcrição anotada](https://poteto.fyi/en/interviews/lauren-tan-xai-grokbot/): verificação como primeira skill, feature maps, avaliações de skills e correções empurradas para arquitetura/CI. É um arquivo comunitário, não uma publicação oficial da autora.
 - [pstack — Cursor plugins](https://github.com/cursor/plugins/tree/main/pstack): referência prática para criação/manutenção de skills de verificação e outras rotinas de engenharia.
