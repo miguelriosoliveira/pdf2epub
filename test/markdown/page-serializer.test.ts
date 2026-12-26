@@ -1,7 +1,8 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+	loadAllPageDocuments,
 	parsePageDocument,
 	serializePageDocument,
 	writePageFile,
@@ -190,7 +191,7 @@ describe('Markdown round-trip serialization', () => {
 		expect(parsed.blocks[0]?.text).toBe('Legacy body without a closing marker.');
 	});
 
-	it('rejects source-image annotations whose body is not one image link', () => {
+	it('isolates malformed source-image annotations as flagged blocks', () => {
 		const sourceImageHeader =
 			'<!-- @source-image id="equation-48" bbox="0.2,0.3,0.4,0.12" kind="ZXF1YXRpb24" reason="ZmFsbGJhY2s" -->';
 		const frontmatter = [
@@ -204,17 +205,38 @@ describe('Markdown round-trip serialization', () => {
 			'---',
 		].join('\n');
 
-		expect(() =>
-			parsePageDocument(
-				[
-					frontmatter,
-					'',
-					sourceImageHeader,
-					'plain text is not a source image',
-					'<!-- /@source-image -->',
-				].join('\n'),
-			),
-		).toThrow('one valid image Markdown link');
+		const malformed = [frontmatter, '', sourceImageHeader, 'plain text is not a source image'].join(
+			'\n',
+		);
+		const parsed = parsePageDocument(malformed);
+		expect(parsed.blocks).toHaveLength(1);
+		expect(parsed.blocks[0]).toMatchObject({
+			id: 'equation-48',
+			kind: 'paragraph',
+			text: 'plain text is not a source image',
+			confidence: {
+				flagged: true,
+				reasons: [
+					expect.stringContaining('Source-image annotation is missing its closing marker.'),
+				],
+			},
+		});
+
+		const bookDir = createTempDir();
+		mkdirSync(join(bookDir, 'pages'), { recursive: true });
+		writeFileSync(join(bookDir, 'pages', 'page-0048.md'), malformed, 'utf8');
+		writePageFile(bookDir, {
+			frontmatter: {
+				page: 49,
+				status: 'clean',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [],
+		});
+		expect(loadAllPageDocuments(bookDir).map(page => page.frontmatter.page)).toEqual([48, 49]);
 	});
 
 	it('writes page files with an atomic sibling rename and no leftover temp file', () => {

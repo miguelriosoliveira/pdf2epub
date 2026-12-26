@@ -511,6 +511,69 @@ describe('Kind-specific structural verification (01.07)', () => {
 		).toBe(true);
 	});
 
+	it('keeps caption continuity checks active for preserved source-image figures', () => {
+		const inventory: SourceInventoryInput = {
+			selectedPages: [7, 8],
+			regions: [
+				{
+					id: 'figure-7',
+					page: 7,
+					order: 0,
+					kind: 'figure',
+					bbox: { x: 0.1, y: 0.2, width: 0.8, height: 0.4 },
+					lines: [{ nativeText: 'Diagram label' }],
+					relationships: [{ relation: 'caption', targetPage: 8, targetRegionId: 'caption-8' }],
+				},
+				{
+					id: 'caption-8',
+					page: 8,
+					order: 0,
+					kind: 'caption',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+					lines: [{ nativeText: 'Diagram caption' }],
+					relationships: [],
+				},
+			],
+		};
+		const figureSource = inventory.regions[0];
+		if (!figureSource) throw new Error('Expected the figure fixture region.');
+		const input: CheckpointInput = {
+			items: [
+				{
+					location: 'pages/page-0007.md#block-1',
+					page: 7,
+					order: 0,
+					kind: 'figure',
+					bbox: figureSource.bbox,
+					bboxMeasured: true,
+					lines: ['Source image fallback for figure on page 7'],
+					asset: {
+						src: 'figures/page-0007-figure-01.png',
+						present: true,
+						fallbackReason: 'Diagram labels could not be transcribed safely.',
+						fallbackRegionIds: ['figure-7'],
+					},
+				},
+			],
+		};
+		const reconciled = reconcileCheckpoint('transformation', inventory, input);
+		expect(reconciled.regions[0]?.disposition.state).toBe('preserved');
+
+		const verified = verifyReconciledByKind({
+			checkpoint: 'transformation',
+			inventory,
+			input,
+			reconciled,
+		});
+		expect(verified.findings).toContainEqual(
+			expect.objectContaining({
+				category: 'continuity',
+				detailKind: 'lost-caption-link',
+				regionId: 'figure-7',
+			}),
+		);
+	});
+
 	it('verifies code: checks blank rows, printed line numbering, nesting indentation, and rejects plausible syntax completion', () => {
 		const codeSource: SourceRegionInput = {
 			id: 'code-1',

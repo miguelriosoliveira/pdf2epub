@@ -2556,7 +2556,7 @@ export function verifyReconciledByKind(
 		);
 
 		let result: KindVerificationResult;
-		if (isValidatedSourceImagePreservation(source, rec, matchedItems)) {
+		if (source.kind !== 'figure' && isValidatedSourceImagePreservation(source, rec, matchedItems)) {
 			result = { regionId: source.id, kind: source.kind, ok: true, findings: [] };
 		} else if (source.uncertainClassification || source.kind === 'unknown') {
 			const loc = rec.outputs[0]?.location ?? matchedItems[0]?.location;

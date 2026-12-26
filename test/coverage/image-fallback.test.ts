@@ -789,7 +789,7 @@ describe('production source-image fallback', () => {
 		).toEqual([1, 1, 1]);
 	});
 
-	it('rejects malformed source-image metadata instead of accepting partial evidence', () => {
+	it('isolates malformed source-image metadata as explicit review evidence', () => {
 		const malformed = [
 			'---',
 			'page: 7',
@@ -804,7 +804,18 @@ describe('production source-image fallback', () => {
 			'![Source image fallback for equation on page 7](figures/page-0007-figure-001.png)',
 		].join('\n');
 
-		expect(() => parsePageDocument(malformed)).toThrow('missing its closing marker');
+		const parsed = parsePageDocument(malformed);
+		expect(parsed.blocks).toHaveLength(1);
+		expect(parsed.blocks[0]).toMatchObject({
+			text: '![Source image fallback for equation on page 7](figures/page-0007-figure-001.png)',
+			confidence: {
+				flagged: true,
+				reasons: [
+					expect.stringContaining('Source-image annotation is missing its closing marker.'),
+				],
+			},
+		});
+		expect(parsed.blocks[0]?.sourceImage).toBeUndefined();
 	});
 
 	it('persists one canonical fallback image link with the original source kind', () => {
