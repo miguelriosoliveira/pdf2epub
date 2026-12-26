@@ -2556,7 +2556,41 @@ export function verifyReconciledByKind(
 		);
 
 		let result: KindVerificationResult;
-		if (source.kind !== 'figure' && isValidatedSourceImagePreservation(source, rec, matchedItems)) {
+		const validatedSourceImage = isValidatedSourceImagePreservation(source, rec, matchedItems);
+		if (source.kind === 'figure' && validatedSourceImage) {
+			const figureResult = verifyFigureRegion({
+				source,
+				outputItems: matchedItems,
+				checkpoint,
+				reconciled: rec,
+				allReconciled: reconciledById,
+				selectedPages,
+			});
+			if (source.uncertainClassification) {
+				const evidence = buildPreservedEvidence(source, rec, matchedText, [
+					'Region kind classification is uncertain',
+				]);
+				result = {
+					...figureResult,
+					ok: false,
+					findings: [
+						{
+							checkpoint,
+							category: 'uncertain',
+							detailKind: 'uncertain-classification',
+							page: source.page,
+							regionId: source.id,
+							...(rec.outputs[0]?.location ? { outputLocation: rec.outputs[0].location } : {}),
+							reason: `Uncertain classification for region ${source.id}; evidence preserved for review`,
+						},
+						...figureResult.findings,
+					],
+					preservedEvidence: evidence,
+				};
+			} else {
+				result = figureResult;
+			}
+		} else if (validatedSourceImage) {
 			result = { regionId: source.id, kind: source.kind, ok: true, findings: [] };
 		} else if (source.uncertainClassification || source.kind === 'unknown') {
 			const loc = rec.outputs[0]?.location ?? matchedItems[0]?.location;

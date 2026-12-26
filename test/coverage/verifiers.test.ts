@@ -572,6 +572,33 @@ describe('Kind-specific structural verification (01.07)', () => {
 				regionId: 'figure-7',
 			}),
 		);
+
+		const uncertainInventory: SourceInventoryInput = {
+			...inventory,
+			regions: inventory.regions.map(region =>
+				region.id === 'figure-7' ? { ...region, uncertainClassification: true } : region,
+			),
+		};
+		const uncertainVerified = verifyReconciledByKind({
+			checkpoint: 'transformation',
+			inventory: uncertainInventory,
+			input,
+			reconciled: reconcileCheckpoint('transformation', uncertainInventory, input),
+		});
+		expect(uncertainVerified.findings).toContainEqual(
+			expect.objectContaining({
+				category: 'uncertain',
+				detailKind: 'uncertain-classification',
+				regionId: 'figure-7',
+			}),
+		);
+		expect(uncertainVerified.findings).toContainEqual(
+			expect.objectContaining({
+				category: 'continuity',
+				detailKind: 'lost-caption-link',
+				regionId: 'figure-7',
+			}),
+		);
 	});
 
 	it('verifies code: checks blank rows, printed line numbering, nesting indentation, and rejects plausible syntax completion', () => {
