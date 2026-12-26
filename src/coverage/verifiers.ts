@@ -2477,6 +2477,21 @@ function extractOutputTextForRegion(
 	return { items, text: slices.join('\n') };
 }
 
+function isValidatedSourceImagePreservation(
+	source: SourceRegionInput,
+	reconciled: ReconciledRegion,
+	items: readonly CheckpointOutputItem[],
+): boolean {
+	if (reconciled.disposition.state !== 'preserved') return false;
+	return items.some(
+		item =>
+			item.asset?.present === true &&
+			Boolean(item.asset.fallbackReason?.trim()) &&
+			item.asset.fallbackRegionIds?.includes(source.id) === true &&
+			(item.page === undefined || item.page === source.page),
+	);
+}
+
 /**
  * Run specialized per-kind structural checks across every meaningful region of a reconciled
  * checkpoint. Every region is verified independently — a large correctly matched region can
@@ -2541,7 +2556,9 @@ export function verifyReconciledByKind(
 		);
 
 		let result: KindVerificationResult;
-		if (source.uncertainClassification || source.kind === 'unknown') {
+		if (isValidatedSourceImagePreservation(source, rec, matchedItems)) {
+			result = { regionId: source.id, kind: source.kind, ok: true, findings: [] };
+		} else if (source.uncertainClassification || source.kind === 'unknown') {
 			const loc = rec.outputs[0]?.location ?? matchedItems[0]?.location;
 			const evidence = buildPreservedEvidence(source, rec, matchedText, [
 				'Region kind classification is uncertain',

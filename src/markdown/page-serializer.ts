@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { isValidMeasuredBBox } from '../geometry.ts';
@@ -10,6 +19,7 @@ import {
 	type PageDocument,
 	PageFrontmatterSchema,
 	parseBBox,
+	SourceImageMetadataSchema,
 	type TextBlock,
 	TextBlockSchema,
 } from '../types/domain.ts';
@@ -64,6 +74,7 @@ function readAnnotationContent(
 	lines: readonly string[],
 	start: number,
 	close: RegExp,
+	allowUnclosedAtEnd = false,
 ): { content: string; nextIndex: number } {
 	const innerLines: string[] = [];
 	for (let index = start; index < lines.length; index += 1) {
@@ -72,6 +83,9 @@ function readAnnotationContent(
 			return { content: innerLines.join('\n').trim(), nextIndex: index + 1 };
 		}
 		innerLines.push(candidate);
+	}
+	if (allowUnclosedAtEnd) {
+		return { content: innerLines.join('\n').trim(), nextIndex: lines.length };
 	}
 	throw new Error('Markdown annotation is missing its closing marker.');
 }
@@ -96,6 +110,67 @@ function parseAttributes(attrString: string): Record<string, string> {
 		cursor = valueEnd + 1;
 	}
 	return attrs;
+}
+
+function parseStrictAttributes(attrString: string): Record<string, string> {
+	const attrs: Record<string, string> = {};
+	const allowed = new Set(['id', 'bbox', 'kind', 'reason', 'regions']);
+	let cursor = 0;
+	while (cursor < attrString.length) {
+		while ((attrString[cursor] ?? '').trim() === '') cursor += 1;
+		if (cursor >= attrString.length) break;
+		const keyStart = cursor;
+		while (/^[A-Za-z]$/.test(attrString[cursor] ?? '')) cursor += 1;
+		const key = attrString.slice(keyStart, cursor);
+		if (
+			key.length === 0 ||
+			!allowed.has(key) ||
+			attrString[cursor] !== '=' ||
+			attrString[cursor + 1] !== '"'
+		) {
+			throw new Error('Source-image annotation contains malformed attributes.');
+		}
+		const valueStart = cursor + 2;
+		const valueEnd = attrString.indexOf('"', valueStart);
+		if (valueEnd < 0 || key in attrs) {
+			throw new Error('Source-image annotation contains malformed attributes.');
+		}
+		attrs[key] = attrString.slice(valueStart, valueEnd);
+		cursor = valueEnd + 1;
+		if (cursor < attrString.length && (attrString[cursor] ?? '').trim() !== '') {
+			throw new Error('Source-image annotation contains malformed attributes.');
+		}
+	}
+	return attrs;
+}
+
+function decodeSourceImageAttribute(value: string, name: string): string {
+	if (!/^[A-Za-z0-9_-]+$/.test(value)) {
+		throw new Error(`Source-image annotation contains invalid ${name} metadata.`);
+	}
+	const decoded = Buffer.from(value, 'base64url').toString('utf8');
+	if (!decoded || Buffer.from(decoded, 'utf8').toString('base64url') !== value) {
+		throw new Error(`Source-image annotation contains invalid ${name} metadata.`);
+	}
+	return decoded;
+}
+
+function parseSingleImageMarkdown(markdown: string): { alt: string; source: string } | undefined {
+	const tokens = pageMarkdown.parse(markdown, {});
+	const inline = tokens[1];
+	const child = inline?.children;
+	if (
+		tokens.length !== 3 ||
+		tokens[0]?.type !== 'paragraph_open' ||
+		inline?.type !== 'inline' ||
+		tokens[2]?.type !== 'paragraph_close' ||
+		child?.length !== 1 ||
+		child[0]?.type !== 'image'
+	) {
+		return undefined;
+	}
+	const source = child[0].attrGet('src');
+	return typeof source === 'string' && source ? { alt: child[0].content, source } : undefined;
 }
 
 function parseFencedCode(text: string): { marker: string; body: string } | undefined {
@@ -130,6 +205,9 @@ function renderBlockMarkdown(block: TextBlock): string {
 	if (block.kind === 'heading') content = `${'#'.repeat(block.headingLevel ?? 1)} ${trimmed}`;
 	else if (block.kind === 'code') content = `${fence}\n${block.text.trimEnd()}\n${fence}`;
 	if (block.sourceImage) {
+		if (block.kind !== 'paragraph' || !parseSingleImageMarkdown(trimmed)) {
+			throw new Error('Source-image blocks must contain one valid image Markdown link.');
+		}
 		const header = [
 			'<!-- @source-image',
 			`id="${escapeAttrValue(block.id)}"`,
@@ -251,15 +329,21 @@ function parseSourceImageBlock(
 	if (!attrs.id || !attrs.bbox || !attrs.kind || !attrs.reason) {
 		throw new Error('Source-image annotation is missing id, bounds, kind, or reason metadata.');
 	}
-	const sourceKind = Buffer.from(attrs.kind, 'base64url').toString('utf8');
-	const fallbackReason = Buffer.from(attrs.reason, 'base64url').toString('utf8');
+	const image = parseSingleImageMarkdown(rawContent.trim());
+	if (!image) {
+		throw new Error('Source-image annotation body must contain one valid image Markdown link.');
+	}
+	const sourceKind = decodeSourceImageAttribute(attrs.kind, 'kind');
+	const fallbackReason = decodeSourceImageAttribute(attrs.reason, 'reason');
 	if (!sourceKind || !fallbackReason) {
 		throw new Error('Source-image annotation contains invalid kind or reason metadata.');
 	}
 	let regionIds: string[] | undefined;
 	if (attrs.regions) {
-		const decoded: unknown = JSON.parse(Buffer.from(attrs.regions, 'base64url').toString('utf8'));
-		const parsed = TextBlockSchema.shape.sourceImage.unwrap().shape.regionIds.safeParse(decoded);
+		const decoded: unknown = JSON.parse(
+			decodeSourceImageAttribute(attrs.regions, 'covered region'),
+		);
+		const parsed = SourceImageMetadataSchema.shape.regionIds.safeParse(decoded);
 		if (!parsed.success) {
 			throw new Error('Source-image annotation contains invalid covered region metadata.');
 		}
@@ -272,6 +356,7 @@ function parseSourceImageBlock(
 	}
 	return TextBlockSchema.parse({
 		...base,
+		kind: 'paragraph',
 		id: attrs.id,
 		bbox,
 		sourceImage: {
@@ -334,7 +419,7 @@ export function parsePageDocument(markdown: string): PageDocument {
 		const flaggedOpen = parseAnnotation(currentLine, '@flagged');
 		if (flaggedOpen !== undefined) {
 			const attrs = parseAttributes(flaggedOpen);
-			const annotated = readAnnotationContent(lines, index + 1, FLAGGED_CLOSE_REGEX);
+			const annotated = readAnnotationContent(lines, index + 1, FLAGGED_CLOSE_REGEX, true);
 			index = annotated.nextIndex;
 			const { content } = annotated;
 			if (content) {
@@ -348,7 +433,7 @@ export function parsePageDocument(markdown: string): PageDocument {
 
 		const sourceImageOpen = parseAnnotation(currentLine, '@source-image');
 		if (sourceImageOpen !== undefined) {
-			const attrs = parseAttributes(sourceImageOpen);
+			const attrs = parseStrictAttributes(sourceImageOpen);
 			const annotated = readAnnotationContent(lines, index + 1, SOURCE_IMAGE_CLOSE_REGEX);
 			index = annotated.nextIndex;
 			const { content } = annotated;
@@ -443,7 +528,14 @@ export function writePageFile(bookDir: string, doc: PageDocument): string {
 	const pagesDir = resolveWorkspacePath(bookDir, 'pages');
 	mkdirSync(pagesDir, { recursive: true });
 	const filePath = resolveWorkspacePath(pagesDir, formatPageFilename(doc.frontmatter.page));
-	writeFileSync(filePath, serializePageDocument(doc), 'utf8');
+	const tempPath = `${filePath}.${process.pid}-${randomUUID()}.tmp`;
+	try {
+		writeFileSync(tempPath, serializePageDocument(doc), 'utf8');
+		renameSync(tempPath, filePath);
+	} catch (error) {
+		rmSync(tempPath, { force: true });
+		throw error;
+	}
 	return filePath;
 }
 

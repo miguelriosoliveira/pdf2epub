@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createBookMarkdown } from '../markdown/book-markdown.ts';
 import { readPageFile } from '../markdown/page-serializer.ts';
 import {
 	BOOK_COVER_ASSET_PATH,
@@ -29,6 +30,8 @@ import {
 	type WorkspaceCoverageInspection,
 } from './provenance.ts';
 import { manifestFingerprint, writeCoveragePage } from './store.ts';
+
+const transformationMarkdown = createBookMarkdown();
 
 export type CoverageCheckpoint = CoveragePage['checkpoint'];
 export type {
@@ -210,6 +213,18 @@ function unionBBoxes(boxes: NormalizedBBox[]): NormalizedBBox | undefined {
 	}
 
 	return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+}
+
+function sourceBoundsForFallback(source: SourceRegionInput): NormalizedBBox {
+	return (
+		unionBBoxes([
+			source.bbox,
+			...source.lines.flatMap(line =>
+				line.bbox && isValidMeasuredBBox(line.bbox) ? [line.bbox] : [],
+			),
+			...(source.marks ?? []).flatMap(mark => (isValidMeasuredBBox(mark.bbox) ? [mark.bbox] : [])),
+		]) ?? source.bbox
+	);
 }
 
 function isRasterizedEquationOutput(item: CheckpointOutputItem): boolean {
@@ -959,7 +974,8 @@ function verifySingleRegionMatch(
 				reason: `Preserved source image for ${source.kind} region ${source.id} lacks valid measured bounds`,
 			};
 		}
-		if (measuredBounds && bboxContainment(source.bbox, measuredBounds) < 1 - 1e-6) {
+		const requiredBounds = sourceBoundsForFallback(source);
+		if (measuredBounds && bboxContainment(requiredBounds, measuredBounds) < 1 - 1e-6) {
 			return {
 				ok: false,
 				state: 'conflicting',
@@ -3262,12 +3278,21 @@ function parseMarkdownHeading(line: string): { level: number; text: string } | u
 }
 
 function parseMarkdownImage(line: string): { alt: string; source: string } | undefined {
-	if (!line.startsWith('![') || !line.endsWith(')')) return undefined;
-	const separator = line.indexOf('](', 2);
-	if (separator === -1 || line.indexOf(']', 2) !== separator) return undefined;
-	const source = line.slice(separator + 2, -1);
-	if (!source || source.includes(')')) return undefined;
-	return { alt: line.slice(2, separator), source };
+	const tokens = transformationMarkdown.parse(line, {});
+	const inline = tokens[1];
+	const child = inline?.children;
+	if (
+		tokens.length !== 3 ||
+		tokens[0]?.type !== 'paragraph_open' ||
+		inline?.type !== 'inline' ||
+		tokens[2]?.type !== 'paragraph_close' ||
+		child?.length !== 1 ||
+		child[0]?.type !== 'image'
+	) {
+		return undefined;
+	}
+	const source = child[0].attrGet('src');
+	return typeof source === 'string' && source ? { alt: child[0].content, source } : undefined;
 }
 
 function isParagraphBoundary(lines: readonly string[], index: number): boolean {
@@ -3501,7 +3526,11 @@ export function transformationInputFromWorkspace(
 			const leadingRule = /^(?:---+|\*\*\*+|___+)[ \t]*\r?\n(?:[ \t]*\r?\n)+/.exec(block.text);
 			const transformedText = leadingRule ? block.text.slice(leadingRule[0].length) : block.text;
 			const kind = textBlockKindToCoverageKind(block);
+			const sourceImageAssetPath = block.sourceImage
+				? parseMarkdownImage(transformedText.trim())?.source
+				: undefined;
 			const figureRelPath =
+				sourceImageAssetPath ??
 				figureAssetPathFromMarkdown(block.text) ??
 				(isBookCoverMarkdown(block.text) ? BOOK_COVER_ASSET_PATH : undefined);
 			let asset: OutputAssetEvidence | undefined;

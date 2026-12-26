@@ -93,6 +93,80 @@ function makeMissingSecondRegionInput(): CheckpointInput {
 }
 
 describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => {
+	it('synchronizes earlier mixed-kind reports when a later grouped fallback preserves them', async () => {
+		const inventory: SourceInventoryInput = {
+			selectedPages: [1],
+			regions: [
+				{
+					id: 'equation-1',
+					page: 1,
+					order: 0,
+					kind: 'equation',
+					bbox: { x: 0.2, y: 0.25, width: 0.6, height: 0.1 },
+					lines: [{ nativeText: 'x = y' }],
+					relationships: [],
+				},
+				{
+					id: 'figure-1',
+					page: 1,
+					order: 1,
+					kind: 'figure',
+					bbox: { x: 0.25, y: 0.4, width: 0.5, height: 0.1 },
+					lines: [{ nativeText: 'A' }],
+					relationships: [{ relation: 'caption', targetPage: 1, targetRegionId: 'equation-1' }],
+				},
+			],
+		};
+
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'transformation',
+			inventory,
+			input: { items: [] },
+			executor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+			fallback: {
+				async requestFallback(request) {
+					if (request.regionId === 'equation-1') return null;
+					return {
+						asset: {
+							src: 'fallbacks/grouped.png',
+							present: true,
+							bytes: new Uint8Array([137, 80, 78, 71]),
+							width: 800,
+							height: 350,
+						},
+						bbox: { ...request.bbox },
+					};
+				},
+			},
+		});
+
+		expect(result.regionReports).toHaveLength(2);
+		const equationReport = result.regionReports.find(report => report.regionId === 'equation-1');
+		const figureReport = result.regionReports.find(report => report.regionId === 'figure-1');
+		expect(equationReport).toMatchObject({
+			finalState: 'preserved',
+			requiresHumanApproval: false,
+			attempts: [{ outcome: 'no-new-evidence' }],
+		});
+		expect(figureReport).toMatchObject({
+			finalState: 'preserved',
+			requiresHumanApproval: false,
+		});
+		expect(result.verified.regions.map(region => region.disposition.state)).toEqual([
+			'preserved',
+			'preserved',
+		]);
+		expect(result.updatedInput.items).toHaveLength(1);
+		expect(result.updatedInput.items[0]?.asset?.fallbackRegionIds).toEqual([
+			'equation-1',
+			'figure-1',
+		]);
+	});
+
 	it('simulates immediate success on 1st strategy, needs no human approval, skips fallback, and persists history', async () => {
 		const ws = createWorkspace([1]);
 		const inventory = makeTwoRegionPage1Inventory();

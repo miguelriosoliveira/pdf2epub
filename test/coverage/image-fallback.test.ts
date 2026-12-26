@@ -806,4 +806,118 @@ describe('production source-image fallback', () => {
 
 		expect(() => parsePageDocument(malformed)).toThrow('missing its closing marker');
 	});
+
+	it('persists one canonical fallback image link with the original source kind', () => {
+		const bookDir = createTempDir();
+		const assetPath = 'figures/page-0007-figure-901.png';
+		writePageFile(bookDir, {
+			frontmatter: {
+				page: 7,
+				status: 'needs-review',
+				confidence: 0.5,
+				flaggedBlocks: 1,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'table-7',
+					kind: 'paragraph',
+					text: 'Ambiguous table',
+					bbox: { x: 0.2, y: 0.3, width: 0.4, height: 0.12 },
+					confidence: {
+						composite: 0.5,
+						ocr: 0.5,
+						dictionary: 0.5,
+						garble: 0.5,
+						flagged: true,
+						reasons: ['ambiguous'],
+					},
+				},
+			],
+		});
+		const expectedInput = transformationInputFromWorkspace(bookDir, [7]);
+		const input: CheckpointInput = {
+			items: [
+				{
+					location: 'pages/page-0007.md#block-1',
+					page: 7,
+					order: 0,
+					kind: 'figure',
+					bbox: { x: 0.2, y: 0.3, width: 0.4, height: 0.12 },
+					bboxMeasured: true,
+					text: `![Existing fallback](${assetPath})`,
+					lines: [`![Existing fallback](${assetPath})`],
+					asset: {
+						src: assetPath,
+						present: true,
+						sourceKind: 'table',
+						fallbackReason: 'Ambiguous table boundaries',
+					},
+				},
+			],
+		};
+
+		applyRecoveredCheckpointToWorkspace(bookDir, input, expectedInput, [7]);
+		const block = readPageFile(bookDir, 7).blocks[0];
+		expect(block?.kind).toBe('paragraph');
+		expect(block?.text).toBe(`![Existing fallback](${assetPath})`);
+		expect(block?.text.match(/!\[/g)).toHaveLength(1);
+		expect(block?.sourceImage?.kind).toBe('table');
+	});
+
+	it('does not persist source-image metadata when the fallback asset has no path', () => {
+		const bookDir = createTempDir();
+		writePageFile(bookDir, {
+			frontmatter: {
+				page: 7,
+				status: 'needs-review',
+				confidence: 0.5,
+				flaggedBlocks: 1,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'code-7',
+					kind: 'paragraph',
+					text: 'Ambiguous code',
+					bbox: { x: 0.2, y: 0.3, width: 0.4, height: 0.12 },
+					confidence: {
+						composite: 0.5,
+						ocr: 0.5,
+						dictionary: 0.5,
+						garble: 0.5,
+						flagged: true,
+						reasons: ['ambiguous'],
+					},
+				},
+			],
+		});
+		const expectedInput = transformationInputFromWorkspace(bookDir, [7]);
+		const input: CheckpointInput = {
+			items: [
+				{
+					location: 'pages/page-0007.md#block-1',
+					page: 7,
+					order: 0,
+					kind: 'code',
+					bbox: { x: 0.2, y: 0.3, width: 0.4, height: 0.12 },
+					bboxMeasured: true,
+					text: 'Ambiguous code',
+					lines: ['Ambiguous code'],
+					asset: {
+						present: true,
+						sourceKind: 'code',
+						fallbackReason: 'Ambiguous operator',
+					},
+				},
+			],
+		};
+
+		applyRecoveredCheckpointToWorkspace(bookDir, input, expectedInput, [7]);
+		const block = readPageFile(bookDir, 7).blocks[0];
+		expect(block?.sourceImage).toBeUndefined();
+		expect(block?.kind).toBe('code');
+	});
 });

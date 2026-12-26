@@ -10,6 +10,7 @@ import {
 	type CheckpointOutputItem,
 	type GeneratedRole,
 	type NavigationTarget,
+	type ReconciliationFinding,
 	reconcileCheckpoint,
 	type SourceInventoryInput,
 } from './matcher.ts';
@@ -1783,10 +1784,84 @@ export function traceWorkspacePagesToPackagedChapters(
 
 // ─── End-to-End Packaged EPUB Verification ───────────────────────────────────
 
+type PackagedFallbackHydration = {
+	input: CheckpointInput;
+	unverifiableFindings: ReconciliationFinding[];
+};
+
+function fallbackAssetMatches(left: string, right: string): boolean {
+	const normalize = (value: string): string =>
+		value
+			.split('#')[0]
+			?.split('?')[0]
+			?.replaceAll('\\', '/')
+			.replace(/^\.?\//, '') ?? '';
+	const a = normalize(left);
+	const b = normalize(right);
+	return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+}
+
+function validFallbackRegionIds(
+	ids: readonly string[] | undefined,
+	inventory: SourceInventoryInput,
+	page: number,
+): string[] | undefined {
+	if (!ids || ids.length === 0) return undefined;
+	const validIds = new Set(
+		inventory.regions
+			.filter(region => region.page === page && region.excluded === undefined)
+			.map(region => region.id),
+	);
+	const result = [...new Set(ids)].filter(id => validIds.has(id));
+	return result.length === ids.length ? result : undefined;
+}
+
+function hydrateFromUpstreamFallback(
+	item: CheckpointOutputItem,
+	inventory: SourceInventoryInput,
+	upstreamCheckpoints: VerifyPackagedEpubOptions['upstreamCheckpoints'],
+): CheckpointOutputItem | undefined {
+	if (!item.asset?.src || item.page === undefined || !item.asset.sourceKind) return undefined;
+	const itemPage = item.page;
+	const itemFallbackReason = item.asset.fallbackReason;
+	if (!itemFallbackReason) return undefined;
+	const candidates = [
+		...(upstreamCheckpoints?.transformation?.items ?? []),
+		...(upstreamCheckpoints?.extraction?.items ?? []),
+	];
+	const metadata = candidates.find(
+		candidate =>
+			candidate.page === itemPage &&
+			candidate.asset?.present === true &&
+			Boolean(candidate.asset.fallbackReason?.trim()) &&
+			candidate.asset.src !== undefined &&
+			fallbackAssetMatches(candidate.asset.src, item.asset?.src ?? '') &&
+			validFallbackRegionIds(candidate.asset.fallbackRegionIds, inventory, itemPage) !== undefined,
+	);
+	const fallbackRegionIds =
+		metadata?.asset?.fallbackRegionIds !== undefined
+			? validFallbackRegionIds(metadata.asset.fallbackRegionIds, inventory, itemPage)
+			: undefined;
+	if (!metadata?.asset || !fallbackRegionIds) return undefined;
+	return {
+		...item,
+		...(metadata.bbox ? { bbox: metadata.bbox } : {}),
+		...(metadata.bboxMeasured !== undefined ? { bboxMeasured: metadata.bboxMeasured } : {}),
+		asset: {
+			...item.asset,
+			sourceKind: metadata.asset.sourceKind ?? item.asset.sourceKind,
+			fallbackReason: metadata.asset.fallbackReason ?? itemFallbackReason,
+			fallbackRegionIds,
+		},
+	};
+}
+
 function hydratePackagedFallbackMetadata(
 	input: CheckpointInput,
-	pages: readonly PageDocument[],
-): CheckpointInput {
+	inventory: SourceInventoryInput,
+	pages: readonly PageDocument[] | undefined,
+	upstreamCheckpoints: VerifyPackagedEpubOptions['upstreamCheckpoints'],
+): PackagedFallbackHydration {
 	const fallbackByAsset = new Map<
 		string,
 		{
@@ -1797,7 +1872,7 @@ function hydratePackagedFallbackMetadata(
 			regionIds: string[];
 		}
 	>();
-	for (const page of pages) {
+	for (const page of pages ?? []) {
 		for (const block of page.blocks) {
 			if (!block.sourceImage) continue;
 			const assetPath = figureAssetPathFromMarkdown(block.text);
@@ -1811,18 +1886,10 @@ function hydratePackagedFallbackMetadata(
 			});
 		}
 	}
-	return {
-		...input,
-		items: input.items.map(item => {
-			const metadata = item.asset?.src ? fallbackByAsset.get(item.asset.src) : undefined;
-			if (
-				!metadata ||
-				!item.asset?.fallbackReason ||
-				!item.asset.sourceKind ||
-				item.asset.sourceKind !== metadata.kind
-			) {
-				return item;
-			}
+	const unverifiableFindings: ReconciliationFinding[] = [];
+	const items = input.items.map(item => {
+		const metadata = item.asset?.src ? fallbackByAsset.get(item.asset.src) : undefined;
+		if (metadata && item.asset?.fallbackReason && item.asset.sourceKind === metadata.kind) {
 			return {
 				...item,
 				page: metadata.page,
@@ -1836,7 +1903,87 @@ function hydratePackagedFallbackMetadata(
 					fallbackRegionIds: [...metadata.regionIds],
 				},
 			};
-		}),
+		}
+		if (!item.asset?.fallbackReason || !item.asset.sourceKind) return item;
+
+		const upstreamHydrated = hydrateFromUpstreamFallback(item, inventory, upstreamCheckpoints);
+		if (upstreamHydrated) return upstreamHydrated;
+
+		const pageRegions =
+			item.page === undefined
+				? []
+				: inventory.regions.filter(
+						region => region.page === item.page && region.excluded === undefined,
+					);
+		if (pageRegions.length === 1 && pageRegions[0]?.kind === item.asset.sourceKind) {
+			return {
+				...item,
+				asset: {
+					...item.asset,
+					fallbackRegionIds: [pageRegions[0].id],
+				},
+			};
+		}
+
+		const page = item.page ?? inventory.selectedPages[0] ?? 1;
+		unverifiableFindings.push({
+			checkpoint: 'packaging',
+			category: 'uncertain',
+			page,
+			regionId: null,
+			outputLocation: item.location,
+			outputText: item.text ?? item.lines.join('\n'),
+			reason: `Packaged source-image fallback "${item.asset.src ?? 'unreferenced'}" cannot be verified without covered region IDs; provide workspace pages or matching upstream fallback metadata`,
+		});
+		const {
+			sourceKind: _sourceKind,
+			fallbackReason: _fallbackReason,
+			fallbackRegionIds: _fallbackRegionIds,
+			...asset
+		} = item.asset;
+		return { ...item, asset };
+	});
+	return {
+		input: {
+			...input,
+			items,
+		},
+		unverifiableFindings,
+	};
+}
+
+function mergeVerifiedPackagedFallbackFindings(
+	verified: VerifiedCheckpointResult,
+	findings: readonly ReconciliationFinding[],
+): VerifiedCheckpointResult {
+	return findings.length === 0
+		? verified
+		: {
+				...verified,
+				findings: [...verified.findings, ...findings],
+			};
+}
+
+function mergeMultiCheckpointPackagedFallbackFindings(
+	multiCheckpoint: MultiCheckpointVerifiedResult,
+	findings: readonly ReconciliationFinding[],
+): MultiCheckpointVerifiedResult {
+	const packaging = multiCheckpoint.byCheckpoint.packaging;
+	if (!packaging || findings.length === 0) return multiCheckpoint;
+	return {
+		...multiCheckpoint,
+		byCheckpoint: {
+			...multiCheckpoint.byCheckpoint,
+			packaging: mergeVerifiedPackagedFallbackFindings(packaging, findings),
+		},
+		earliestFindings: [
+			...multiCheckpoint.earliestFindings,
+			...findings.map(finding => ({
+				...finding,
+				earliestCheckpoint: 'packaging' as const,
+			})),
+		],
+		earliestFailingCheckpoint: multiCheckpoint.earliestFailingCheckpoint ?? 'packaging',
 	};
 }
 
@@ -1855,10 +2002,15 @@ export async function verifyPackagedEpub(
 		...(options.expectedAssets ? { expectedAssets: options.expectedAssets } : {}),
 	});
 
-	const checkpointInput =
-		parsed.checkpointInput && options.workspacePages
-			? hydratePackagedFallbackMetadata(parsed.checkpointInput, options.workspacePages)
-			: parsed.checkpointInput;
+	const hydrated = parsed.checkpointInput
+		? hydratePackagedFallbackMetadata(
+				parsed.checkpointInput,
+				options.inventory,
+				options.workspacePages,
+				options.upstreamCheckpoints,
+			)
+		: undefined;
+	const checkpointInput = hydrated?.input;
 	const trace = options.workspacePages
 		? traceWorkspacePagesToPackagedChapters(
 				options.workspacePages,
@@ -1882,7 +2034,7 @@ export async function verifyPackagedEpub(
 		options.upstreamCheckpoints?.transformation !== undefined;
 
 	if (hasUpstream) {
-		const multiCheckpoint = reconcileAndVerifyCheckpoints(options.inventory, {
+		const baseMultiCheckpoint = reconcileAndVerifyCheckpoints(options.inventory, {
 			...(options.upstreamCheckpoints?.extraction
 				? { extraction: options.upstreamCheckpoints.extraction }
 				: {}),
@@ -1891,6 +2043,10 @@ export async function verifyPackagedEpub(
 				: {}),
 			packaging: checkpointInput,
 		});
+		const multiCheckpoint = mergeMultiCheckpointPackagedFallbackFindings(
+			baseMultiCheckpoint,
+			hydrated.unverifiableFindings,
+		);
 		return {
 			packageStatus: parsed.packageStatus,
 			canPublishDraft: parsed.canPublishDraft,
@@ -1906,12 +2062,16 @@ export async function verifyPackagedEpub(
 	}
 
 	const base = reconcileCheckpoint('packaging', options.inventory, checkpointInput);
-	const verified = verifyReconciledByKind({
+	const baseVerified = verifyReconciledByKind({
 		checkpoint: 'packaging',
 		inventory: options.inventory,
 		input: checkpointInput,
 		reconciled: base,
 	});
+	const verified = mergeVerifiedPackagedFallbackFindings(
+		baseVerified,
+		hydrated.unverifiableFindings,
+	);
 
 	return {
 		packageStatus: parsed.packageStatus,

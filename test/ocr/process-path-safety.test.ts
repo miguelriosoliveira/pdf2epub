@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runLocalOcr } from '../../src/ocr/local-runner.ts';
 import { MineruOcrProvider } from '../../src/ocr/mineru-provider.ts';
@@ -47,4 +49,50 @@ describe('OCR process and path safety', () => {
 			).rejects.toThrow('NUL byte');
 		},
 	);
+
+	it('renders Tesseract crops with Poppler without invoking Python', async () => {
+		mkdirSync('.cache', { recursive: true });
+		const dir = mkdtempSync(join('.cache', 'pdf2epub-poppler-crop-'));
+		const outputPath = join(dir, 'crop.png');
+		const calls: Array<{ command: string; args: string[] }> = [];
+		const png = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+			'base64',
+		);
+
+		try {
+			const provider = new TesseractOcrProvider({
+				platform: 'linux',
+				runCommand: async (command, args) => {
+					calls.push({ command, args });
+					if (command !== 'pdftoppm') {
+						throw new Error(`unexpected command: ${command}`);
+					}
+					const prefix = args.at(-1);
+					if (!prefix) throw new Error('missing pdftoppm output prefix');
+					mkdirSync(dirname(`${prefix}.png`), { recursive: true });
+					writeFileSync(`${prefix}.png`, png);
+					return '';
+				},
+			});
+
+			await provider.renderPageImage({
+				pdfPath: 'source.pdf',
+				page: 3,
+				outputPath,
+				dpi: 300,
+				crop: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
+				cropPadding: false,
+			});
+
+			expect(calls).toHaveLength(1);
+			expect(calls[0]).toMatchObject({
+				command: 'pdftoppm',
+				args: expect.arrayContaining(['-f', '3', '-l', '3', '-singlefile']),
+			});
+			expect(readFileSync(outputPath).subarray(0, 8)).toEqual(png.subarray(0, 8));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

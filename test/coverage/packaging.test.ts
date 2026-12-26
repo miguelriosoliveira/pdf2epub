@@ -9,6 +9,7 @@ import {
 	parseTransformationMarkdown,
 	type SourceInventoryInput,
 	type SourceRegionInput,
+	transformationInputFromWorkspace,
 } from '../../src/coverage/matcher.ts';
 import {
 	parsePackagedEpub,
@@ -380,6 +381,117 @@ function createSampleWorkspace(): {
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('verifyPackagedEpub — fixture controls & 3-checkpoint attribution', () => {
+	it('rejects ambiguous grouped fallback coverage without workspace metadata and hydrates upstream IDs', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'pdf2epub-packaged-fallback-'));
+		const epubPath = join(dir, 'grouped-fallback.epub');
+		try {
+			mkdirSync(join(dir, 'pages', 'figures'), { recursive: true });
+			const assetPath = 'figures/page-0007-figure-01.png';
+			writeFileSync(join(dir, 'pages', assetPath), VALID_PNG_BYTES);
+			writeBookManifest(dir, {
+				title: 'Grouped fallback',
+				author: 'Test',
+				language: 'en',
+				sourcePdf: join(dir, 'source.pdf'),
+				totalPages: 7,
+				scannedPages: [7],
+				threshold: 0.8,
+				ocrEngine: 'macos-vision',
+				createdAt: '2026-01-01T00:00:00Z',
+				updatedAt: '2026-01-01T00:00:00Z',
+				stats: {
+					cleanPages: 1,
+					flaggedPages: 0,
+					reviewedPages: 1,
+					totalFlaggedBlocks: 0,
+				},
+			});
+			const page = makePage(7, [
+				{
+					...makeBlock(
+						'p7-grouped',
+						'paragraph',
+						`![Source image fallback for equation on page 7](${assetPath})`,
+					),
+					bbox: { x: 0.1, y: 0.2, width: 0.8, height: 0.6 },
+					sourceImage: {
+						kind: 'equation',
+						reason: 'The grouped technical content could not be transcribed safely.',
+						regionIds: ['equation-7', 'diagram-7'],
+					},
+				},
+			]);
+			writePageFile(dir, page);
+
+			await buildEpubFromWorkspace({ bookDir: dir, outputPath: epubPath });
+			const epub = readFileSync(epubPath);
+			const inventory: SourceInventoryInput = {
+				selectedPages: [7],
+				regions: [
+					{
+						id: 'equation-7',
+						page: 7,
+						order: 0,
+						kind: 'equation',
+						bbox: { x: 0.2, y: 0.25, width: 0.6, height: 0.15 },
+						lines: [{ nativeText: 'x^2 + y^2 = z^2' }],
+						relationships: [],
+					},
+					{
+						id: 'diagram-7',
+						page: 7,
+						order: 1,
+						kind: 'figure',
+						bbox: { x: 0.2, y: 0.5, width: 0.6, height: 0.2 },
+						lines: [{ nativeText: 'A' }],
+						relationships: [],
+					},
+				],
+			};
+
+			const standalone = await verifyPackagedEpub({ epub, inventory });
+			expect(standalone.verified?.findings).toContainEqual(
+				expect.objectContaining({
+					category: 'uncertain',
+					regionId: null,
+					reason: expect.stringContaining('cannot be verified without covered region IDs'),
+				}),
+			);
+			expect(
+				standalone.checkpointInput?.items.some(item => item.asset?.fallbackRegionIds !== undefined),
+			).toBe(false);
+
+			const direct = await verifyPackagedEpub({
+				epub,
+				inventory,
+				workspacePages: [page],
+			});
+			expect(direct.verified?.regions.map(region => region.disposition.state)).toEqual([
+				'preserved',
+				'preserved',
+			]);
+			expect(direct.verified?.findings).toEqual([]);
+
+			const transformation = transformationInputFromWorkspace(dir, [7]);
+			const upstream = await verifyPackagedEpub({
+				epub,
+				inventory,
+				upstreamCheckpoints: { transformation },
+			});
+			expect(upstream.checkpointInput?.items[0]?.asset?.fallbackRegionIds).toEqual([
+				'equation-7',
+				'diagram-7',
+			]);
+			expect(upstream.verified?.regions.map(region => region.disposition.state)).toEqual([
+				'preserved',
+				'preserved',
+			]);
+			expect(upstream.verified?.findings).toEqual([]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	for (const variant of ['notes', 'signals', 'reflowed-notes'] as const) {
 		it(`passes unmodified packaged control "${variant}" across extraction, transformation, and packaging`, async () => {
 			const run = await controlRun(variant);

@@ -75,23 +75,33 @@ export const ConfidenceBreakdownSchema = z.object({
 });
 export type ConfidenceBreakdown = z.infer<typeof ConfidenceBreakdownSchema>;
 
-export const TextBlockSchema = z.object({
-	id: z.string().min(1),
-	kind: z.enum(BLOCK_KINDS),
-	headingLevel: z.number().int().min(1).max(6).optional(),
-	text: z.string(),
-	bbox: NormalizedBBoxSchema,
-	confidence: ConfidenceBreakdownSchema,
-	sourceImage: z
-		.object({
-			kind: CoverageRegionKindSchema,
-			reason: z.string().trim().min(1),
-			regionIds: z.array(z.string().min(1)).min(1).optional(),
-		})
-		.optional(),
-	repairedByLlm: z.boolean().optional(),
-	glmOcrSuggestion: z.string().optional(),
+export const SourceImageMetadataSchema = z.object({
+	kind: CoverageRegionKindSchema,
+	reason: z.string().trim().min(1),
+	regionIds: z.array(z.string().min(1)).min(1).optional(),
 });
+
+export const TextBlockSchema = z
+	.object({
+		id: z.string().min(1),
+		kind: z.enum(BLOCK_KINDS),
+		headingLevel: z.number().int().min(1).max(6).optional(),
+		text: z.string(),
+		bbox: NormalizedBBoxSchema,
+		confidence: ConfidenceBreakdownSchema,
+		sourceImage: SourceImageMetadataSchema.optional(),
+		repairedByLlm: z.boolean().optional(),
+		glmOcrSuggestion: z.string().optional(),
+	})
+	.superRefine((block, context) => {
+		if (block.sourceImage && block.kind !== 'paragraph') {
+			context.addIssue({
+				code: 'custom',
+				message: 'Source-image blocks must use an image-compatible paragraph kind.',
+				path: ['kind'],
+			});
+		}
+	});
 export type TextBlock = z.infer<typeof TextBlockSchema>;
 
 export const PageFrontmatterSchema = z.object({

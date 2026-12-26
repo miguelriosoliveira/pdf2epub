@@ -2107,7 +2107,20 @@ class LocalRecoveryCoordinator {
 	): void {
 		this.currentInput = candidate;
 		this.currentVerified = verified;
+		this.synchronizeRegionReports();
 		this.markEarlierRelatedPages(context);
+	}
+
+	private synchronizeRegionReports(): void {
+		const finalById = new Map(this.currentVerified.regions.map(region => [region.id, region]));
+		for (const report of this.regionReports) {
+			const finalRegion = finalById.get(report.regionId);
+			if (!finalRegion) continue;
+			report.finalState = finalRegion.disposition.state;
+			report.requiresHumanApproval =
+				finalRegion.disposition.state !== 'verified' &&
+				finalRegion.disposition.state !== 'preserved';
+		}
 	}
 
 	private recordFailedAttempt(
