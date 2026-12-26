@@ -724,6 +724,7 @@ async function evaluateFalseAlarmControl(
 			extraction: ctrl.extraction,
 			transformation: ctrl.transformation,
 		},
+		...(ctrl.workspacePages ? { workspacePages: ctrl.workspacePages } : {}),
 		...(ctrl.packagingExclusions ? { exclusions: ctrl.packagingExclusions } : {}),
 	});
 	const activeFallback = ctrl.fallback ?? undefined;

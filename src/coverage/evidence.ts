@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { createBookMarkdown } from '../markdown/book-markdown.ts';
 import {
 	loadAllPageDocuments,
 	readBookManifest,
@@ -39,6 +40,8 @@ import {
 	selectDefaultStrategies,
 } from './recovery.ts';
 import { fingerprintPdf, readCoveragePage, writeSourceInventory } from './store.ts';
+
+const recoveredMarkdown = createBookMarkdown();
 
 export type RefreshWorkspaceEvidenceOptions = {
 	sourcePdfOverride?: string;
@@ -101,7 +104,9 @@ function blockKindForItem(item: CheckpointOutputItem): TextBlock['kind'] {
 
 function recoveredSourceImage(item: CheckpointOutputItem): TextBlock['sourceImage'] {
 	const asset = item.asset;
-	if (!asset?.present || !asset.sourceKind || !asset.fallbackReason) return undefined;
+	if (!asset?.present || !asset.src?.trim() || !asset.sourceKind || !asset.fallbackReason) {
+		return undefined;
+	}
 	return {
 		kind: asset.sourceKind,
 		reason: asset.fallbackReason,
@@ -155,6 +160,32 @@ function recoveredConfidence(
 	);
 }
 
+function recoveredImageMarkdown(text: string, assetPath: string): string {
+	const trimmed = text.trim();
+	const tokens = recoveredMarkdown.parse(trimmed, {});
+	const inline = tokens[1];
+	const child = inline?.children;
+	const image =
+		tokens.length === 3 &&
+		tokens[0]?.type === 'paragraph_open' &&
+		inline?.type === 'inline' &&
+		tokens[2]?.type === 'paragraph_close' &&
+		child?.length === 1 &&
+		child[0]?.type === 'image'
+			? child[0]
+			: undefined;
+	const existingSource = image?.attrGet('src');
+	const markdownEscape = String.fromCodePoint(92);
+	const alt =
+		image?.content ??
+		trimmed
+			.replaceAll(markdownEscape, markdownEscape.repeat(2))
+			.replaceAll(']', `${markdownEscape}]`);
+	return typeof existingSource === 'string' && existingSource === assetPath
+		? trimmed
+		: `![${alt}](${assetPath})`;
+}
+
 function recoveredBlock(
 	item: CheckpointOutputItem,
 	existing: TextBlock | undefined,
@@ -164,10 +195,10 @@ function recoveredBlock(
 	const itemText = item.text ?? item.lines.join('\n');
 	const sourceImage = recoveredSourceImage(item);
 	const imageMarkdown =
-		sourceImage && item.asset?.src ? `![${itemText}](${item.asset.src})` : itemText;
+		sourceImage && item.asset?.src ? recoveredImageMarkdown(itemText, item.asset.src) : itemText;
 	const text = item.hasLeadingRule ? `---\n\n${imageMarkdown}` : imageMarkdown;
 	const bbox = recoveredBBox(item, existing);
-	const kind = blockKindForItem(item);
+	const kind = sourceImage ? 'paragraph' : blockKindForItem(item);
 	return {
 		id: existing?.id ?? `p${page}-recovery-${index + 1}`,
 		kind,

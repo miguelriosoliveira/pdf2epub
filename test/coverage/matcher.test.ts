@@ -186,6 +186,62 @@ describe('Bidirectional source/output reconciliation (01.06)', () => {
 			text: '![one](one.png) ![two](two.png)',
 		});
 	});
+
+	it('requires preserved fallbacks to cover source line and mark bounds', () => {
+		const source: SourceRegionInput = {
+			id: 'technical',
+			page: 1,
+			order: 0,
+			kind: 'table',
+			bbox: { x: 0.1, y: 0.1, width: 0.5, height: 0.2 },
+			lines: [
+				{
+					nativeText: 'Technical body',
+					bbox: { x: 0.58, y: 0.12, width: 0.12, height: 0.03 },
+				},
+			],
+			marks: [
+				{
+					kind: 'border',
+					bbox: { x: 0.08, y: 0.3, width: 0.1, height: 0.04 },
+				},
+			],
+			relationships: [],
+		};
+		const item: CheckpointOutputItem = {
+			location: 'pages/page-0001.md#block-1',
+			page: 1,
+			order: 0,
+			kind: 'figure',
+			bbox: { x: 0.1, y: 0.1, width: 0.5, height: 0.2 },
+			bboxMeasured: true,
+			lines: ['![fallback](figures/page-0001-figure-1.png)'],
+			asset: {
+				src: 'figures/page-0001-figure-1.png',
+				present: true,
+				sourceKind: 'table',
+				fallbackReason: 'Ambiguous table boundaries',
+				fallbackRegionIds: [source.id],
+			},
+		};
+		const inventory = { selectedPages: [1], regions: [source] };
+
+		const clipped = reconcileCheckpoint('transformation', inventory, { items: [item] });
+		expect(clipped.regions[0]?.disposition.state).toBe('conflicting');
+		expect(clipped.findings.some(finding => finding.category === 'clipped')).toBe(true);
+
+		const covered = reconcileCheckpoint('transformation', inventory, {
+			items: [{ ...item, bbox: { x: 0.08, y: 0.1, width: 0.62, height: 0.24 } }],
+		});
+		expect(covered.regions[0]?.disposition.state).toBe('preserved');
+
+		const { bbox: _bbox, ...itemWithoutBounds } = item;
+		const packagingWithoutBounds = reconcileCheckpoint('packaging', inventory, {
+			items: [{ ...itemWithoutBounds, bboxMeasured: false }],
+		});
+		expect(packagingWithoutBounds.regions[0]?.disposition.state).toBe('preserved');
+	});
+
 	it('passes intact controls, legal reflow, side-by-side sequential flow, and identical passages at distinct locations', async () => {
 		for (const variant of ['notes', 'signals', 'reflowed-notes'] as const) {
 			const book: Book = variant === 'signals' ? 'signals' : 'notes';

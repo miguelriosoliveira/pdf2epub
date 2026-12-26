@@ -1,6 +1,13 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parsePageDocument, serializePageDocument } from '../../src/markdown/page-serializer.ts';
+import {
+	parsePageDocument,
+	serializePageDocument,
+	writePageFile,
+} from '../../src/markdown/page-serializer.ts';
 import type { PageDocument } from '../../src/types/domain.ts';
+import { createTempDir } from '../support/temporary-directory.ts';
 
 describe('Markdown round-trip serialization', () => {
 	it('serializes and parses page-NNNN.md preserving frontmatter and @flagged annotations', () => {
@@ -159,5 +166,73 @@ describe('Markdown round-trip serialization', () => {
 		expect(parsed.blocks).toHaveLength(1);
 		expect(parsed.blocks[0]?.confidence.flagged).toBe(false);
 		expect(parsed.blocks[0]?.text).toContain('@flagged');
+	});
+
+	it('tolerates an unclosed legacy @flagged annotation at EOF', () => {
+		const markdown = [
+			'---',
+			'page: 47',
+			'status: needs-review',
+			'confidence: 0.5',
+			'flaggedBlocks: 1',
+			'continuesFromPrev: false',
+			'continuesToNext: false',
+			'---',
+			'',
+			'<!-- @flagged id="legacy" score="0.4" reasons="review" bbox="0,0,1,0.1" -->',
+			'Legacy body without a closing marker.',
+		].join('\n');
+
+		const parsed = parsePageDocument(markdown);
+		expect(parsed.blocks).toHaveLength(1);
+		expect(parsed.blocks[0]?.id).toBe('legacy');
+		expect(parsed.blocks[0]?.confidence.flagged).toBe(true);
+		expect(parsed.blocks[0]?.text).toBe('Legacy body without a closing marker.');
+	});
+
+	it('rejects source-image annotations whose body is not one image link', () => {
+		const sourceImageHeader =
+			'<!-- @source-image id="equation-48" bbox="0.2,0.3,0.4,0.12" kind="ZXF1YXRpb24" reason="ZmFsbGJhY2s" -->';
+		const frontmatter = [
+			'---',
+			'page: 48',
+			'status: clean',
+			'confidence: 1',
+			'flaggedBlocks: 0',
+			'continuesFromPrev: false',
+			'continuesToNext: false',
+			'---',
+		].join('\n');
+
+		expect(() =>
+			parsePageDocument(
+				[
+					frontmatter,
+					'',
+					sourceImageHeader,
+					'plain text is not a source image',
+					'<!-- /@source-image -->',
+				].join('\n'),
+			),
+		).toThrow('one valid image Markdown link');
+	});
+
+	it('writes page files with an atomic sibling rename and no leftover temp file', () => {
+		const bookDir = createTempDir();
+		const doc: PageDocument = {
+			frontmatter: {
+				page: 49,
+				status: 'clean',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [],
+		};
+
+		const path = writePageFile(bookDir, doc);
+		expect(readFileSync(path, 'utf8')).toBe(serializePageDocument(doc));
+		expect(readdirSync(join(bookDir, 'pages'))).toEqual(['page-0049.md']);
 	});
 });
