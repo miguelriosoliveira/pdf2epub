@@ -18,7 +18,13 @@ import { CoveragePolicyError } from '../coverage/report.ts';
 import type { OcrProvider, RenderPageImageOptions } from '../ocr/provider.ts';
 import type { OcrBatchOutput, OcrEngine } from '../types/domain.ts';
 import { type ReviewServerHandle, startReviewServer } from '../web/server.ts';
-import { runGit, runGitBuffer } from './git.ts';
+import {
+	getHeadSha,
+	getMergeBase,
+	getRepositoryRoot,
+	getTrackedDiff,
+	getUntrackedFiles,
+} from './git.ts';
 
 const PNG_1X1 = Buffer.from(
 	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -122,7 +128,7 @@ function isPathInside(root: string, candidate: string): boolean {
 
 function resolveArtifactDir(rawPath: string): string {
 	const artifactDir = resolve(rawPath);
-	const repositoryRoot = resolve(runGit(['rev-parse', '--show-toplevel']));
+	const repositoryRoot = resolve(getRepositoryRoot());
 	const allowedRoots = [resolve(repositoryRoot, '.cache', 'verify-pdf2epub'), resolve(tmpdir())];
 	const selectedRoot = allowedRoots.find(root => isPathInside(root, artifactDir));
 	if (!selectedRoot) {
@@ -142,11 +148,8 @@ function resolveArtifactDir(rawPath: string): string {
 }
 
 function readWorkingTreeState(repositoryRoot: string): ProductVerificationEvidence['workingTree'] {
-	const trackedDiff = runGitBuffer(['diff', '--binary', '--no-ext-diff', 'HEAD', '--']);
-	const untrackedPaths = runGitBuffer(['ls-files', '--others', '--exclude-standard', '-z'])
-		.toString('utf8')
-		.split('\0')
-		.filter(Boolean);
+	const trackedDiff = getTrackedDiff();
+	const untrackedPaths = getUntrackedFiles();
 	const hash = createHash('sha256');
 	hash.update('tracked-diff\0');
 	hash.update(trackedDiff);
@@ -188,10 +191,10 @@ async function captureOutput(
 	console.error = (...args: unknown[]) => output.push(formatConsoleArguments(args));
 	try {
 		await action();
-	} catch (caught) {
+	} catch (error_) {
 		failed = true;
-		error = caught;
-		output.push(`Error: ${caught instanceof Error ? caught.message : String(caught)}`);
+		error = error_;
+		output.push(`Error: ${error_ instanceof Error ? error_.message : String(error_)}`);
 	} finally {
 		console.log = originalLog;
 		console.error = originalError;
@@ -263,9 +266,9 @@ export async function runProductVerification(
 		}
 	}
 
-	const initialHeadSha = runGit(['rev-parse', 'HEAD']);
-	const initialBaseSha = runGit(['merge-base', '--', options.baseRef ?? 'origin/main', 'HEAD']);
-	const repositoryRoot = resolve(runGit(['rev-parse', '--show-toplevel']));
+	const initialHeadSha = getHeadSha();
+	const initialBaseSha = getMergeBase(options.baseRef ?? 'origin/main');
+	const repositoryRoot = resolve(getRepositoryRoot());
 	const initialWorkingTree = readWorkingTreeState(repositoryRoot);
 	const workspaceRoot = mkdtempSync(join(tmpdir(), 'pdf2epub-verify-'));
 	if (options.keepWorkspace) {
@@ -364,8 +367,8 @@ export async function runProductVerification(
 			);
 		}
 
-		const finalHeadSha = runGit(['rev-parse', 'HEAD']);
-		const finalBaseSha = runGit(['merge-base', '--', options.baseRef ?? 'origin/main', 'HEAD']);
+		const finalHeadSha = getHeadSha();
+		const finalBaseSha = getMergeBase(options.baseRef ?? 'origin/main');
 		const finalWorkingTree = readWorkingTreeState(repositoryRoot);
 		if (
 			finalHeadSha !== initialHeadSha ||

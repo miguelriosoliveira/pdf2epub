@@ -75,7 +75,6 @@ cleanup at a user `books/` directory, source PDF or unrelated workspace.
 
 ```bash
 pnpm verify:pdf2epub --keep-workspace
-pnpm verify:pdf2epub --base origin/main
 ```
 
 ## Maintenance
