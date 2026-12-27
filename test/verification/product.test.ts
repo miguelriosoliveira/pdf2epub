@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { getRepositoryRoot, getShortHeadSha, gitRefExists } from '../../src/verification/git.ts';
 import { runProductVerification } from '../../src/verification/product.ts';
 
 describe('deterministic product verification', () => {
@@ -62,6 +63,28 @@ describe('deterministic product verification', () => {
 			}),
 		).rejects.toThrow(/must be inside/);
 		expect(existsSync(artifactDir)).toBe(false);
+	});
+
+	it('keeps a workspace only when explicitly requested', async () => {
+		const artifactDir = mkdtempSync(join(tmpdir(), 'pdf2epub-verification-kept-'));
+		directories.push(artifactDir);
+		const evidence = await runProductVerification({
+			artifactDir,
+			baseRef: 'HEAD',
+			keepWorkspace: true,
+		});
+
+		expect(evidence.workspace.removed).toBe(false);
+		expect(existsSync(evidence.workspace.path)).toBe(true);
+		directories.push(evidence.workspace.path);
+	});
+
+	it('resolves bounded Git facts through a fixed executable', () => {
+		expect(getRepositoryRoot()).toBe(process.cwd());
+		expect(getShortHeadSha()).toMatch(/^[0-9a-f]{12}$/);
+		expect(gitRefExists('refs/heads/main')).toBe(true);
+		expect(gitRefExists('refs/heads/pdf2epub-definitely-missing')).toBe(false);
+		expect(() => gitRefExists('bad..ref')).toThrow(/Invalid Git ref/);
 	});
 
 	it('preserves the failed flow in the run log', async () => {
