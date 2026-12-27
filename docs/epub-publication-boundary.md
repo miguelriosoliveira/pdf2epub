@@ -36,10 +36,15 @@ the first concrete blocker that can make an artifact unsafe to publish.
 
 The caller supplies:
 
-- the workspace path and parsed page documents;
-- chapter count, publication flags and fallback availability;
-- a renderer that accepts the current workspace inspection and optional
-  generated draft notices, then returns EPUB bytes plus expected asset bytes.
+- the workspace path, publication flags, optional fallback availability and
+  inventory override;
+- a renderer that receives the current inspection, manifest, freshly loaded
+  pages and generated draft notices;
+- the renderer returns EPUB bytes, expected asset bytes, chapter count and
+  stitched-paragraph count.
+
+The boundary owns loading the manifest and pages after workspace reconciliation,
+so the caller cannot render from a stale pre-refresh snapshot.
 
 The boundary returns a discriminated result:
 
