@@ -142,8 +142,10 @@ Use the current policy fields and this shape:
 
 For non-product changes, set `productVerification` to `not-applicable` with a
 reason. Use `not-run` for an applicable but unexecuted verification and mark the
-outcome `needs-user-decision` or `blocked`. A completed outcome requires passed
-checks, passed or not-applicable product verification, and resolved findings.
+outcome `needs-user-decision` or `blocked` and the decision `human-review` or
+`blocked`. Keep `eligible-for-shadow` for completed deliveries that meet all
+requirements. A completed outcome requires passed checks, passed or
+not-applicable product verification, and resolved findings.
 
 Validate and bind the evidence with:
 

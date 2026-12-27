@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -50,7 +50,31 @@ function readPolicyFromRef(ref: string): {
 	return { path, raw };
 }
 
-function currentState(baseRef: string, headRef: string) {
+async function readWorkingTreeStatus(): Promise<'clean' | 'dirty'> {
+	return new Promise((resolveStatus, reject) => {
+		const gitStatus = spawn('git', ['status', '--porcelain=v1', '--untracked-files=all', '-z'], {
+			stdio: ['ignore', 'pipe', 'inherit'],
+		});
+		let dirty = false;
+		gitStatus.stdout.on('data', () => {
+			dirty = true;
+		});
+		gitStatus.once('error', reject);
+		gitStatus.once('close', (code, signal) => {
+			if (code === 0) {
+				resolveStatus(dirty ? 'dirty' : 'clean');
+				return;
+			}
+			reject(
+				new Error(
+					`git status failed${signal ? ` with signal ${signal}` : ` with exit code ${code}`}`,
+				),
+			);
+		});
+	});
+}
+
+async function currentState(baseRef: string, headRef: string) {
 	const { raw } = readPolicyFromRef(headRef);
 	const policy = parseAgentRiskPolicy(parse(raw.toString('utf8')));
 	const changedPaths = changedPathsForRefs(baseRef, headRef);
@@ -63,10 +87,8 @@ function currentState(baseRef: string, headRef: string) {
 			policyVersion: policy.version,
 			policySha256: createHash('sha256').update(raw).digest('hex'),
 			risk: classifyChangedPaths(policy, changedPaths).risk,
-			workingTreeStatus:
-				runGit(['status', '--porcelain=v1', '--untracked-files=all', '-z']).length === 0
-					? 'clean'
-					: 'dirty',
+			workingTreeStatus: await readWorkingTreeStatus(),
+			checkedOutHeadSha: runGit(['rev-parse', 'HEAD']),
 		},
 	};
 }
@@ -76,8 +98,8 @@ program
 	.description('Classify changed paths between two refs')
 	.requiredOption('--base <ref>', 'Base ref or commit')
 	.option('--head <ref>', 'Head ref or commit', 'HEAD')
-	.action((options: { base: string; head: string }) => {
-		const { changedPaths, policy } = currentState(options.base, options.head);
+	.action(async (options: { base: string; head: string }) => {
+		const { changedPaths, policy } = await currentState(options.base, options.head);
 		const result = classifyChangedPaths(policy, changedPaths);
 		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 	});
@@ -102,11 +124,11 @@ program
 	.requiredOption('--evidence <file>', 'Verification evidence JSON file')
 	.requiredOption('--base <ref>', 'Base ref or commit')
 	.option('--head <ref>', 'Head ref or commit', 'HEAD')
-	.action((options: { evidence: string; base: string; head: string }) => {
+	.action(async (options: { evidence: string; base: string; head: string }) => {
 		const evidence = parseVerificationEvidence(
 			JSON.parse(readFileSync(resolve(options.evidence), 'utf8')),
 		);
-		const { state } = currentState(options.base, options.head);
+		const { state } = await currentState(options.base, options.head);
 		const result = verifyEvidenceCurrent(evidence, state);
 		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 		if (!result.current) process.exitCode = 1;

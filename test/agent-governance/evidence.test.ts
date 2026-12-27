@@ -30,6 +30,7 @@ const CURRENT: VerificationState = {
 	policySha256: EVIDENCE.policySha256,
 	risk: EVIDENCE.risk,
 	workingTreeStatus: 'clean',
+	checkedOutHeadSha: EVIDENCE.headSha,
 };
 
 const DELIVERY_EVIDENCE = {
@@ -94,6 +95,20 @@ describe('agent verification evidence', () => {
 		expect(result).toEqual({
 			current: false,
 			reasons: ['working tree changed since delivery verification'],
+		});
+	});
+
+	it('rejects version 2 delivery evidence when another head is checked out', () => {
+		const result = verifyEvidenceCurrent(parseDeliveryEvidence(DELIVERY_EVIDENCE), {
+			...CURRENT,
+			checkedOutHeadSha: 'ffffffffffffffffffffffffffffffffffffffff',
+		});
+
+		expect(result).toEqual({
+			current: false,
+			reasons: [
+				`checked-out HEAD ffffffffffffffffffffffffffffffffffffffff does not match selected head ${CURRENT.headSha}`,
+			],
 		});
 	});
 
@@ -224,6 +239,21 @@ describe('agent verification evidence', () => {
 						severity: 'high',
 						message: 'The product flow is broken.',
 						nextAction: 'Fix the flow and rerun verification.',
+					},
+				],
+			}),
+		).toThrow(/eligible-for-shadow.*completed delivery/u);
+	});
+
+	it('rejects shadow eligibility when only an unresolved risk remains', () => {
+		expect(() =>
+			parseDeliveryEvidence({
+				...DELIVERY_EVIDENCE,
+				unresolvedRisks: [
+					{
+						severity: 'medium',
+						message: 'A manual compatibility check remains.',
+						nextAction: 'Complete the compatibility check.',
 					},
 				],
 			}),
