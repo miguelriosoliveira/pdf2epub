@@ -82,7 +82,7 @@ describe('deterministic product verification', () => {
 	it('resolves bounded Git facts through a fixed executable', () => {
 		expect(getRepositoryRoot()).toBe(process.cwd());
 		expect(getShortHeadSha()).toMatch(/^[0-9a-f]{12}$/);
-		expect(gitRefExists('refs/heads/main')).toBe(true);
+		expect(gitRefExists('HEAD')).toBe(true);
 		expect(gitRefExists('refs/heads/pdf2epub-definitely-missing')).toBe(false);
 		expect(() => gitRefExists('bad..ref')).toThrow(/Invalid Git ref/);
 	});
