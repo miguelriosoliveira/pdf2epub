@@ -495,11 +495,11 @@ Essa auditoria deve ser somente leitura primeiro. Preservar itens tocados por ma
 
 ### Como encaixar estas auditorias no trabalho em andamento
 
-Estas frentes complementam, mas não devem interromper, a sequência já aprovada de governança (#53), verificação do produto (#59), contratos de publicação (#60), workflow (#57), avaliações (#58) e shadow review (#61).
+Estas frentes complementam, mas não devem interromper, a sequência já aprovada de governança (#53), verificação do produto (#59), contratos de publicação (#60), workflow (#57), histórico/telemetria (#64), avaliações (#58), auditorias (#65/#66) e shadow review (#61).
 
 A prioridade é:
 
-1. Manter a configuração de histórico e começar a capturar metadados com redaction desde já, sem esperar por todas as integrações.
+1. Preservar o histórico que os harnesses já oferecem com redaction, sem antecipar o entregável de #64: a implementação estruturada de histórico e telemetria começa depois de #57.
 2. Usar o baseline existente como ponto de partida e melhorar progressivamente as medidas de tempo, intervenções e custo; não inventar dados históricos que não foram registrados.
 3. Alimentar #58 com falhas históricas reproduzíveis, preservando a suíte pequena no começo e expandindo conforme surgirem casos de valor.
 4. Rodar auditorias de tool/compute, testes, slop, CI e custos como diagnósticos separados; transformar apenas achados comprovados em issues/PRs.
@@ -531,7 +531,6 @@ As práticas dos autores devem ser adaptadas, não imitadas sem contexto:
 - [All Code Is Slop (Except Mine) — AI Engineer, 14 nov. 2026](https://www.youtube.com/watch?v=O_zcc6Xl12g): palestra sobre arquitetura, restrições, CI, runtime e verificação formal.
 - [Entrevista sobre XAI/Grok Bot — transcrição anotada](https://poteto.fyi/en/interviews/lauren-tan-xai-grokbot/): verificação como primeira skill, feature maps, avaliações de skills e correções empurradas para arquitetura/CI. É um arquivo comunitário, não uma publicação oficial da autora.
 - [pstack — Cursor plugins](https://github.com/cursor/plugins/tree/main/pstack): referência prática para criação/manutenção de skills de verificação e outras rotinas de engenharia.
-
 
 ### Theo (@theo)
 
