@@ -312,11 +312,20 @@ Use testes determinísticos como critério primário. Para rubricas subjetivas, 
   implementação. Redirecionar callers antes de apagar as interfaces internas
   antigas. Só então repetir o padrão em OCR ou recovery.
 
+**Decisão de roteamento aprovada para agentes (27 dez. 2026):** a Política D é
+o caminho padrão. O `local-coder` (alternativa B) não deve ser escolhido
+implicitamente nem usado como fallback: ele só pode ser acionado por opt-in
+explícito do maintainer e executa de forma assíncrona. A Etapa 2 encerra ao
+registrar essa escolha; a Etapa 3 deve implementar esse contrato sem alterar a
+política de confiança, os gates ou a necessidade de evidência.
+
 **Saída:** menos classes de erro dependem da memória ou obediência do agente.
 
 ### Etapa 3 — Padronizar o fluxo de implementação
 
 - Evoluir as skills a partir do fluxo entendimento → spec → tickets verticais → TDD → verificação.
+- Implementar a política de roteamento aprovada na Etapa 2, mantendo a Política
+  D como padrão e `local-coder` restrito a opt-in assíncrono.
 - Manter `AGENTS.md` como índice curto para comandos e limites; não o transformar em manual.
 - Documentar os contratos de entrega de cada etapa e o formato das evidências.
 - Só introduzir uma nova skill quando houver uma tarefa repetida e um problema observado que ela resolva.
@@ -531,7 +540,6 @@ As práticas dos autores devem ser adaptadas, não imitadas sem contexto:
 - [All Code Is Slop (Except Mine) — AI Engineer, 14 nov. 2026](https://www.youtube.com/watch?v=O_zcc6Xl12g): palestra sobre arquitetura, restrições, CI, runtime e verificação formal.
 - [Entrevista sobre XAI/Grok Bot — transcrição anotada](https://poteto.fyi/en/interviews/lauren-tan-xai-grokbot/): verificação como primeira skill, feature maps, avaliações de skills e correções empurradas para arquitetura/CI. É um arquivo comunitário, não uma publicação oficial da autora.
 - [pstack — Cursor plugins](https://github.com/cursor/plugins/tree/main/pstack): referência prática para criação/manutenção de skills de verificação e outras rotinas de engenharia.
-
 
 ### Theo (@theo)
 
