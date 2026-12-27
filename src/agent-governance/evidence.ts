@@ -11,6 +11,7 @@ const VerificationStateSchema = z.strictObject({
 	policySha256: PolicyShaSchema,
 	risk: AgentRiskSchema,
 	workingTreeStatus: z.enum(['clean', 'dirty']).optional(),
+	checkedOutHeadSha: GitShaSchema.optional(),
 });
 
 export const CANONICAL_PROJECT_CHECKS = [
@@ -190,6 +191,13 @@ export function verifyEvidenceCurrent(
 		);
 	}
 	if (evidence.version === 2) {
+		if (!state.checkedOutHeadSha) {
+			reasons.push('checked-out HEAD is unavailable for delivery evidence verification');
+		} else if (state.checkedOutHeadSha !== state.headSha) {
+			reasons.push(
+				`checked-out HEAD ${state.checkedOutHeadSha} does not match selected head ${state.headSha}`,
+			);
+		}
 		if (!state.workingTreeStatus) {
 			reasons.push('working tree state is unavailable for delivery evidence verification');
 		} else if (state.workingTreeStatus !== evidence.workingTreeStatus) {
