@@ -1,4 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createCliProgram } from '../cli/index.ts';
@@ -7,7 +18,7 @@ import { CoveragePolicyError } from '../coverage/report.ts';
 import type { OcrProvider, RenderPageImageOptions } from '../ocr/provider.ts';
 import type { OcrBatchOutput, OcrEngine } from '../types/domain.ts';
 import { type ReviewServerHandle, startReviewServer } from '../web/server.ts';
-import { runGit } from './git.ts';
+import { runGit, runGitBuffer } from './git.ts';
 
 const PNG_1X1 = Buffer.from(
 	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -46,6 +57,10 @@ export interface ProductVerificationEvidence {
 	workspace: {
 		path: string;
 		removed: boolean;
+	};
+	workingTree: {
+		status: 'clean' | 'dirty';
+		contentSha256: string;
 	};
 	artifacts: {
 		evidence: string;
@@ -124,6 +139,35 @@ function resolveArtifactDir(rawPath: string): string {
 		);
 	}
 	return realArtifactDir;
+}
+
+function readWorkingTreeState(repositoryRoot: string): ProductVerificationEvidence['workingTree'] {
+	const trackedDiff = runGitBuffer(['diff', '--binary', '--no-ext-diff', 'HEAD', '--']);
+	const untrackedPaths = runGitBuffer(['ls-files', '--others', '--exclude-standard', '-z'])
+		.toString('utf8')
+		.split('\0')
+		.filter(Boolean);
+	const hash = createHash('sha256');
+	hash.update('tracked-diff\0');
+	hash.update(trackedDiff);
+	for (const path of untrackedPaths) {
+		const absolutePath = resolve(repositoryRoot, path);
+		if (!isPathInside(repositoryRoot, absolutePath)) {
+			throw new Error(`Refusing to fingerprint path outside repository: ${path}`);
+		}
+		const stats = lstatSync(absolutePath);
+		const content = stats.isSymbolicLink()
+			? Buffer.from(readlinkSync(absolutePath, 'utf8'))
+			: readFileSync(absolutePath);
+		hash.update('untracked\0');
+		hash.update(path);
+		hash.update(stats.isSymbolicLink() ? 'symlink\0' : 'file\0');
+		hash.update(content);
+	}
+	return {
+		status: trackedDiff.byteLength === 0 && untrackedPaths.length === 0 ? 'clean' : 'dirty',
+		contentSha256: hash.digest('hex'),
+	};
 }
 
 function formatConsoleArguments(args: unknown[]): string {
@@ -221,6 +265,8 @@ export async function runProductVerification(
 
 	const initialHeadSha = runGit(['rev-parse', 'HEAD']);
 	const initialBaseSha = runGit(['merge-base', '--', options.baseRef ?? 'origin/main', 'HEAD']);
+	const repositoryRoot = resolve(runGit(['rev-parse', '--show-toplevel']));
+	const initialWorkingTree = readWorkingTreeState(repositoryRoot);
 	const workspaceRoot = mkdtempSync(join(tmpdir(), 'pdf2epub-verify-'));
 	const bookDir = join(workspaceRoot, 'book');
 	const sourcePdf = join(workspaceRoot, 'synthetic-offline-source.pdf');
@@ -317,8 +363,13 @@ export async function runProductVerification(
 
 		const finalHeadSha = runGit(['rev-parse', 'HEAD']);
 		const finalBaseSha = runGit(['merge-base', '--', options.baseRef ?? 'origin/main', 'HEAD']);
-		if (finalHeadSha !== initialHeadSha || finalBaseSha !== initialBaseSha) {
-			throw new Error('Repository revision changed during product verification.');
+		const finalWorkingTree = readWorkingTreeState(repositoryRoot);
+		if (
+			finalHeadSha !== initialHeadSha ||
+			finalBaseSha !== initialBaseSha ||
+			finalWorkingTree.contentSha256 !== initialWorkingTree.contentSha256
+		) {
+			throw new Error('Repository revision or working tree changed during product verification.');
 		}
 		if (!options.keepWorkspace) {
 			rmSync(workspaceRoot, { recursive: true, force: true });
@@ -343,6 +394,7 @@ export async function runProductVerification(
 				path: workspaceRoot,
 				removed: !existsSync(workspaceRoot),
 			},
+			workingTree: initialWorkingTree,
 			artifacts: {
 				evidence: evidencePath,
 				runLog: runLogPath,

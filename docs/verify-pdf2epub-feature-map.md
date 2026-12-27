@@ -67,12 +67,12 @@ Do not add private PDFs, derived private text or OCR model weights here.
 The default artifact root is
 `.cache/verify-pdf2epub/<timestamp>-<short-head-sha>/`. Each run writes:
 
-| Artifact        | Purpose                                                                                        |
-| --------------- | ---------------------------------------------------------------------------------------------- |
-| `evidence.json` | Versioned schema with head/base SHAs, flow durations/output, package summary and cleanup state |
-| `run.log`       | Captured output for scan, status, review and build                                             |
-| `review.html`   | Rendered review application entry point                                                        |
-| `output.epub`   | Produced archive available for independent inspection                                          |
+| Artifact        | Purpose                                                                                                                   |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `evidence.json` | Versioned schema with head/base SHAs, working-tree content hash, flow durations/output, package summary and cleanup state |
+| `run.log`       | Captured output for scan, status, review and build                                                                        |
+| `review.html`   | Rendered review application entry point                                                                                   |
+| `output.epub`   | Produced archive available for independent inspection                                                                     |
 
 The generated workspace is created below the OS temporary directory and removed
 when the run finishes. `--keep-workspace` is a debugging exception: it preserves

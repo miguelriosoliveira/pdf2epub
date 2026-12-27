@@ -3,10 +3,13 @@ import { execFileSync, spawnSync } from 'node:child_process';
 const GIT_EXECUTABLE = '/usr/bin/git';
 
 export function runGit(args: readonly string[]): string {
+	return runGitBuffer(args).toString('utf8').trim();
+}
+
+export function runGitBuffer(args: readonly string[]): Buffer {
 	return execFileSync(GIT_EXECUTABLE, [...args], {
-		encoding: 'utf8',
 		stdio: ['ignore', 'pipe', 'pipe'],
-	}).trim();
+	});
 }
 
 export function gitRefExists(ref: string): boolean {

@@ -44,13 +44,15 @@ using `--allow-unreviewed`, `--draft`, or by weakening publication checks.
 Evidence records:
 
 - `headSha` and merge-base `baseSha`;
+- clean/dirty status and a SHA-256 identity for the tracked diff and untracked
+  files executed by the run;
 - duration and captured output for each flow;
 - EPUB package status, spine, navigation and asset counts;
 - exact paths to the run log, review HTML, evidence and EPUB;
 - whether the verifier-owned temporary workspace was removed.
 
-If a command must be rerun after a commit or base update, use the new evidence.
-Never reuse an artifact bound to older SHAs.
+If a command must be rerun after a commit, base update or working-tree change,
+use the new evidence. Never reuse an artifact bound to older content.
 
 ## Proportional checks
 

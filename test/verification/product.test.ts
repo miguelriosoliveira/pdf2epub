@@ -26,6 +26,7 @@ describe('deterministic product verification', () => {
 		expect(evidence.mode).toBe('deterministic-offline');
 		expect(evidence.headSha).toMatch(/^[0-9a-f]{40}$/);
 		expect(evidence.baseSha).toMatch(/^[0-9a-f]{40}$/);
+		expect(evidence.workingTree.contentSha256).toMatch(/^[0-9a-f]{64}$/);
 		expect(evidence.steps.map(step => step.name)).toEqual(['scan', 'status', 'review', 'build']);
 		expect(evidence.steps.every(step => step.status === 'passed')).toBe(true);
 		expect(evidence.epub).toMatchObject({
