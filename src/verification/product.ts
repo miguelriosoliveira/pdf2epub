@@ -268,6 +268,9 @@ export async function runProductVerification(
 	const repositoryRoot = resolve(runGit(['rev-parse', '--show-toplevel']));
 	const initialWorkingTree = readWorkingTreeState(repositoryRoot);
 	const workspaceRoot = mkdtempSync(join(tmpdir(), 'pdf2epub-verify-'));
+	if (options.keepWorkspace) {
+		console.log(`[pdf2epub] Debug workspace preserved at: ${workspaceRoot}`);
+	}
 	const bookDir = join(workspaceRoot, 'book');
 	const sourcePdf = join(workspaceRoot, 'synthetic-offline-source.pdf');
 	const steps: ProductVerificationStep[] = [];
