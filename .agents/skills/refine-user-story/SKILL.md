@@ -6,9 +6,16 @@ description: Refine pdf2epub GitHub issues and epics into implementation-ready u
 
 # Refine pdf2epub user stories
 
+Use the Ground, Specify, and Shape stages of
+[`docs/agent-implementation-workflow.md`](../../../docs/agent-implementation-workflow.md)
+as the shared implementation contract. This skill owns issue refinement,
+confirmation, and publication; implementation remains outside this skill.
+
 ## 1. Ground the story
 
-Read the current issue, comments, parent and child relationships, linked pull requests, relevant code and tests, `README.md`, and `ROADMAP.md`. Follow the repository instructions currently present in the checkout.
+Apply the workflow's Ground stage to the current issue, comments, parent and
+child relationships, linked pull requests, relevant code and tests, `README.md`,
+and `ROADMAP.md`.
 
 Use remembered or prior-generated summaries as leads, not requirements.
 
@@ -16,29 +23,17 @@ Use remembered or prior-generated summaries as leads, not requirements.
 
 ## 2. Resolve product boundaries
 
-Ask focused questions about decisions that change scope or acceptance:
-
-- who receives the value,
-- required and optional behavior,
-- failure and edge cases,
-- compatibility and data-preservation expectations,
-- offline, performance, privacy, and manual-review constraints,
-- work deliberately left out of scope.
-
-Batch related questions. Continue until every material boundary has an answer. Use the `grilling` skill when the user explicitly requests relentless questioning.
+Apply the workflow's Specify stage. Batch questions about unresolved product
+boundaries and continue until every material boundary has an answer. Use the
+`grilling` skill when the user explicitly requests relentless questioning.
 
 **Completion criterion:** No disputed requirement is hidden by an implementation assumption.
 
 ## 3. Shape independently deliverable work
 
-Keep the parent story outcome-focused. Split children only when each child has:
-
-- one deliverable outcome,
-- explicit prerequisites,
-- independently meaningful verification,
-- a concise scope boundary.
-
-Order prerequisites before consumers. Preserve the existing issue hierarchy unless the user requests a different structure.
+Apply the workflow's Shape stage. Keep the parent story outcome-focused,
+preserve the existing issue hierarchy unless requested otherwise, and order
+prerequisites before consumers.
 
 **Completion criterion:** The proposed work is dependency-ordered and each child can be understood, implemented, and verified independently.
 
@@ -60,7 +55,8 @@ As a <user>, I want <outcome> so that <value>.
 **Excluded:** work intentionally delegated elsewhere or deferred.
 ```
 
-Acceptance criteria must be testable without prescribing an implementation design. Include only project checks applicable to the story.
+Acceptance criteria must be testable without prescribing an implementation
+design. Include only project checks applicable to the story.
 
 **Completion criterion:** The draft states a reader-visible outcome, testable behavior, verification, and explicit exclusions.
 

@@ -3,6 +3,11 @@
 Run project commands from this repository root. The canonical checks are
 `pnpm lint:check`, `pnpm typecheck`, and `pnpm test:cov`.
 
+For issue grounding, vertical delivery, TDD, verification, and delivery
+evidence, follow
+[`docs/agent-implementation-workflow.md`](docs/agent-implementation-workflow.md).
+Skills add only task-specific procedures.
+
 `pnpm sonar:scan` uses the project-local scanner. Run `pnpm test:cov` first and
 provide `SONAR_TOKEN` for local scans; CI authenticates before using the same
 command.

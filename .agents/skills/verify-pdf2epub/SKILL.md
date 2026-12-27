@@ -6,6 +6,11 @@ description: Verify pdf2epub CLI, review UI and packaged EPUB behavior with dete
 
 # Verify pdf2epub
 
+Follow Verify and record delivery in
+[`docs/agent-implementation-workflow.md`](../../../docs/agent-implementation-workflow.md).
+This skill owns the pdf2epub-specific product verifier and artifact
+interpretation; it does not replace focused tests or the canonical checks.
+
 ## Purpose
 
 Prove behavior through the real `scan`, `status`, `review`, and `build` handlers

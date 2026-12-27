@@ -63,6 +63,10 @@ function currentState(baseRef: string, headRef: string) {
 			policyVersion: policy.version,
 			policySha256: createHash('sha256').update(raw).digest('hex'),
 			risk: classifyChangedPaths(policy, changedPaths).risk,
+			workingTreeStatus:
+				runGit(['status', '--porcelain=v1', '--untracked-files=all', '-z']).length === 0
+					? 'clean'
+					: 'dirty',
 		},
 	};
 }

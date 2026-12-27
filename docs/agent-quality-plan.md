@@ -321,6 +321,9 @@ Use testes determinísticos como critério primário. Para rubricas subjetivas, 
 - Documentar os contratos de entrega de cada etapa e o formato das evidências.
 - Só introduzir uma nova skill quando houver uma tarefa repetida e um problema observado que ela resolva.
 
+O fluxo compartilhado e o contrato de evidência desta etapa ficam em
+[`agent-implementation-workflow.md`](agent-implementation-workflow.md).
+
 **Saída:** tarefas semelhantes seguem um processo previsível em qualquer harness.
 
 ### Etapa 4 — Avaliar continuamente agentes e skills

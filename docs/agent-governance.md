@@ -86,7 +86,13 @@ concluir com os SHAs de head e base ainda idênticos aos revistos.
 
 ## Evidência vinculada a SHAs
 
-Uma evidência tem esta forma:
+Evidências novas de entrega usam o formato versão 2 descrito no
+[fluxo de implementação](agent-implementation-workflow.md). Ele acrescenta a
+tarefa, a verificação do produto, riscos não resolvidos e o resultado final aos
+campos de governança abaixo. O parser continua aceitando a versão 1 para
+evidências históricas.
+
+Uma evidência legada versão 1 tem esta forma:
 
 ```json
 {
