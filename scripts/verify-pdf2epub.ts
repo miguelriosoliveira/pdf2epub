@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { gitRefExists, runGit } from '../src/verification/git.ts';
+import { getShortHeadSha, gitRefExists } from '../src/verification/git.ts';
 import { runProductVerification } from '../src/verification/product.ts';
 
 function defaultArtifactDir(): string {
-	const sha = runGit(['rev-parse', '--short=12', 'HEAD']);
+	const sha = getShortHeadSha();
 	const timestamp = new Date()
 		.toISOString()
 		.replaceAll(':', '-')
@@ -22,18 +22,16 @@ function defaultBaseRef(): string {
 const program = new Command()
 	.name('verify-pdf2epub')
 	.description('Exercise deterministic pdf2epub scan, status, review and build flows')
-	.option('--base <ref>', 'Git ref used for the merge-base evidence binding')
 	.option('--keep-workspace', 'Keep the generated temporary workspace for debugging', false);
 
 async function main(): Promise<void> {
 	program.parse();
 	const options = program.opts<{
-		base?: string;
 		keepWorkspace: boolean;
 	}>();
 	const evidence = await runProductVerification({
 		artifactDir: defaultArtifactDir(),
-		baseRef: options.base ?? defaultBaseRef(),
+		baseRef: defaultBaseRef(),
 		...(options.keepWorkspace ? { keepWorkspace: true } : {}),
 	});
 
