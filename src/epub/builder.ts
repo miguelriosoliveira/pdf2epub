@@ -2,11 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import JSZip from 'jszip';
-import { refreshWorkspaceEvidenceFromSource } from '../coverage/evidence.ts';
-import {
-	inspectWorkspaceCoverage,
-	type WorkspaceCoverageInspection,
-} from '../coverage/provenance.ts';
+import type { WorkspaceCoverageInspection } from '../coverage/provenance.ts';
 import { decideEpubPublication } from '../coverage/publication.ts';
 import {
 	CoveragePolicyError,
@@ -18,7 +14,6 @@ import {
 import { createBookMarkdown, renderMathBlock } from '../markdown/book-markdown.ts';
 import { escapeXml, parseCodeComparisonTable, sanitizeHtmlTable } from '../markdown/html-table.ts';
 import { MATH_FRACTION_CSS, renderEscapedPowers, renderPowers } from '../markdown/math.ts';
-import { loadAllPageDocuments, readBookManifest } from '../markdown/page-serializer.ts';
 import { indentCodeContinuation, unclosedBraceDepth } from '../nlp/code-structure.ts';
 import {
 	BOOK_COVER_ASSET_PATH,
@@ -669,48 +664,35 @@ const DEFAULT_STYLES_CSS = [
 ].join('\n');
 
 export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise<BuildEpubResult> {
-	const initialCoverage = inspectWorkspaceCoverage(options.bookDir);
-	const needsCanonicalInventoryMigration =
-		initialCoverage.status === 'damaged' &&
-		initialCoverage.details.startsWith('Canonical source inventory is ');
-	if (initialCoverage.status === 'current' || needsCanonicalInventoryMigration) {
-		const refreshed = await refreshWorkspaceEvidenceFromSource(options.bookDir, {
-			preferPersistedInventory: true,
-			deferMissingSourceToPublicationPolicy: true,
-		});
-		if (!refreshed.ok) {
-			throw new Error(`Could not refresh current coverage evidence: ${refreshed.details}`);
-		}
-	}
-	const manifest = readBookManifest(options.bookDir);
-	const pages = loadAllPageDocuments(options.bookDir);
-
-	if (pages.length === 0) {
-		throw new Error(`No page Markdown files found in ${options.bookDir}/pages`);
-	}
-
-	const { chapters, stitchedCount } = stitchPagesAndGroupChapters(pages, manifest.title);
-	const coverage = inspectWorkspaceCoverage(options.bookDir);
-
-	const hasBookCover =
-		pages
-			.find(page => page.frontmatter.page === 1)
-			?.blocks.some(block => isBookCoverMarkdown(block.text)) ?? false;
-	const figurePaths = [
-		...new Set(
-			chapters.flatMap(chapter =>
-				chapter.items.flatMap(item => {
-					if (item.kind !== 'figure') {
-						return [];
-					}
-					const assetPath = figureAssetPathFromMarkdown(item.text);
-					return assetPath ? [assetPath] : [];
-				}),
+	const renderArchive = async ({
+		inspection,
+		draftNotices,
+		manifest,
+		pages,
+	}: {
+		inspection: WorkspaceCoverageInspection;
+		draftNotices: readonly DraftNoticeEntry[];
+		manifest: BookManifest;
+		pages: readonly PageDocument[];
+	}) => {
+		const { chapters, stitchedCount } = stitchPagesAndGroupChapters(pages, manifest.title);
+		const hasBookCover =
+			pages
+				.find(page => page.frontmatter.page === 1)
+				?.blocks.some(block => isBookCoverMarkdown(block.text)) ?? false;
+		const figurePaths = [
+			...new Set(
+				chapters.flatMap(chapter =>
+					chapter.items.flatMap(item => {
+						if (item.kind !== 'figure') {
+							return [];
+						}
+						const assetPath = figureAssetPathFromMarkdown(item.text);
+						return assetPath ? [assetPath] : [];
+					}),
+				),
 			),
-		),
-	];
-
-	const renderArchive = async (draftNotices: readonly DraftNoticeEntry[]) => {
+		];
 		const noticesByChapter = assignDraftNoticesToChapters(chapters, draftNotices);
 		const zip = new JSZip();
 		const expectedAssets = new Map<string, Uint8Array>();
@@ -735,7 +717,7 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 				const coverBytes = readFileSync(coverDiskPath);
 				expectedAssets.set('OEBPS/images/cover.png', coverBytes);
 				zip.file('OEBPS/images/cover.png', coverBytes, { compression: 'STORE' });
-			} else if (coverage.status === 'legacy') {
+			} else if (inspection.status === 'legacy') {
 				readFileSync(coverDiskPath);
 			}
 		}
@@ -745,7 +727,7 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 				const figBytes = readFileSync(figDiskPath);
 				expectedAssets.set(`OEBPS/${figurePath}`, figBytes);
 				zip.file(`OEBPS/${figurePath}`, figBytes, { compression: 'STORE' });
-			} else if (coverage.status === 'legacy') {
+			} else if (inspection.status === 'legacy') {
 				readFileSync(figDiskPath);
 			}
 		}
@@ -764,61 +746,40 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 				mimeType: 'application/epub+zip',
 			}),
 			expectedAssets,
+			chapterCount: chapters.length,
+			stitchedCrossPageParagraphs: stitchedCount,
 		};
 	};
 
-	let archive = await renderArchive([]);
-	let { evaluation } = await decideEpubPublication({
-		epub: archive.buffer,
-		inspection: coverage,
-		pages,
-		chapterCount: chapters.length,
-		expectedAssets: archive.expectedAssets,
+	const publication = await decideEpubPublication({
+		bookDir: options.bookDir,
 		allowUnreviewed: Boolean(options.allowUnreviewed),
 		draft: Boolean(options.draft),
 		...(options.fallbackAvailable !== undefined
 			? { fallbackAvailable: options.fallbackAvailable }
 			: {}),
-		workspacePages: pages,
-		fallbackTitle: manifest.title,
+		renderArtifact: renderArchive,
 	});
-
-	if (evaluation.allowed && evaluation.isDraft && evaluation.draftNotices.length > 0) {
-		archive = await renderArchive(evaluation.draftNotices);
-		({ evaluation } = await decideEpubPublication({
-			epub: archive.buffer,
-			inspection: coverage,
-			pages,
-			chapterCount: chapters.length,
-			expectedAssets: archive.expectedAssets,
-			allowUnreviewed: Boolean(options.allowUnreviewed),
-			draft: true,
-			...(options.fallbackAvailable !== undefined
-				? { fallbackAvailable: options.fallbackAvailable }
-				: {}),
-			workspacePages: pages,
-			fallbackTitle: manifest.title,
-		}));
-	}
+	const { coverage, evaluation, artifact } = publication;
 
 	let reportPath: string | undefined;
 	if (coverage.status !== 'legacy' && options.writeReport !== false) {
 		reportPath = writeCoverageReport(options.bookDir, evaluation.report);
 	}
-	if (!evaluation.allowed) {
+	if (!publication.allowed) {
 		throw new CoveragePolicyError(evaluation);
 	}
 
 	const requestedOutput = resolve(options.outputPath);
 	const resolvedOutput = resolveWorkspacePath(dirname(requestedOutput), basename(requestedOutput));
 	mkdirSync(dirname(resolvedOutput), { recursive: true });
-	writeFileSync(resolvedOutput, archive.buffer);
+	writeFileSync(resolvedOutput, artifact.buffer);
 
 	return {
 		outputPath: resolvedOutput,
-		chapterCount: chapters.length,
-		pageCount: pages.length,
-		stitchedCrossPageParagraphs: stitchedCount,
+		chapterCount: artifact.chapterCount,
+		pageCount: publication.pages.length,
+		stitchedCrossPageParagraphs: artifact.stitchedCrossPageParagraphs,
 		coverage,
 		report: evaluation.report,
 		isDraft: evaluation.isDraft,
