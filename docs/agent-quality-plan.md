@@ -384,7 +384,130 @@ O sistema não estará pronto apenas porque executa mais tarefas ou abre mais PR
 
 Reavalie periodicamente as tarefas do benchmark: um conjunto congelado demais pode ser decorado pelo agente e deixar de representar o trabalho real. Adicione regressões reais como casos novos, sem transformar cada incidente numa regra textual.
 
-## 7. O que não copiar literalmente
+## 7. Operação observável: aprender com o histórico real dos agentes
+
+A coleção de prompts de [Theo (@theo), 24 dez. 2026](https://x.com/theo/status/2136193752117252340) acrescenta uma camada operacional ao plano: usar o trabalho real dos agentes para localizar gargalos, criar avaliações e melhorar continuamente o codebase e as ferramentas. Trate os prompts como hipóteses de auditoria, não como autorização para executar grandes mudanças em massa.
+
+### 7.1 Preservação de histórico entre harnesses
+
+Manter histórico útil por pelo menos seis meses nos ambientes de coding agents usados no projeto, sempre que cada ferramenta oferecer suporte a essa retenção. Inventariar as configurações por máquina e harness (por exemplo, Claude Code, Codex e outros que estejam efetivamente em uso); não presumir que um mesmo ajuste exista ou tenha o mesmo significado em todas as versões.
+
+O histórico deve permitir reconstruir uma execução, não armazenar indiscriminadamente tudo:
+
+- Identificador pseudônimo da sessão, projeto, harness e versão, modelo/provider, revisão das instruções e skills aplicadas.
+- Sequência de chamadas de ferramentas, timestamps, duração, espera, retries, exit status e resultado.
+- Relação com issue, PR, branch, head/base SHA e commit, quando existir.
+- Tokens e custo real, quando a fonte os disponibilizar. Valor ausente deve ser null com motivo, nunca zero inventado.
+- Recursos de execução quando relevantes: CPU, memória máxima/residente, concorrência e duração de subprocessos.
+
+Não versionar transcrições, PDFs, prompts com dados privados, outputs potencialmente sensíveis ou credenciais no repositório. Aplicar redaction de segredos, minimização de dados, armazenamento local/privado protegido e uma política de exclusão. A retenção de seis meses é um objetivo operacional sujeito às capacidades e políticas de cada harness, não justificativa para preservar dados sensíveis sem necessidade. Quando uma ferramenta não oferece histórico estruturado, documentar a lacuna e avaliar um adaptador/exportação explícita; não fingir que há cobertura.
+
+### 7.2 Medir esperas, ferramentas e recursos
+
+Separar dois domínios que não devem ser confundidos:
+
+- **Eficiência do agente:** tempo de fila, espera por ferramenta/API, execução da ferramenta, raciocínio/modelo quando mensurável, retries, tokens e custo por tarefa.
+- **Performance do produto:** CPU, RAM, I/O, rede, duração e throughput do pdf2epub, incluindo subprocessos Python e OCR.
+
+Construir uma baseline antes de otimizar. Capturar latências por ferramenta e por etapa, preferencialmente com distribuição P50/P95, e separar tempo de espera de tempo de execução. Para CPU/RAM, medir o processo e a máquina sob a mesma carga, sem atribuir ao código um gargalo causado pelo runner ou pelo modelo.
+
+Auditorias de compute devem identificar tarefas limitadas por CPU, memória ou disponibilidade de execução. Ajustar concorrência com base em medições; não copiar um número fixo de subagentes (como 30) nem paralelizar por padrão. Cada tarefa paralela precisa de fronteira independente, ownership de arquivos, contexto e critério de integração. Worktrees e PRs separados ajudam somente quando o custo de coordenação e revisão é inferior ao ganho.
+
+Ao procurar um ganho grande de performance, não assumir que existe um ganho de 10x. Medir a situação atual, formular hipóteses, tentar refutá-las e testar condições adversas relevantes (PDFs grandes, máquinas limitadas, rede lenta ou interrompida, pouco espaço em disco e modelos frios). Publicar apenas resultados com números antes/depois reproduzíveis.
+
+### 7.3 Converter falhas históricas em avaliações
+
+O histórico é uma fonte para descobrir casos de eval, mas não é automaticamente ground truth. Para cada falha recorrente:
+
+1. Identificar a execução original, a configuração e a sequência de ferramentas.
+2. Remover dados privados e reproduzir o problema em um estado controlado.
+3. Confirmar que o caso reproduz a falha antes de usá-lo como avaliação.
+4. Definir o resultado correto e os critérios de falha independentemente da solução proposta.
+5. Adicionar o caso a uma suíte versionada e editável, sem depender de serviços pagos ou dados secretos.
+6. Iterar em prompt, skill, ferramenta ou arquitetura e executar novamente a suíte completa para detectar regressões.
+
+Preservar parte dos casos fora do contexto fornecido ao agente para reduzir overfitting. Comparar configurações sob o mesmo estado inicial, permissões, modelo quando aplicável e política de retries. Uma avaliação que não reproduz o incidente ou só pode ser aprovada pelo mesmo modelo que implementou a mudança não é evidência suficiente.
+
+A suite de avaliações de agentes da Etapa 4 deve consumir esses casos quando estiverem disponíveis. Ela continua separada de testes de produto e de evals de cobertura/OCR.
+
+## 8. Auditorias de qualidade e eficiência
+
+As auditorias abaixo são ciclos de diagnóstico antes de serem projetos de implementação. Começam em modo somente leitura, produzem baseline e achados rastreáveis e só depois geram PRs pequenos. Não são um convite para remover código, testes ou issues em massa.
+
+### 8.1 Auditoria de código desnecessário (slop audit)
+
+Construir um catálogo de padrões concretos a investigar: testes que não detectam regressões, wrappers sem responsabilidade, comentários que duplicam o código, abstrações sem consumidores, compatibilidade legada sem suporte efetivo, tratamento de estados impossíveis e lógica duplicada.
+
+Ler todos os arquivos de produção e testes dentro do escopo definido, sem apresentar uma amostra como auditoria completa. Para cada finding:
+
+- Registrar path, linhas, padrão, evidência, impacto e risco.
+- Entregar a um segundo revisor/agente a tarefa de provar que o código não pode ser removido; verificar imports, configuração, entry points, scripts de build, dynamic loading, plugins e consumidores externos.
+- Consolidar duplicatas e contar cada trecho uma única vez.
+- Separar código desnecessário de dívida técnica, estilo controverso e bugs reais.
+
+A primeira entrega é um relatório somente leitura, com categorias, contagem, risco e bugs encontrados. Não alterar código nessa fase. Só abrir PR de remoção depois da revisão independente, dos testes de regressão e da aprovação correspondente ao risco.
+
+### 8.2 Avaliar a eficácia dos testes
+
+Antes de remover ou simplificar testes, registrar duração total da suíte, duração por arquivo/job, wall time e fila do CI, frequência e tipos de falha. Repetir a suíte completa dez vezes pode funcionar como triagem inicial de flakiness, mas não prova que ela não existe; combinar com histórico de CI e observação posterior.
+
+Relacionar falhas de CI e regressões reais dos últimos 30 dias com os testes que as detectaram ou deveriam ter detectado. Classificar cada teste como manter, simplificar ou candidato a remoção, considerando:
+
+- comportamento importante que protege e regressões que já detectou;
+- se verifica código do projeto ou somente o framework;
+- se tipos/análise estática já cobrem a propriedade;
+- se consegue falhar diante de uma implementação incorreta;
+- qualidade dos fixtures, mocks e asserts;
+- duração, flakiness e custo de manutenção.
+
+Usar mutation testing em áreas candidatas para testar se alterações relevantes são detectadas. Um score de mutation, cobertura de linhas ou tempo isoladamente não decide o valor de um teste. Toda remoção precisa de evidência, revisão independente e comparação da suíte antes/depois; não reduzir a proteção só para diminuir o tempo.
+
+### 8.3 Melhorar CI com medições
+
+Usar uma janela recente representativa (por exemplo, 30 dias) para medir tempo de fila, duração por job/step, retries, taxa de falha e custo efetivo. Procurar paralelismo seguro, cache de dependências/modelos, instalação repetida, jobs redundantes, sharding e desperdício de runners.
+
+Avaliar provedores ou runners alternativos apenas com benchmark equivalente de duração, custo, compatibilidade e manutenção. Não adotar metas arbitrárias de 2x ou 4x: primeiro identificar o caminho crítico e declarar o benefício realmente obtido. Criar um PR pequeno por melhoria, com:
+
+- baseline e números antes/depois, sob cargas equivalentes;
+- economia estimada para 30 dias, identificada como estimativa;
+- risco de merge (baixo, médio ou alto), superfície afetada e rollback;
+- resultado dos checks e confirmação de que a confiabilidade não caiu.
+
+### 8.4 Custos e latência do produto
+
+Auditar chamadas repetidas, consultas que retornam dados não usados, caches ausentes, payloads grandes, logs excessivos e jobs executados sem necessidade. Consultar contas/faturas somente quando houver acesso autorizado e dados confiáveis; não inferir custo a partir de volume de requests.
+
+Antes de implementar cada oportunidade, um revisor independente deve tentar refutar a hipótese. Construir somente as que sobreviverem e tiverem medição antes/depois. Alterações em billing, autenticação, migrações, persistência ou exclusão de dados permanecem bloqueadas para decisão humana explícita. Fazer um PR por ganho isolado e acompanhar CI e comentários de revisão até a conclusão.
+
+### 8.5 Higiene de issues e PRs
+
+Uma revisão de backlog pode examinar todos os itens abertos, confrontando cada issue/PR com o código atual, commits recentes, comentários, dependências e itens já encerrados. Classificar como resolvido, duplicado, obsoleto, fora de escopo, ainda relevante ou incerto.
+
+Essa auditoria deve ser somente leitura primeiro. Preservar itens tocados por maintainer nos últimos sete dias, apresentar totais, exemplos representativos (incluindo os menos certos) e propostas de comentários. Só depois de aprovação explícita, reconsultar a atividade de cada item imediatamente antes de fechá-lo e registrar a justificativa. Não fechar em massa com base somente em idade, baixo volume de comentários ou na suposição de que código é barato de reescrever.
+
+### 8.6 Regras para paralelismo e PRs de otimização
+
+- Paralelizar apenas investigação e implementação que não disputem a mesma área ou recurso; limitar concorrência por CPU/RAM e pelos rate limits das ferramentas.
+- Separar descoberta de implementação. Um agente propõe a hipótese; outro tenta falsificá-la antes de abrir o trabalho de implementação.
+- Um ganho por PR, com baseline, risco, evidência, rollback e responsável por acompanhar CI/reviews.
+- Ordenar resultados por benefício medido e risco, sem esconder incerteza em uma pontuação agregada.
+- Merge automático não é consequência de encontrar um ganho: aplica-se a política de risco, as evidências SHA-bound e as etapas de autonomia já definidas neste plano.
+
+### Como encaixar estas auditorias no trabalho em andamento
+
+Estas frentes complementam, mas não devem interromper, a sequência já aprovada de governança (#53), verificação do produto (#59), contratos de publicação (#60), workflow (#57), avaliações (#58) e shadow review (#61).
+
+A prioridade é:
+
+1. Manter a configuração de histórico e começar a capturar metadados com redaction desde já, sem esperar por todas as integrações.
+2. Usar o baseline existente como ponto de partida e melhorar progressivamente as medidas de tempo, intervenções e custo; não inventar dados históricos que não foram registrados.
+3. Alimentar #58 com falhas históricas reproduzíveis, preservando a suíte pequena no começo e expandindo conforme surgirem casos de valor.
+4. Rodar auditorias de tool/compute, testes, slop, CI e custos como diagnósticos separados; transformar apenas achados comprovados em issues/PRs.
+5. Tratar a limpeza de backlog como operação de manutenção com aprovação humana, não como requisito para considerar agentes confiáveis.
+
+O objetivo não é maximizar a quantidade de agentes em paralelo, de código removido ou de PRs abertos. É aumentar o throughput de mudanças corretas e reduzir espera, intervenção e custo sem aumentar defeitos escapados.
+
+## 9. O que não copiar literalmente
 
 As práticas dos autores devem ser adaptadas, não imitadas sem contexto:
 
@@ -397,7 +520,7 @@ As práticas dos autores devem ser adaptadas, não imitadas sem contexto:
   local é reduzir intervenção humana sem aumentar defeitos escapados, reversões
   ou mudanças fora da política.
 
-## Referências
+## 10. Referências
 
 ### Lauren Tan (@poteto)
 
