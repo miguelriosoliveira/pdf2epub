@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { runGit } from '../src/verification/git.ts';
+import { gitRefExists, runGit } from '../src/verification/git.ts';
 import { runProductVerification } from '../src/verification/product.ts';
 
 function defaultArtifactDir(): string {
@@ -13,21 +13,27 @@ function defaultArtifactDir(): string {
 	return join('.cache', 'verify-pdf2epub', `${timestamp}-${sha}`);
 }
 
+function defaultBaseRef(): string {
+	if (gitRefExists('refs/remotes/origin/main')) return 'origin/main';
+	if (gitRefExists('refs/heads/main')) return 'main';
+	return 'HEAD';
+}
+
 const program = new Command()
 	.name('verify-pdf2epub')
 	.description('Exercise deterministic pdf2epub scan, status, review and build flows')
-	.option('--base <ref>', 'Git ref used for the merge-base evidence binding', 'origin/main')
+	.option('--base <ref>', 'Git ref used for the merge-base evidence binding')
 	.option('--keep-workspace', 'Keep the generated temporary workspace for debugging', false);
 
 async function main(): Promise<void> {
 	program.parse();
 	const options = program.opts<{
-		base: string;
+		base?: string;
 		keepWorkspace: boolean;
 	}>();
 	const evidence = await runProductVerification({
 		artifactDir: defaultArtifactDir(),
-		baseRef: options.base,
+		baseRef: options.base ?? defaultBaseRef(),
 		...(options.keepWorkspace ? { keepWorkspace: true } : {}),
 	});
 

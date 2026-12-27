@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runProductVerification } from '../../src/verification/product.ts';
 
@@ -19,7 +19,7 @@ describe('deterministic product verification', () => {
 
 		const evidence = await runProductVerification({
 			artifactDir,
-			baseRef: 'origin/main',
+			baseRef: 'HEAD',
 		});
 
 		expect(evidence.version).toBe(1);
@@ -47,19 +47,46 @@ describe('deterministic product verification', () => {
 		await expect(
 			runProductVerification({
 				artifactDir,
-				baseRef: 'origin/main',
+				baseRef: 'HEAD',
 			}),
 		).rejects.toThrow(/Refusing to overwrite existing verification artifact/);
 	});
 
 	it('refuses artifact paths outside its cache and temporary roots', async () => {
-		const artifactDir = join(process.cwd(), 'verification-artifacts-outside-cache');
+		const artifactDir = join(dirname(tmpdir()), 'pdf2epub-verification-outside-roots');
 		await expect(
 			runProductVerification({
 				artifactDir,
-				baseRef: 'origin/main',
+				baseRef: 'HEAD',
 			}),
 		).rejects.toThrow(/must be inside/);
 		expect(existsSync(artifactDir)).toBe(false);
+	});
+
+	it('preserves the failed flow in the run log', async () => {
+		const artifactDir = mkdtempSync(join(tmpdir(), 'pdf2epub-verification-failure-'));
+		directories.push(artifactDir);
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = async (input, init) => {
+			if (String(input).endsWith('/api/book')) {
+				throw new Error('Simulated review route failure');
+			}
+			return originalFetch(input, init);
+		};
+
+		try {
+			await expect(
+				runProductVerification({
+					artifactDir,
+					baseRef: 'HEAD',
+				}),
+			).rejects.toThrow('Simulated review route failure');
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+
+		const runLog = readFileSync(join(artifactDir, 'run.log'), 'utf8');
+		expect(runLog).toContain('[failed] review');
+		expect(runLog).toContain('Simulated review route failure');
 	});
 });

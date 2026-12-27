@@ -22,7 +22,7 @@ export interface ProductVerificationOptions {
 
 export interface ProductVerificationStep {
 	name: 'scan' | 'status' | 'review' | 'build';
-	status: 'passed';
+	status: 'passed' | 'failed';
 	durationMs: number;
 	output: string;
 }
@@ -130,34 +130,58 @@ function formatConsoleArguments(args: unknown[]): string {
 	return args.map(value => (typeof value === 'string' ? value : JSON.stringify(value))).join(' ');
 }
 
-async function captureOutput(action: () => Promise<void>): Promise<string> {
+async function captureOutput(
+	action: () => Promise<void>,
+): Promise<
+	{ status: 'passed'; output: string } | { status: 'failed'; output: string; error: unknown }
+> {
 	const output: string[] = [];
 	const originalLog = console.log;
 	const originalError = console.error;
+	let failed = false;
+	let error: unknown;
 	console.log = (...args: unknown[]) => output.push(formatConsoleArguments(args));
 	console.error = (...args: unknown[]) => output.push(formatConsoleArguments(args));
 	try {
 		await action();
+	} catch (caught) {
+		failed = true;
+		error = caught;
+		output.push(`Error: ${caught instanceof Error ? caught.message : String(caught)}`);
 	} finally {
 		console.log = originalLog;
 		console.error = originalError;
 	}
-	return output.join('\n');
+	return failed
+		? { status: 'failed', output: output.join('\n'), error }
+		: { status: 'passed', output: output.join('\n') };
+}
+
+function writeRunLog(path: string, steps: readonly ProductVerificationStep[]): void {
+	writeFileSync(
+		path,
+		steps
+			.map(step => `[${step.status}] ${step.name} (${step.durationMs}ms)\n${step.output}`)
+			.join('\n\n'),
+	);
 }
 
 async function recordStep(
 	steps: ProductVerificationStep[],
 	name: ProductVerificationStep['name'],
+	runLogPath: string,
 	action: () => Promise<void>,
 ): Promise<void> {
 	const started = performance.now();
-	const output = await captureOutput(action);
+	const result = await captureOutput(action);
 	steps.push({
 		name,
-		status: 'passed',
+		status: result.status,
 		durationMs: Math.round(performance.now() - started),
-		output,
+		output: result.output,
 	});
+	writeRunLog(runLogPath, steps);
+	if (result.status === 'failed') throw result.error;
 }
 
 function fixtureProgram(reviewHandle: {
@@ -185,24 +209,27 @@ export async function runProductVerification(
 	options: ProductVerificationOptions,
 ): Promise<ProductVerificationEvidence> {
 	const artifactDir = resolveArtifactDir(options.artifactDir);
-	const workspaceRoot = mkdtempSync(join(tmpdir(), 'pdf2epub-verify-'));
-	const bookDir = join(workspaceRoot, 'book');
-	const sourcePdf = join(workspaceRoot, 'synthetic-offline-source.pdf');
 	const epubPath = join(artifactDir, 'output.epub');
 	const reviewHtmlPath = join(artifactDir, 'review.html');
 	const runLogPath = join(artifactDir, 'run.log');
 	const evidencePath = join(artifactDir, 'evidence.json');
-	const steps: ProductVerificationStep[] = [];
-	const startedAt = new Date().toISOString();
-	const reviewHandle: { value?: ReviewServerHandle } = {};
-
 	for (const artifactPath of [epubPath, reviewHtmlPath, runLogPath, evidencePath]) {
 		if (existsSync(artifactPath)) {
 			throw new Error(`Refusing to overwrite existing verification artifact: ${artifactPath}`);
 		}
 	}
+
+	const initialHeadSha = runGit(['rev-parse', 'HEAD']);
+	const initialBaseSha = runGit(['merge-base', '--', options.baseRef ?? 'origin/main', 'HEAD']);
+	const workspaceRoot = mkdtempSync(join(tmpdir(), 'pdf2epub-verify-'));
+	const bookDir = join(workspaceRoot, 'book');
+	const sourcePdf = join(workspaceRoot, 'synthetic-offline-source.pdf');
+	const steps: ProductVerificationStep[] = [];
+	const startedAt = new Date().toISOString();
+	const reviewHandle: { value?: ReviewServerHandle } = {};
+
 	try {
-		await recordStep(steps, 'scan', async () => {
+		await recordStep(steps, 'scan', runLogPath, async () => {
 			await fixtureProgram(reviewHandle).parseAsync(
 				[
 					'scan',
@@ -222,7 +249,7 @@ export async function runProductVerification(
 			);
 		});
 
-		await recordStep(steps, 'status', async () => {
+		await recordStep(steps, 'status', runLogPath, async () => {
 			await fixtureProgram(reviewHandle).parseAsync(['status', bookDir], { from: 'user' });
 		});
 
@@ -230,7 +257,7 @@ export async function runProductVerification(
 		mkdirSync(dirname(cachedPageImage), { recursive: true });
 		writeFileSync(cachedPageImage, PNG_1X1);
 
-		await recordStep(steps, 'review', async () => {
+		await recordStep(steps, 'review', runLogPath, async () => {
 			await fixtureProgram(reviewHandle).parseAsync(['review', bookDir, '--port', '0'], {
 				from: 'user',
 			});
@@ -262,7 +289,7 @@ export async function runProductVerification(
 		await reviewHandle.value?.close();
 		delete reviewHandle.value;
 
-		await recordStep(steps, 'build', async () => {
+		await recordStep(steps, 'build', runLogPath, async () => {
 			try {
 				await fixtureProgram(reviewHandle).parseAsync(['build', bookDir, '-o', epubPath], {
 					from: 'user',
@@ -288,16 +315,19 @@ export async function runProductVerification(
 			);
 		}
 
-		const headSha = runGit(['rev-parse', 'HEAD']);
-		const baseSha = runGit(['merge-base', '--', options.baseRef ?? 'origin/main', 'HEAD']);
+		const finalHeadSha = runGit(['rev-parse', 'HEAD']);
+		const finalBaseSha = runGit(['merge-base', '--', options.baseRef ?? 'origin/main', 'HEAD']);
+		if (finalHeadSha !== initialHeadSha || finalBaseSha !== initialBaseSha) {
+			throw new Error('Repository revision changed during product verification.');
+		}
 		if (!options.keepWorkspace) {
 			rmSync(workspaceRoot, { recursive: true, force: true });
 		}
 		const evidence: ProductVerificationEvidence = {
 			version: 1,
 			mode: 'deterministic-offline',
-			headSha,
-			baseSha,
+			headSha: initialHeadSha,
+			baseSha: initialBaseSha,
 			startedAt,
 			completedAt: new Date().toISOString(),
 			steps,
@@ -320,12 +350,6 @@ export async function runProductVerification(
 				epub: epubPath,
 			},
 		};
-		writeFileSync(
-			runLogPath,
-			steps
-				.map(step => `[${step.status}] ${step.name} (${step.durationMs}ms)\n${step.output}`)
-				.join('\n\n'),
-		);
 		writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
 		return evidence;
 	} finally {
