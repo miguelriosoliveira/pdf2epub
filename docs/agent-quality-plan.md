@@ -532,6 +532,11 @@ As práticas dos autores devem ser adaptadas, não imitadas sem contexto:
 - [Entrevista sobre XAI/Grok Bot — transcrição anotada](https://poteto.fyi/en/interviews/lauren-tan-xai-grokbot/): verificação como primeira skill, feature maps, avaliações de skills e correções empurradas para arquitetura/CI. É um arquivo comunitário, não uma publicação oficial da autora.
 - [pstack — Cursor plugins](https://github.com/cursor/plugins/tree/main/pstack): referência prática para criação/manutenção de skills de verificação e outras rotinas de engenharia.
 
+
+### Theo (@theo)
+
+- [Thread: “IF YOU HAVE A CLAUDE SUB, YOU HAVE A RESET THAT EXPIRES IN 12 HOURS! USE IT!!!” — 24 dez. 2026](https://x.com/theo/status/2136193752117252340): fonte primária das propostas de retenção de histórico dos agentes, auditoria de gargalos de compute e tool calls, melhoria de performance/custos, transformação de falhas reais em evals, auditorias de slop/testes, otimização de CI e higiene de backlog. As propostas foram adaptadas com medição, revisão independente, privacidade e aprovação humana; não são instruções para executar remoções ou otimizações em massa sem evidência.
+
 ### Matt Pocock
 
 - [5 Agent Skills I Use Every Day](https://www.aihero.dev/5-agent-skills-i-use-every-day): entendimento, especificação, tarefas verticais, TDD e arquitetura.
