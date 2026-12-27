@@ -44,9 +44,6 @@ async function main(): Promise<void> {
 	console.log(`[pdf2epub] Run log: ${evidence.artifacts.runLog}`);
 	console.log(`[pdf2epub] Review artifact: ${evidence.artifacts.reviewHtml}`);
 	console.log(`[pdf2epub] EPUB: ${evidence.artifacts.epub}`);
-	if (options.keepWorkspace) {
-		console.log(`[pdf2epub] Debug workspace preserved at: ${evidence.workspace.path}`);
-	}
 }
 
 try {
