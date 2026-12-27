@@ -1,0 +1,65 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runProductVerification } from '../../src/verification/product.ts';
+
+describe('deterministic product verification', () => {
+	const directories: string[] = [];
+
+	afterEach(() => {
+		for (const directory of directories.splice(0)) {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it('verifies scan, status, review and build with SHA-bound artifacts', async () => {
+		const artifactDir = mkdtempSync(join(tmpdir(), 'pdf2epub-verification-artifacts-'));
+		directories.push(artifactDir);
+
+		const evidence = await runProductVerification({
+			artifactDir,
+			baseRef: 'origin/main',
+		});
+
+		expect(evidence.version).toBe(1);
+		expect(evidence.mode).toBe('deterministic-offline');
+		expect(evidence.headSha).toMatch(/^[0-9a-f]{40}$/);
+		expect(evidence.baseSha).toMatch(/^[0-9a-f]{40}$/);
+		expect(evidence.steps.map(step => step.name)).toEqual(['scan', 'status', 'review', 'build']);
+		expect(evidence.steps.every(step => step.status === 'passed')).toBe(true);
+		expect(evidence.epub).toMatchObject({
+			packageStatus: 'valid',
+			canPublishDraft: true,
+		});
+		expect(evidence.epub.spineFileCount).toBeGreaterThan(0);
+		expect(evidence.epub.navigationTargetCount).toBeGreaterThan(0);
+		expect(evidence.workspace.removed).toBe(true);
+		expect(existsSync(evidence.workspace.path)).toBe(false);
+
+		for (const artifactPath of Object.values(evidence.artifacts)) {
+			expect(existsSync(artifactPath)).toBe(true);
+		}
+		expect(readFileSync(evidence.artifacts.reviewHtml, 'utf8')).toContain(
+			'pdf2epub Review Inspector',
+		);
+		expect(JSON.parse(readFileSync(evidence.artifacts.evidence, 'utf8'))).toEqual(evidence);
+		await expect(
+			runProductVerification({
+				artifactDir,
+				baseRef: 'origin/main',
+			}),
+		).rejects.toThrow(/Refusing to overwrite existing verification artifact/);
+	});
+
+	it('refuses artifact paths outside its cache and temporary roots', async () => {
+		const artifactDir = join(process.cwd(), 'verification-artifacts-outside-cache');
+		await expect(
+			runProductVerification({
+				artifactDir,
+				baseRef: 'origin/main',
+			}),
+		).rejects.toThrow(/must be inside/);
+		expect(existsSync(artifactDir)).toBe(false);
+	});
+});

@@ -22,6 +22,7 @@
 		"test:watch": "vitest",
 		"test:cov": "vitest run --coverage --coverage.reporter=lcov --coverage.reporter=text-summary && pnpm test:python",
 		"test:python": "python3 -m coverage run --branch --source=scripts -m unittest discover -s test/python -p 'test_*.py' && python3 -m coverage report --fail-under=21 && python3 -m coverage xml -o coverage-python.xml",
+		"verify:pdf2epub": "node ./scripts/verify-pdf2epub.ts",
 		"sonar:scan": "sonar-scanner-npm",
 		"eval:coverage": "node ./scripts/eval-coverage.ts",
 		"agent:governance": "node ./scripts/agent-governance.ts",

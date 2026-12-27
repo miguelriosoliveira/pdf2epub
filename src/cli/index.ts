@@ -35,6 +35,11 @@ import {
 } from '../types/domain.ts';
 import { startReviewServer } from '../web/server.ts';
 
+interface CliDependencies {
+	createOcrProvider: typeof createOcrProvider;
+	startReviewServer: typeof startReviewServer;
+}
+
 export function parseBatchSizeOption(raw?: string): number | 'all' {
 	if (!raw || raw.trim() === '') {
 		return 10;
@@ -95,7 +100,9 @@ export function inferBookMetadataFromFilename(pdfPath: string): { title: string;
 	return { title: name, author: 'Unknown Author' };
 }
 
-export function createCliProgram(): Command {
+export function createCliProgram(overrides: Partial<CliDependencies> = {}): Command {
+	const createProvider = overrides.createOcrProvider ?? createOcrProvider;
+	const runReviewServer = overrides.startReviewServer ?? startReviewServer;
 	const program = new Command();
 
 	program
@@ -148,7 +155,7 @@ export function createCliProgram(): Command {
 					`Unknown OCR engine "${opts.engine}". Choose one of ${OCR_ENGINES.join(', ')}.`,
 				);
 			}
-			const provider = createOcrProvider(preferredEngine.data);
+			const provider = createProvider(preferredEngine.data);
 			const existing = existsSync(join(outDir, 'book.json')) ? readBookManifest(outDir) : undefined;
 			if (
 				existing &&
@@ -403,7 +410,7 @@ export function createCliProgram(): Command {
 		.action(async (bookDirArg: string, opts: { port?: string }) => {
 			const bookDir = resolve(bookDirArg);
 			const port = Number.parseInt(opts.port ?? '4321', 10);
-			const handle = await startReviewServer({ bookDir, port });
+			const handle = await runReviewServer({ bookDir, port });
 			console.log(`[pdf2epub] Review UI running at ${handle.url}`);
 			console.log('[pdf2epub] Press Ctrl+C to stop');
 		});
