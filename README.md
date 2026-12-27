@@ -130,7 +130,13 @@ pnpm lint        # Format and lint with Biome
 pnpm typecheck   # TypeScript strict type-checking
 pnpm test        # Run Vitest unit & integration test suite
 pnpm test:vision # Run the same generated-PDF integration suite as macOS CI
+pnpm verify:pdf2epub # Verify scan, status, review and build with offline fixtures
 ```
+
+The deterministic product verifier writes SHA-bound evidence, logs, review HTML
+and an inspected EPUB under `.cache/verify-pdf2epub/`. See
+[`docs/verify-pdf2epub-feature-map.md`](docs/verify-pdf2epub-feature-map.md)
+for supported flows, stable controls and maintenance instructions.
 
 On macOS, install the Xcode Command Line Tools (`xcode-select --install`) for Apple Vision.
 The integration suite reads the checked-in [`test/fixtures/vision-regressions.pdf`](test/fixtures/vision-regressions.pdf).
