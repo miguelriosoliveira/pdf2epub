@@ -985,6 +985,7 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 				},
 			],
 		};
+		const originalInput = structuredClone(input);
 		const result = await coordinateLocalRecovery({
 			checkpoint: 'extraction',
 			inventory,
@@ -1036,7 +1037,7 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			status: 'current',
 			data: { regions: [{ id: 'figure', disposition: { state: 'conflicting' } }] },
 		});
-		expect(result.updatedInput).toEqual(input);
+		expect(result.updatedInput).toEqual(originalInput);
 	});
 
 	it('reports the committed prefix when an individual coverage page write fails', async () => {
