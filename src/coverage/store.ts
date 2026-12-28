@@ -16,8 +16,6 @@ import {
 	CoverageManifestSchema,
 	type CoveragePage,
 	CoveragePageSchema,
-	type CoverageSnapshot,
-	CoverageSnapshotSchema,
 	type SourceInventoryInput,
 	type StoredSourceInventory,
 	StoredSourceInventorySchema,
@@ -27,6 +25,23 @@ import {
 type Evidence<T> =
 	| { status: 'current'; data: T }
 	| { status: 'unverified'; reason: 'legacy' | 'missing' | 'invalid' | 'stale' };
+
+type SnapshotDocument = {
+	version: 1;
+	manifestSha256: string;
+	pages: readonly unknown[];
+};
+
+type SnapshotData = {
+	records: Map<number, CoveragePage>;
+	invalidPages: Set<number>;
+	stalePages: Set<number>;
+	rawPages: readonly unknown[];
+};
+
+type SnapshotHeader = { manifestSha256: string; pages: readonly unknown[] };
+
+type SnapshotAccumulator = SnapshotData & { seenPages: Set<number> };
 
 /** Hash the canonical settings or contributing content (including any referenced assets). */
 export function fingerprint(content: string | Uint8Array): string {
@@ -52,7 +67,7 @@ function pagePath(bookDir: string, page: number): string {
 
 function writeJson(
 	path: string,
-	data: CoverageManifest | CoveragePage | CoverageSnapshot | StoredSourceInventory,
+	data: CoverageManifest | CoveragePage | SnapshotDocument | StoredSourceInventory,
 ): void {
 	const target = resolveFilePath(path);
 	const temporary = resolveWorkspacePath(dirname(target), `.${randomUUID()}.tmp`);
@@ -70,13 +85,10 @@ function writeJson(
 	}
 }
 
-function readJson<T>(path: string, schema: z.ZodType<T>): Evidence<T> {
+function readRawJson(path: string): Evidence<unknown> {
 	try {
 		const raw: unknown = JSON.parse(readFileSync(resolveFilePath(path), 'utf8'));
-		const result = schema.safeParse(raw);
-		return result.success
-			? { status: 'current', data: result.data }
-			: { status: 'unverified', reason: 'invalid' };
+		return { status: 'current', data: raw };
 	} catch (error) {
 		if (error instanceof SyntaxError) return { status: 'unverified', reason: 'invalid' };
 		if (error instanceof Error && 'code' in error) {
@@ -87,6 +99,15 @@ function readJson<T>(path: string, schema: z.ZodType<T>): Evidence<T> {
 		}
 		throw error;
 	}
+}
+
+function readJson<T>(path: string, schema: z.ZodType<T>): Evidence<T> {
+	const raw = readRawJson(path);
+	if (raw.status === 'unverified') return raw;
+	const result = schema.safeParse(raw.data);
+	return result.success
+		? { status: 'current', data: result.data }
+		: { status: 'unverified', reason: 'invalid' };
 }
 
 // Outside coverage/ so deleting all evidence cannot restore the legacy exemption.
@@ -212,35 +233,106 @@ function snapshotPath(bookDir: string, storage: CoverageManifest['pageStorage'])
 	return resolveWorkspacePath(bookDir, 'coverage', name);
 }
 
-function writeSnapshot(path: string, manifestSha256: string, pages: CoveragePage[]): void {
+function writeSnapshot(path: string, manifestSha256: string, pages: readonly unknown[]): void {
 	writeJson(path, {
 		version: 1,
 		manifestSha256,
-		pages: pages.toSorted((a, b) => a.page - b.page),
+		pages: pages.toSorted(
+			(a, b) =>
+				(snapshotPageNumber(a) ?? Number.POSITIVE_INFINITY) -
+				(snapshotPageNumber(b) ?? Number.POSITIVE_INFINITY),
+		),
 	});
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function snapshotPageNumber(value: unknown): number | undefined {
+	if (!isRecord(value) || typeof value.page !== 'number' || !Number.isInteger(value.page)) {
+		return undefined;
+	}
+	return value.page;
+}
+
+function readSnapshotHeader(value: unknown): Evidence<SnapshotHeader> {
+	if (
+		!isRecord(value) ||
+		Object.keys(value).length !== 3 ||
+		value.version !== 1 ||
+		typeof value.manifestSha256 !== 'string' ||
+		!/^[a-f0-9]{64}$/.test(value.manifestSha256) ||
+		!Array.isArray(value.pages)
+	) {
+		return { status: 'unverified', reason: 'invalid' };
+	}
+	return {
+		status: 'current',
+		data: { manifestSha256: value.manifestSha256, pages: value.pages },
+	};
+}
+
+function addSnapshotPage(
+	rawPage: unknown,
+	manifestSha256: string,
+	selected: ReadonlySet<number>,
+	data: SnapshotAccumulator,
+): boolean {
+	const page = snapshotPageNumber(rawPage);
+	if (page === undefined) return false;
+	if (data.seenPages.has(page)) {
+		data.records.delete(page);
+		data.invalidPages.add(page);
+		data.stalePages.delete(page);
+		return true;
+	}
+	data.seenPages.add(page);
+	if (!selected.has(page)) return false;
+
+	const parsed = CoveragePageSchema.safeParse(rawPage);
+	if (!parsed.success) {
+		data.invalidPages.add(page);
+		return true;
+	}
+	if (parsed.data.manifestSha256 !== manifestSha256) {
+		data.stalePages.add(page);
+		return true;
+	}
+	if (!matchesSelection(parsed.data, selected)) {
+		data.invalidPages.add(page);
+		return true;
+	}
+	data.records.set(page, parsed.data);
+	return true;
 }
 
 function readSnapshot(
 	path: string,
 	manifestSha256: string,
 	selected: ReadonlySet<number>,
-): Evidence<Map<number, CoveragePage>> {
-	const result = readJson(path, CoverageSnapshotSchema);
+): Evidence<SnapshotData> {
+	const result = readRawJson(path);
 	if (result.status !== 'current') return result;
-	if (result.data.manifestSha256 !== manifestSha256) {
+	const header = readSnapshotHeader(result.data);
+	if (header.status !== 'current') return header;
+	if (header.data.manifestSha256 !== manifestSha256) {
 		return { status: 'unverified', reason: 'stale' };
 	}
-	const records = new Map<number, CoveragePage>();
-	for (const record of result.data.pages) {
-		if (record.manifestSha256 !== manifestSha256) return { status: 'unverified', reason: 'stale' };
-		if (records.has(record.page) || !matchesSelection(record, selected)) {
+	const data: SnapshotAccumulator = {
+		records: new Map(),
+		invalidPages: new Set(),
+		stalePages: new Set(),
+		rawPages: header.data.pages,
+		seenPages: new Set(),
+	};
+	for (const rawPage of header.data.pages) {
+		if (!addSnapshotPage(rawPage, manifestSha256, selected, data)) {
 			return { status: 'unverified', reason: 'invalid' };
 		}
-		records.set(record.page, record);
 	}
-	// The page schema requires every page to contribute to itself.
-	if (records.size !== selected.size) return { status: 'unverified', reason: 'invalid' };
-	return { status: 'current', data: records };
+	const { seenPages: _seenPages, ...snapshotData } = data;
+	return { status: 'current', data: snapshotData };
 }
 
 function validatedCoveragePages(
@@ -276,15 +368,29 @@ function mergeSnapshotPages(
 	manifestSha256: string,
 	selected: ReadonlySet<number>,
 	updates: Map<number, CoveragePage>,
-): CoveragePage[] {
+): unknown[] {
 	const prior = readSnapshot(path, manifestSha256, selected);
 	if (prior.status !== 'current') {
 		throw new Error(`Cannot update ${prior.reason} coverage snapshot`);
 	}
-	for (const [page, record] of prior.data) {
-		if (!updates.has(page)) updates.set(page, record);
+	const merged: unknown[] = [];
+	const writtenPages = new Set<number>();
+	for (const rawPage of prior.data.rawPages) {
+		const page = snapshotPageNumber(rawPage);
+		const update = page === undefined ? undefined : updates.get(page);
+		if (page !== undefined && update) {
+			if (!writtenPages.has(page)) {
+				merged.push(update);
+				writtenPages.add(page);
+			}
+			continue;
+		}
+		merged.push(rawPage);
 	}
-	return [...updates.values()];
+	for (const [page, record] of updates) {
+		if (!writtenPages.has(page)) merged.push(record);
+	}
+	return merged;
 }
 
 /** A complete multi-page batch migrates the workspace. Legacy writes can commit individually. */
@@ -360,8 +466,14 @@ export function openCoveragePages(
 		if (snapshot?.status === 'unverified') return snapshot;
 		let record: CoveragePage;
 		if (snapshot) {
-			const entry = snapshot.data.get(page);
-			if (!entry) return { status: 'unverified', reason: 'invalid' };
+			if (snapshot.data.stalePages.has(page)) {
+				return { status: 'unverified', reason: 'stale' };
+			}
+			if (snapshot.data.invalidPages.has(page)) {
+				return { status: 'unverified', reason: 'invalid' };
+			}
+			const entry = snapshot.data.records.get(page);
+			if (!entry) return { status: 'unverified', reason: 'missing' };
 			record = entry;
 		} else {
 			const result = readIndividualPage(bookDir, page, manifestSha256, selected);

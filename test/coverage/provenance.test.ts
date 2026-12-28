@@ -69,6 +69,191 @@ function makeBookManifest(
 }
 
 describe('OCR provenance, workspace edits and reloads (01.05)', () => {
+	it('reports usable, damaged and stale snapshot pages while keeping publication fail-closed', async () => {
+		const bookDir = createTempDir();
+		const selectedPages = [1, 2, 3];
+		const documents = selectedPages.map(
+			(page): PageDocument => ({
+				frontmatter: {
+					page,
+					status: 'clean',
+					confidence: 1,
+					flaggedBlocks: 0,
+					continuesFromPrev: false,
+					continuesToNext: false,
+				},
+				blocks: [],
+			}),
+		);
+		for (const document of documents) writePageFile(bookDir, document);
+		await persistOcrProvenance({
+			bookDir,
+			pdfSha256: fingerprint('snapshot damage source'),
+			engine: 'mineru',
+			configSha256: fingerprint('snapshot damage settings'),
+			selectedPages,
+			documents,
+			provenance: [],
+		});
+
+		const snapshotPath = join(bookDir, 'coverage', 'pages.json');
+		const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8')) as {
+			pages: Array<Record<string, unknown>>;
+		};
+		snapshot.pages = snapshot.pages.map(page => {
+			if (page.page === 2) return { ...page, regions: 'corrupt page payload' };
+			if (page.page === 3) return { ...page, manifestSha256: fingerprint('stale page') };
+			return page;
+		});
+		writeFileSync(snapshotPath, `${JSON.stringify(snapshot, null, '\t')}\n`);
+
+		expect(inspectWorkspaceCoverage(bookDir)).toMatchObject({
+			status: 'damaged',
+			isLegacy: false,
+			unverified: true,
+			reason: 'invalid',
+			details: expect.stringContaining(
+				'Coverage records need repair: page 2 is invalid. Stale pages also need review: 3. Current page evidence remains usable for pages 1.',
+			),
+			usablePages: [1],
+			pagesNeedingRepair: [2],
+			stalePages: [3],
+		});
+	});
+
+	it('preserves intact pages when an incremental scan replaces the damaged snapshot page', async () => {
+		const bookDir = createTempDir();
+		const selectedPages = [1, 2, 3];
+		const survivingText = 'Coverage evidence that survives a neighboring page repair.';
+		const survivingBbox = { x: 0.1, y: 0.15, width: 0.8, height: 0.08 };
+		const documents = selectedPages.map(
+			(page): PageDocument => ({
+				frontmatter: {
+					page,
+					status: 'clean',
+					confidence: 1,
+					flaggedBlocks: 0,
+					continuesFromPrev: false,
+					continuesToNext: false,
+				},
+				blocks:
+					page === 1
+						? [
+								{
+									id: 'p1-b1',
+									kind: 'paragraph',
+									text: survivingText,
+									bbox: survivingBbox,
+									confidence: {
+										composite: 1,
+										ocr: 1,
+										dictionary: 1,
+										garble: 1,
+										flagged: false,
+										reasons: [],
+									},
+								},
+							]
+						: [],
+			}),
+		);
+		for (const document of documents) writePageFile(bookDir, document);
+		const scanSettings = {
+			bookDir,
+			pdfSha256: fingerprint('incremental recovery source'),
+			engine: 'mineru' as const,
+			configSha256: fingerprint('incremental recovery settings'),
+		};
+		const initial = await persistOcrProvenance({
+			...scanSettings,
+			selectedPages,
+			documents,
+			provenance: [
+				{
+					page: 1,
+					blocks: [
+						{
+							blockId: 'p1-b1',
+							kind: 'prose',
+							bbox: survivingBbox,
+							bboxMeasured: true,
+							observations: [
+								{
+									source: 'mineru',
+									version: 'mineru-standard-2.0',
+									bbox: survivingBbox,
+									bboxMeasured: true,
+									text: survivingText,
+								},
+							],
+							extractedText: survivingText,
+						},
+					],
+				},
+			],
+		});
+		writeSourceInventory(bookDir, initial.manifest, {
+			selectedPages,
+			regions: [
+				{
+					id: 'src-p1-r1',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					bbox: survivingBbox,
+					lines: [{ nativeText: survivingText }],
+					relationships: [],
+				},
+			],
+		});
+		const initialPage1 = initial.pages.find(page => page.page === 1);
+		if (!initialPage1) throw new Error('Expected page 1 coverage evidence');
+		const initialRegion = initialPage1.regions[0];
+		if (!initialRegion) throw new Error('Expected a region on page 1');
+		const preservedRegion = {
+			...initialRegion,
+			disposition: { state: 'verified' as const, evidence: 'matched against the generated EPUB' },
+		};
+		writeCoveragePage(bookDir, initial.manifest, {
+			...initialPage1,
+			regions: [preservedRegion],
+		});
+
+		const snapshotPath = join(bookDir, 'coverage', 'pages.json');
+		const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8')) as {
+			pages: Array<Record<string, unknown>>;
+		};
+		snapshot.pages = snapshot.pages.map(page =>
+			page.page === 3 ? { ...page, regions: 'corrupt page payload' } : page,
+		);
+		writeFileSync(snapshotPath, `${JSON.stringify(snapshot, null, '\t')}\n`);
+
+		const page3 = documents.find(document => document.frontmatter.page === 3);
+		if (!page3) throw new Error('Expected the rescan to include page 3');
+		const rescanned = await persistOcrProvenance({
+			...scanSettings,
+			selectedPages: [3],
+			documents: [page3],
+			provenance: [],
+			preserveExistingPages: true,
+		});
+		const currentContent = new Map(
+			selectedPages.map(page => [page, computePageContentDigest(bookDir, page)]),
+		);
+
+		expect(rescanned.pages.map(page => page.page)).toEqual(selectedPages);
+		const rescannedPage1 = rescanned.pages.find(page => page.page === 1);
+		expect(rescannedPage1?.regions).toEqual([preservedRegion]);
+		expect(rescannedPage1?.regions[0]?.outputs[0]?.location).toContain('#block-1');
+		expect(rescannedPage1?.regions[0]?.disposition).toEqual(preservedRegion.disposition);
+		for (const page of selectedPages) {
+			expect(readCoveragePage(bookDir, rescanned.manifest, page, currentContent).status).toBe(
+				'current',
+			);
+		}
+		expect(inspectWorkspaceCoverage(bookDir)).toMatchObject({ status: 'current' });
+	});
+
 	it('reconciles omitted source regions before certifying a matching EPUB', async () => {
 		const bookDir = createTempDir();
 		const pdfPath = join(bookDir, 'book.pdf');

@@ -208,6 +208,132 @@ describe('coverage evidence', () => {
 		expect(read()).toEqual({ status: 'unverified', reason: 'missing' });
 	});
 
+	it('keeps independent snapshot pages usable while one selected record remains damaged', () => {
+		const dir = workspace();
+		writeCoveragePage(dir, manifest, page3);
+		writeCoveragePage(dir, manifest, page4);
+		writeCoveragePages(dir, manifest, [record, page3, page4]);
+
+		const coverage = join(dir, 'coverage');
+		const snapshotPath = join(coverage, 'pages.json');
+		const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8')) as {
+			pages: Array<Record<string, unknown>>;
+		};
+		const damagedRecord = { ...page4, regions: 'corrupt page payload' };
+		snapshot.pages = snapshot.pages.map(page => (page.page === 4 ? damagedRecord : page));
+		writeFileSync(snapshotPath, `${JSON.stringify(snapshot, null, '\t')}\n`);
+
+		// A valid legacy individual file remains on disk but must not replace the damaged snapshot record.
+		expect(readCoveragePage(dir, manifest, 2, content)).toEqual({
+			status: 'current',
+			data: record,
+		});
+		expect(readCoveragePage(dir, manifest, 3, content)).toEqual({ status: 'current', data: page3 });
+		expect(readCoveragePage(dir, manifest, 4, content)).toEqual({
+			status: 'unverified',
+			reason: 'invalid',
+		});
+
+		expect(() => writeCoveragePage(dir, manifest, updated)).not.toThrow();
+		expect(readCoveragePage(dir, manifest, 2, content)).toEqual({
+			status: 'current',
+			data: updated,
+		});
+		expect(readCoveragePage(dir, manifest, 3, content)).toEqual({ status: 'current', data: page3 });
+		expect(readCoveragePage(dir, manifest, 4, content)).toEqual({
+			status: 'unverified',
+			reason: 'invalid',
+		});
+		const stored = JSON.parse(readFileSync(snapshotPath, 'utf8')) as {
+			pages: Array<Record<string, unknown>>;
+		};
+		expect(stored.pages.find(page => page.page === 4)).toEqual(damagedRecord);
+	});
+
+	it.each([
+		{
+			name: 'invalid snapshot header',
+			mutate(snapshot: { version: number; pages: Array<Record<string, unknown>> }) {
+				snapshot.version = 2;
+			},
+			page2: { status: 'unverified', reason: 'invalid' },
+			page4: { status: 'unverified', reason: 'invalid' },
+		},
+		{
+			name: 'duplicate record',
+			mutate(snapshot: { version: number; pages: Array<Record<string, unknown>> }) {
+				snapshot.pages.push({ ...page4 });
+			},
+			page2: { status: 'current', data: record },
+			page4: { status: 'unverified', reason: 'invalid' },
+		},
+		{
+			name: 'stale record',
+			mutate(snapshot: { version: number; pages: Array<Record<string, unknown>> }) {
+				snapshot.pages = snapshot.pages.map(page =>
+					page.page === 4 ? { ...page, manifestSha256: fingerprint('other manifest') } : page,
+				);
+			},
+			page2: { status: 'current', data: record },
+			page4: { status: 'unverified', reason: 'stale' },
+		},
+		{
+			name: 'selection-mismatched record',
+			mutate(snapshot: { version: number; pages: Array<Record<string, unknown>> }) {
+				snapshot.pages = snapshot.pages.map(page =>
+					page.page === 4
+						? {
+								...page,
+								contributors: [
+									...page4.contributors,
+									{ page: 5, contentSha256: fingerprint('other') },
+								],
+							}
+						: page,
+				);
+			},
+			page2: { status: 'current', data: record },
+			page4: { status: 'unverified', reason: 'invalid' },
+		},
+		{
+			name: 'unidentifiable record',
+			mutate(snapshot: { version: number; pages: Array<Record<string, unknown>> }) {
+				snapshot.pages = snapshot.pages.map(page =>
+					page.page === 4 ? { ...page, page: '4' } : page,
+				);
+			},
+			page2: { status: 'unverified', reason: 'invalid' },
+			page4: { status: 'unverified', reason: 'invalid' },
+		},
+		{
+			name: 'record outside the selected page set',
+			mutate(snapshot: { version: number; pages: Array<Record<string, unknown>> }) {
+				snapshot.pages.push({ page: 5 });
+			},
+			page2: { status: 'unverified', reason: 'invalid' },
+			page4: { status: 'unverified', reason: 'invalid' },
+		},
+	])(
+		'handles $name without reviving unrelated records',
+		({ mutate, page2, page4: expectedPage4 }) => {
+			const dir = workspace();
+			writeCoveragePage(dir, manifest, page3);
+			writeCoveragePage(dir, manifest, page4);
+			writeCoveragePages(dir, manifest, [record, page3, page4]);
+
+			const snapshotPath = join(dir, 'coverage', 'pages.json');
+			const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8')) as {
+				version: number;
+				pages: Array<Record<string, unknown>>;
+			};
+			mutate(snapshot);
+			writeFileSync(snapshotPath, `${JSON.stringify(snapshot, null, '\t')}\n`);
+
+			expect(readCoveragePage(dir, manifest, 2, content)).toEqual(page2);
+			expect(readCoveragePage(dir, manifest, 4, content)).toEqual(expectedPage4);
+		},
+	);
+
 	it('rejects duplicate and mismatched records before replacing the snapshot', () => {
 		const dir = workspace();
 		writeCoveragePages(dir, manifest, [record, page3, page4]);

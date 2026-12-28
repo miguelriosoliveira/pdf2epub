@@ -70,8 +70,18 @@ and then sets `pageStorage` to `"snapshot-v1"` in `coverage/manifest.json`.
 When a rescan changes the manifest, it writes the inactive snapshot first and
 then switches the manifest. The alternate file is `coverage/pages-alt.json`
 with `pageStorage` set to `"snapshot-v1-alt"`. The selector leaves the evidence
-fingerprint unchanged. A missing or invalid active snapshot blocks verification
-even if another snapshot or individual records remain.
+fingerprint unchanged. A missing or invalid snapshot root/header blocks all
+verification, even if another snapshot or individual records remain. A record
+outside the active selection or without a readable page number also fails
+closed globally. If one selected record is invalid but its page number is
+readable, other current pages remain available for page-level reads and
+updates. That page remains unverified, so whole-book publication is still
+blocked. Partial updates preserve an untouched damaged record. An incremental
+scan of the damaged page rebuilds the active snapshot and preserves other
+records only when their evidence still matches current Markdown and assets.
+Status diagnostics identify usable pages and pages that need repair or review.
+The verifier does not fall back to the inactive snapshot or to individual
+records left from before migration.
 
 Run `pnpm test test/coverage/store.test.ts test/coverage/provenance`
 to check migration, failed replacements, single-page edits and incremental scans.
