@@ -287,11 +287,12 @@ function mergeSnapshotPages(
 	return [...updates.values()];
 }
 
-/** A complete multi-page batch migrates the workspace. Publish the selector last. */
+/** A complete multi-page batch migrates the workspace. Legacy writes can commit individually. */
 export function writeCoveragePages(
 	bookDir: string,
 	manifest: CoverageManifest,
 	pages: readonly CoveragePage[],
+	onLegacyPageCommitted?: () => void,
 ): CoveragePage[] {
 	if (!pages.length) return [];
 	const stored = readCoverageManifest(bookDir, manifest);
@@ -304,7 +305,10 @@ export function writeCoveragePages(
 	const parsed = [...records.values()];
 	const complete = records.size === selected.size;
 	if (!stored.data.pageStorage && (!complete || selected.size === 1)) {
-		for (const page of parsed) writeJson(pagePath(bookDir, page.page), page);
+		for (const page of parsed) {
+			writeJson(pagePath(bookDir, page.page), page);
+			onLegacyPageCommitted?.();
+		}
 		return parsed;
 	}
 	const path = snapshotPath(bookDir, stored.data.pageStorage);

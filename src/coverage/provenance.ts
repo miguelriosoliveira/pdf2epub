@@ -433,6 +433,10 @@ function computeBlockAssetSha256(bookDir: string, blockText: string): string | n
 export function computePageContentDigest(bookDir: string, page: number): string {
 	const mdPath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(page));
 	const rawMarkdown = readFileSync(mdPath, 'utf8');
+	return digestPageMarkdown(bookDir, rawMarkdown);
+}
+
+function digestPageMarkdown(bookDir: string, rawMarkdown: string): string {
 	// Both the book cover and every recognized figure use literal image Markdown.
 	if (!rawMarkdown.includes('![')) return fingerprint(rawMarkdown);
 	let assetPaths: string[] = [];
@@ -466,13 +470,15 @@ export function computePageContentDigest(bookDir: string, page: number): string 
 export function computeWorkspaceContentDigests(
 	bookDir: string,
 	pages: readonly number[],
+	capturedMarkdown?: Map<string, string>,
 ): Map<number, string> {
 	const map = new Map<number, string>();
 	for (const page of pages) {
 		const mdPath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(page));
-		if (existsSync(mdPath)) {
-			map.set(page, computePageContentDigest(bookDir, page));
-		}
+		if (!existsSync(mdPath)) continue;
+		const raw = readFileSync(mdPath, 'utf8');
+		capturedMarkdown?.set(mdPath, raw);
+		map.set(page, digestPageMarkdown(bookDir, raw));
 	}
 	return map;
 }
@@ -1609,6 +1615,7 @@ export type WorkspaceCoverageInspection =
 export function inspectWorkspaceCoverage(
 	bookDir: string,
 	expectedManifest?: CoverageManifest | undefined,
+	capturedMarkdown?: Map<string, string>,
 ): WorkspaceCoverageInspection {
 	const coverageDir = resolveWorkspacePath(bookDir, 'coverage');
 	const markerPath = resolveWorkspacePath(bookDir, '.coverage-enabled');
@@ -1664,7 +1671,11 @@ export function inspectWorkspaceCoverage(
 	}
 
 	// First verify stored pages against storedManifest for structural integrity (damage detection).
-	const storedDigests = computeWorkspaceContentDigests(bookDir, storedManifest.selectedPages);
+	const storedDigests = computeWorkspaceContentDigests(
+		bookDir,
+		storedManifest.selectedPages,
+		capturedMarkdown,
+	);
 	const stalePages: number[] = [];
 	const currentPages: CoveragePage[] = [];
 

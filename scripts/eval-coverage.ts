@@ -3,10 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -67,7 +69,8 @@ function readPackageVersion(): string {
 }
 
 export function collectSourceRevision(root = ROOT): QualificationSourceRevision {
-	const runGit = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: root });
+	const runGit = (...args: string[]) =>
+		execFileSync('/usr/bin/git', args, { cwd: root, maxBuffer: 64 * 1024 * 1024 });
 	const headSha = runGit('rev-parse', 'HEAD').toString('utf8').trim();
 	const status = runGit('status', '--porcelain', '--untracked-files=all').toString('utf8');
 	const trackedDiff = runGit('diff', '--binary', 'HEAD', '--');
@@ -81,11 +84,16 @@ export function collectSourceRevision(root = ROOT): QualificationSourceRevision 
 		);
 	const hash = createHash('sha256').update(trackedDiff);
 	for (const path of untrackedPaths) {
+		const absolutePath = resolve(root, path);
+		const isSymlink = lstatSync(absolutePath).isSymbolicLink();
 		hash
 			.update('\0')
 			.update(path)
 			.update('\0')
-			.update(readFileSync(resolve(root, path)))
+			.update(isSymlink ? 'symlink\0' : 'file\0')
+			.update(
+				isSymlink ? readlinkSync(absolutePath, { encoding: 'buffer' }) : readFileSync(absolutePath),
+			)
 			.update('\0');
 	}
 	return {

@@ -8,7 +8,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { isValidMeasuredBBox } from '../geometry.ts';
 import {
@@ -592,17 +592,22 @@ export function readPageFile(bookDir: string, page: number): PageDocument {
 	return parsePageDocument(raw);
 }
 
-export function loadAllPageDocuments(bookDir: string): PageDocument[] {
+export function loadAllPageDocuments(
+	bookDir: string,
+	capturedMarkdown?: ReadonlyMap<string, string>,
+): PageDocument[] {
 	const pagesDir = resolveWorkspacePath(bookDir, 'pages');
-	if (!existsSync(pagesDir)) {
-		return [];
+	const files = new Set(existsSync(pagesDir) ? readdirSync(pagesDir) : []);
+	for (const path of capturedMarkdown?.keys() ?? []) {
+		if (dirname(path) === pagesDir) files.add(basename(path));
 	}
-	const files = readdirSync(pagesDir)
+	const pageFiles = [...files]
 		.filter(f => /^page-\d+\.md$/.test(f))
 		.sort((a, b) => a.localeCompare(b));
 
-	return files.map(file => {
-		const raw = readFileSync(resolveWorkspacePath(pagesDir, file), 'utf8');
+	return pageFiles.map(file => {
+		const path = resolveWorkspacePath(pagesDir, file);
+		const raw = capturedMarkdown?.get(path) ?? readFileSync(path, 'utf8');
 		return parsePageDocument(raw);
 	});
 }

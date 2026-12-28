@@ -92,8 +92,11 @@ export function assertEpubPublicationResult(
 	}
 }
 
-async function prepareWorkspaceInspection(bookDir: string): Promise<WorkspaceCoverageInspection> {
-	const initialCoverage = inspectWorkspaceCoverage(bookDir);
+async function prepareWorkspaceInspection(
+	bookDir: string,
+	capturedMarkdown: Map<string, string>,
+): Promise<WorkspaceCoverageInspection> {
+	const initialCoverage = inspectWorkspaceCoverage(bookDir, undefined, capturedMarkdown);
 	if (
 		initialCoverage.status === 'current' &&
 		!initialCoverage.unverified &&
@@ -110,6 +113,8 @@ async function prepareWorkspaceInspection(bookDir: string): Promise<WorkspaceCov
 			}
 		}
 	}
+	// A refresh can change the page Markdown. Re-read the workspace in that case.
+	capturedMarkdown.clear();
 	const needsCanonicalInventoryMigration =
 		initialCoverage.status === 'damaged' &&
 		initialCoverage.details.startsWith('Canonical source inventory is ');
@@ -122,7 +127,7 @@ async function prepareWorkspaceInspection(bookDir: string): Promise<WorkspaceCov
 			throw new Error(`Could not refresh current coverage evidence: ${refreshed.details}`);
 		}
 	}
-	return inspectWorkspaceCoverage(bookDir);
+	return inspectWorkspaceCoverage(bookDir, undefined, capturedMarkdown);
 }
 
 function hasSameUniqueValues<T>(expected: readonly T[], actual: readonly T[]): boolean {
@@ -187,7 +192,6 @@ async function evaluateArtifact(
 	inspection: WorkspaceCoverageInspection,
 	artifact: EpubPublicationArtifact,
 	draft: boolean,
-	manifest: BookManifest,
 	pages: readonly PageDocument[],
 ): Promise<PublicationPolicyEvaluation> {
 	if (inspection.status === 'current' && !options.inventory && !inspection.inventory) {
@@ -210,7 +214,7 @@ async function evaluateArtifact(
 						inventory: verificationInventory,
 						expectedAssets: artifact.expectedAssets,
 						workspacePages: pages,
-						fallbackTitle: manifest.title,
+						includeTrace: false,
 					});
 		if (options.onPhaseTiming) {
 			verifiedPageCount = countCleanVerifiedPages(
@@ -242,9 +246,11 @@ async function evaluateArtifact(
 export async function decideEpubPublication(
 	options: DecideEpubPublicationOptions,
 ): Promise<EpubPublicationResult> {
-	const coverage = await prepareWorkspaceInspection(options.bookDir);
+	const capturedMarkdown = new Map<string, string>();
+	const coverage = await prepareWorkspaceInspection(options.bookDir, capturedMarkdown);
 	const manifest = readBookManifest(options.bookDir);
-	const pages = loadAllPageDocuments(options.bookDir);
+	const pages = loadAllPageDocuments(options.bookDir, capturedMarkdown);
+	capturedMarkdown.clear();
 	if (pages.length === 0) {
 		throw new Error(`No page Markdown files found in ${options.bookDir}/pages`);
 	}
@@ -267,7 +273,6 @@ export async function decideEpubPublication(
 		coverage,
 		artifact,
 		Boolean(options.draft),
-		manifest,
 		pages,
 	);
 
@@ -278,7 +283,7 @@ export async function decideEpubPublication(
 			manifest,
 			pages,
 		});
-		evaluation = await evaluateArtifact(options, coverage, artifact, true, manifest, pages);
+		evaluation = await evaluateArtifact(options, coverage, artifact, true, pages);
 	}
 
 	let result: EpubPublicationResult;

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { collectSourceRevision, runOfflineQualification } from '../../scripts/eval-coverage.ts';
@@ -53,6 +53,15 @@ describe('representative deterministic coverage benchmark workload', () => {
 		expect(dirty.workingTreeStatus).toBe('dirty');
 		expect(dirty.headSha).toBe(clean.headSha);
 		expect(dirty.workingTreeSha256).not.toBe(clean.workingTreeSha256);
+
+		symlinkSync('missing.txt', join(repository, 'reference.txt'));
+		const withSymlink = collectSourceRevision(repository);
+		expect(withSymlink.workingTreeSha256).not.toBe(dirty.workingTreeSha256);
+
+		writeFileSync(join(repository, 'tracked.txt'), 'large fixture edit\n'.repeat(70_000));
+		expect(collectSourceRevision(repository).workingTreeSha256).not.toBe(
+			withSymlink.workingTreeSha256,
+		);
 	});
 
 	it('keeps --json output exclusive to JSON when --output is used', () => {

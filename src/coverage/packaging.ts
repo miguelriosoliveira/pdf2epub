@@ -98,6 +98,8 @@ export type VerifyPackagedEpubOptions = {
 	expectedAssets?: ReadonlyMap<string, Uint8Array>;
 	/** Optional source PageDocuments to produce a Markdown -> chapter -> packaged XHTML trace. */
 	workspacePages?: readonly PageDocument[];
+	/** Skip building the diagnostic trace when the caller only consumes verification results. */
+	includeTrace?: boolean;
 	fallbackTitle?: string;
 };
 
@@ -2050,13 +2052,14 @@ export async function verifyPackagedEpub(
 			)
 		: undefined;
 	const checkpointInput = hydrated?.input;
-	const trace = options.workspacePages
-		? traceWorkspacePagesToPackagedChapters(
-				options.workspacePages,
-				options.fallbackTitle,
-				checkpointInput?.items ?? [],
-			)
-		: undefined;
+	const trace =
+		options.workspacePages && options.includeTrace !== false
+			? traceWorkspacePagesToPackagedChapters(
+					options.workspacePages,
+					options.fallbackTitle,
+					checkpointInput?.items ?? [],
+				)
+			: undefined;
 
 	if (!checkpointInput) {
 		return {
