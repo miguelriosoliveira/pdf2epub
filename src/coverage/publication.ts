@@ -45,6 +45,9 @@ export type DecideEpubPublicationOptions = {
 	renderArtifact: RenderEpubPublicationArtifact;
 };
 
+type PackagedVerification =
+	Awaited<ReturnType<typeof parsePackagedEpub>> | Awaited<ReturnType<typeof verifyPackagedEpub>>;
+
 type EpubPublicationResultBase = {
 	artifact: EpubPublicationArtifact;
 	coverage: WorkspaceCoverageInspection;
@@ -91,7 +94,11 @@ export function assertEpubPublicationResult(
 
 async function prepareWorkspaceInspection(bookDir: string): Promise<WorkspaceCoverageInspection> {
 	const initialCoverage = inspectWorkspaceCoverage(bookDir);
-	if (initialCoverage.status === 'current' && !initialCoverage.unverified) {
+	if (
+		initialCoverage.status === 'current' &&
+		!initialCoverage.unverified &&
+		hasCompleteCanonicalRegionCoverage(initialCoverage)
+	) {
 		const sourcePdf = readBookManifest(bookDir).sourcePdf;
 		if (existsSync(sourcePdf)) {
 			try {
@@ -118,6 +125,59 @@ async function prepareWorkspaceInspection(bookDir: string): Promise<WorkspaceCov
 	return inspectWorkspaceCoverage(bookDir);
 }
 
+function hasSameUniqueValues<T>(expected: readonly T[], actual: readonly T[]): boolean {
+	const expectedSet = new Set(expected);
+	const actualSet = new Set(actual);
+	return (
+		expectedSet.size === expected.length &&
+		actualSet.size === actual.length &&
+		expected.length === actual.length &&
+		expected.every(value => actualSet.has(value))
+	);
+}
+
+function hasCompleteCanonicalRegionCoverage(coverage: WorkspaceCoverageInspection): boolean {
+	if (coverage.status !== 'current' || !coverage.inventory) return false;
+	const selectedPages = coverage.manifest.selectedPages;
+	if (!hasSameUniqueValues(selectedPages, coverage.inventory.selectedPages)) return false;
+	if (coverage.pages.length !== selectedPages.length) return false;
+	const selectedSet = new Set(selectedPages);
+	if (!coverage.inventory.regions.every(region => selectedSet.has(region.page))) return false;
+	const coveragePages = new Map(coverage.pages.map(page => [page.page, page]));
+	if (coveragePages.size !== selectedPages.length) return false;
+	for (const page of selectedPages) {
+		const stored = coveragePages.get(page);
+		if (!stored) return false;
+		const canonicalRegionIds = coverage.inventory.regions
+			.filter(region => region.page === page)
+			.map(region => region.id);
+		if (
+			!hasSameUniqueValues(
+				canonicalRegionIds,
+				stored.regions.map(region => region.id),
+			)
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function countCleanVerifiedPages(
+	verification: PackagedVerification,
+	selectedPages: readonly number[],
+): number {
+	if (
+		verification.packageStatus !== 'valid' ||
+		!('verified' in verification) ||
+		!verification.verified ||
+		verification.verified.findings.length > 0
+	) {
+		return 0;
+	}
+	return new Set(selectedPages).size;
+}
+
 async function evaluateArtifact(
 	options: DecideEpubPublicationOptions,
 	inspection: WorkspaceCoverageInspection,
@@ -130,9 +190,12 @@ async function evaluateArtifact(
 		throw new Error('Cannot verify publication without the canonical source inventory.');
 	}
 	const packageVerificationStart = performance.now();
-	let packagedVerification:
-		| Awaited<ReturnType<typeof parsePackagedEpub>>
-		| Awaited<ReturnType<typeof verifyPackagedEpub>>;
+	const verificationInventory =
+		options.inventory ??
+		(inspection.status === 'current' && inspection.inventory
+			? inspection.inventory
+			: { selectedPages: [], regions: [] });
+	let packagedVerification: PackagedVerification;
 	let verifiedPageCount = 0;
 	try {
 		packagedVerification =
@@ -140,24 +203,15 @@ async function evaluateArtifact(
 				? await parsePackagedEpub(artifact.buffer, { expectedAssets: artifact.expectedAssets })
 				: await verifyPackagedEpub({
 						epub: artifact.buffer,
-						inventory:
-							options.inventory ??
-							(inspection.status === 'current' && inspection.inventory
-								? inspection.inventory
-								: { selectedPages: [], regions: [] }),
+						inventory: verificationInventory,
 						expectedAssets: artifact.expectedAssets,
 						workspacePages: pages,
 						fallbackTitle: manifest.title,
 					});
-		const verificationInventory =
-			options.inventory ?? (inspection.status === 'current' ? inspection.inventory : undefined);
-		const findingCount =
-			'verified' in packagedVerification
-				? (packagedVerification.verified?.findings.length ?? 0)
-				: 0;
-		if (packagedVerification.packageStatus === 'valid' && findingCount === 0) {
-			verifiedPageCount = verificationInventory?.selectedPages.length ?? 0;
-		}
+		verifiedPageCount = countCleanVerifiedPages(
+			packagedVerification,
+			verificationInventory.selectedPages,
+		);
 	} finally {
 		options.onPhaseTiming?.(
 			'packagedEpubVerification',

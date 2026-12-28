@@ -25,7 +25,7 @@ export const CoverageManifestSchema = z.strictObject({
 	engineVersion: Label,
 	configSha256: Sha256,
 	verifierVersion: Label,
-	pageStorage: z.literal('snapshot-v1').optional(),
+	pageStorage: z.enum(['snapshot-v1', 'snapshot-v1-alt']).optional(),
 });
 export type CoverageManifest = z.infer<typeof CoverageManifestSchema>;
 

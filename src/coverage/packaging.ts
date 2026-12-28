@@ -316,7 +316,7 @@ const PRIVATE_LEAK_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
 	{ label: 'coverage evidence metadata', re: /\bpdfSha256\b|\bmanifestSha256\b/ },
 	{
 		label: 'coverage store path',
-		re: /\bcoverage\/(?:manifest|report|workspace-state|source-inventory|pages|page-\d+)\.json\b/i,
+		re: /\bcoverage\/(?:manifest|report|workspace-state|source-inventory|pages(?:-alt)?|page-\d+)\.json\b/i,
 	},
 ];
 

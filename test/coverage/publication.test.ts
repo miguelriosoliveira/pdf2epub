@@ -2,6 +2,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as evidence from '../../src/coverage/evidence.ts';
+import type { CoveragePage } from '../../src/coverage/model.ts';
+import * as packaging from '../../src/coverage/packaging.ts';
 import * as provenance from '../../src/coverage/provenance.ts';
 import {
 	assertEpubPublicationResult,
@@ -9,7 +11,8 @@ import {
 	type EpubPublicationResult,
 	type RenderEpubPublicationArtifact,
 } from '../../src/coverage/publication.ts';
-import { fingerprintPdf } from '../../src/coverage/store.ts';
+import { fingerprintPdf, manifestFingerprint } from '../../src/coverage/store.ts';
+import type { VerifiedCheckpointResult } from '../../src/coverage/verifiers.ts';
 import { buildEpubFromWorkspace } from '../../src/epub/builder.ts';
 import { writeBookManifest, writePageFile } from '../../src/markdown/page-serializer.ts';
 import type { PageDocument } from '../../src/types/domain.ts';
@@ -69,6 +72,32 @@ async function createLegacyArtifact(bookDir: string): Promise<Buffer> {
 }
 
 describe('EPUB publication boundary', () => {
+	it('reports no verified pages when the package was only parsed without coverage verification', async () => {
+		const bookDir = createTempDir();
+		const buffer = await createLegacyArtifact(bookDir);
+		const packagePageCounts: number[] = [];
+		const result = await decideEpubPublication({
+			bookDir,
+			allowUnreviewed: false,
+			draft: false,
+			inventory: { selectedPages: [1, 2], regions: [] },
+			onPhaseTiming: (phase, _durationMs, verifiedPageCount) => {
+				if (phase === 'packagedEpubVerification') {
+					packagePageCounts.push(verifiedPageCount ?? -1);
+				}
+			},
+			renderArtifact: async () => ({
+				buffer,
+				expectedAssets: new Map(),
+				chapterCount: 1,
+				stitchedCrossPageParagraphs: 0,
+			}),
+		});
+
+		expect(result).toBeDefined();
+		expect(packagePageCounts).toEqual([0]);
+	});
+
 	it('skips refresh for a matching source and preserves the publication decision', async () => {
 		const bookDir = createTempDir();
 		const buffer = await createLegacyArtifact(bookDir);
@@ -84,19 +113,28 @@ describe('EPUB publication boundary', () => {
 			verifierVersion: 'test-verifier',
 		};
 		const inventory = { selectedPages: [1], regions: [] };
+		const coveragePage: CoveragePage = {
+			version: 1,
+			manifestSha256: manifestFingerprint(manifest),
+			page: 1,
+			checkpoint: 'transformation',
+			contributors: [{ page: 1, contentSha256: 'b'.repeat(64) }],
+			regions: [],
+			outputFindings: [],
+		};
 		const inspection = {
 			status: 'current' as const,
 			isLegacy: false,
 			unverified: false,
 			manifest,
 			capabilities: { integrated: true, source: 'test' },
-			pages: [],
+			pages: [coveragePage],
 			inventory,
 		} as unknown as provenance.WorkspaceCoverageInspection;
 		const inspectSpy = vi.spyOn(provenance, 'inspectWorkspaceCoverage').mockReturnValue(inspection);
 		const refreshSpy = vi
 			.spyOn(evidence, 'refreshWorkspaceEvidenceFromSource')
-			.mockResolvedValue({ ok: true, manifest, inventory, pages: [] });
+			.mockResolvedValue({ ok: true, manifest, inventory, pages: [coveragePage] });
 		const fastPathTimings: Array<{ phase: string; durationMs: number }> = [];
 
 		try {
@@ -153,6 +191,84 @@ describe('EPUB publication boundary', () => {
 			});
 			expect(refreshSpy).toHaveBeenCalledTimes(1);
 			expect(inspectSpy).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('counts selected pages without source regions after clean coverage verification', async () => {
+		const bookDir = createTempDir();
+		const buffer = await createLegacyArtifact(bookDir);
+		const sourcePdf = join(bookDir, 'source.pdf');
+		writeFileSync(sourcePdf, 'unchanged source fixture');
+		const manifest = {
+			version: 1 as const,
+			pdfSha256: await fingerprintPdf(sourcePdf),
+			selectedPages: [1],
+			engine: 'macos-vision' as const,
+			engineVersion: 'test-engine',
+			configSha256: 'a'.repeat(64),
+			verifierVersion: 'test-verifier',
+		};
+		const inventory = { selectedPages: [1], regions: [] };
+		const coveragePage: CoveragePage = {
+			version: 1,
+			manifestSha256: manifestFingerprint(manifest),
+			page: 1,
+			checkpoint: 'transformation',
+			contributors: [{ page: 1, contentSha256: 'b'.repeat(64) }],
+			regions: [],
+			outputFindings: [],
+		};
+		const inspection = {
+			status: 'current' as const,
+			isLegacy: false,
+			unverified: false,
+			manifest,
+			capabilities: { integrated: true, source: 'test' },
+			pages: [coveragePage],
+			inventory,
+		} as unknown as provenance.WorkspaceCoverageInspection;
+		const verified: VerifiedCheckpointResult = {
+			checkpoint: 'packaging',
+			regions: [],
+			findings: [],
+			outputFindings: [],
+			generatedLocations: [],
+			kindResults: [],
+			preservedEvidence: [],
+		};
+		const inspectSpy = vi.spyOn(provenance, 'inspectWorkspaceCoverage').mockReturnValue(inspection);
+		const verifySpy = vi.spyOn(packaging, 'verifyPackagedEpub').mockResolvedValue({
+			packageStatus: 'valid',
+			canPublishDraft: true,
+			packageErrors: [],
+			assets: [],
+			verified,
+		});
+		const packagePageCounts: number[] = [];
+
+		try {
+			await decideEpubPublication({
+				bookDir,
+				allowUnreviewed: false,
+				draft: false,
+				onPhaseTiming: (phase, _durationMs, verifiedPageCount) => {
+					if (phase === 'packagedEpubVerification') {
+						packagePageCounts.push(verifiedPageCount ?? -1);
+					}
+				},
+				renderArtifact: async () => ({
+					buffer,
+					expectedAssets: new Map(),
+					chapterCount: 1,
+					stitchedCrossPageParagraphs: 0,
+				}),
+			});
+
+			expect(packagePageCounts).toEqual([1]);
+			expect(inspectSpy).toHaveBeenCalledTimes(1);
+			expect(verifySpy).toHaveBeenCalledTimes(1);
 		} finally {
 			vi.restoreAllMocks();
 		}

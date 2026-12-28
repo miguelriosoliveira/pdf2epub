@@ -3678,90 +3678,185 @@ type PersistReconciliationPagesOptions = {
 	priorPages?: readonly CoveragePage[];
 };
 
-function reconciliationPagesFromResult(options: PersistReconciliationPagesOptions): CoveragePage[] {
-	const selectedSet = new Set(options.manifest.selectedPages);
+function cloneReconciledRegions(
+	selectedPages: readonly number[],
+	regions: readonly ReconciledRegion[],
+): {
+	regionsByPage: Map<number, ReconciledRegion[]>;
+	clonedRegionById: Map<string, ReconciledRegion>;
+} {
 	const regionsByPage = new Map<number, ReconciledRegion[]>();
 	const clonedRegionById = new Map<string, ReconciledRegion>();
-	for (const p of options.manifest.selectedPages) regionsByPage.set(p, []);
-	for (const reg of options.result.regions) {
+	for (const page of selectedPages) regionsByPage.set(page, []);
+	for (const region of regions) {
 		const cloned: ReconciledRegion = {
-			...reg,
-			relationships: reg.relationships.map(r => ({ ...r })),
-			outputs: reg.outputs.map(o => ({ ...o })),
-			observations: reg.observations.map(o => ({ ...o })),
-			findings: [...reg.findings],
+			...region,
+			relationships: region.relationships.map(relationship => ({ ...relationship })),
+			outputs: region.outputs.map(output => ({ ...output })),
+			observations: region.observations.map(observation => ({ ...observation })),
+			findings: [...region.findings],
 		};
 		clonedRegionById.set(cloned.id, cloned);
 		const list = regionsByPage.get(cloned.page);
 		if (list) list.push(cloned);
 	}
+	return { regionsByPage, clonedRegionById };
+}
 
-	// Symmetrize cross-page links so downstream pages carry inverse links and contributor fingerprints!
-	for (const reg of clonedRegionById.values()) {
-		for (const rel of reg.relationships) {
-			let inverseRelation: string | undefined;
-			if (rel.relation === 'continues-to') inverseRelation = 'continues-from';
-			else if (rel.relation === 'has-caption') inverseRelation = 'caption-for';
+function inverseRelationFor(relation: string): string | undefined {
+	if (relation === 'continues-to') return 'continues-from';
+	if (relation === 'has-caption') return 'caption-for';
+	return undefined;
+}
+
+function symmetrizeCrossPageRelationships(
+	clonedRegionById: ReadonlyMap<string, ReconciledRegion>,
+): void {
+	for (const region of clonedRegionById.values()) {
+		for (const relationship of region.relationships) {
+			const inverseRelation = inverseRelationFor(relationship.relation);
 			if (!inverseRelation) continue;
-			const target = clonedRegionById.get(rel.regionId);
+			const target = clonedRegionById.get(relationship.regionId);
 			if (!target) continue;
 			const exists = target.relationships.some(
-				r => r.relation === inverseRelation && r.page === reg.page && r.regionId === reg.id,
+				candidate =>
+					candidate.relation === inverseRelation &&
+					candidate.page === region.page &&
+					candidate.regionId === region.id,
 			);
-			if (!exists) {
-				target.relationships.push({
-					relation: inverseRelation,
-					page: reg.page,
-					regionId: reg.id,
-				});
-			}
+			if (exists) continue;
+			target.relationships.push({
+				relation: inverseRelation,
+				page: region.page,
+				regionId: region.id,
+			});
 		}
 	}
+}
 
+function contentDigestsForPages(options: PersistReconciliationPagesOptions): Map<number, string> {
 	const digests = new Map<number, string>();
-	for (const p of options.manifest.selectedPages) {
-		const provided = options.pageContentDigests?.get(p);
-		digests.set(p, provided ?? computePageContentDigest(options.bookDir, p));
+	for (const page of options.manifest.selectedPages) {
+		const provided = options.pageContentDigests?.get(page);
+		digests.set(page, provided ?? computePageContentDigest(options.bookDir, page));
 	}
+	return digests;
+}
 
-	const manifestFilePath = resolveWorkspacePath(options.bookDir, 'coverage', 'manifest.json');
+function requireInitializedCoverageManifest(bookDir: string): void {
+	const manifestFilePath = resolveWorkspacePath(bookDir, 'coverage', 'manifest.json');
 	const rawManifest = existsSync(manifestFilePath) ? readFileSync(manifestFilePath, 'utf8') : '';
 	if (!rawManifest) {
 		throw new Error('Coverage manifest must be initialized before persisting reconciliation pages');
 	}
+}
 
-	const computedManifestSha = manifestFingerprint(options.manifest);
+function priorPageIndexes(priorPages: readonly CoveragePage[] = []): {
+	priorByRegionId: Map<string, CoverageRegion>;
+	priorPrintedLabels: Map<number, string>;
+} {
 	const priorByRegionId = new Map<string, CoverageRegion>();
 	const priorPrintedLabels = new Map<number, string>();
-	for (const priorPage of options.priorPages ?? []) {
+	for (const priorPage of priorPages) {
 		if (priorPage.printedLabel) priorPrintedLabels.set(priorPage.page, priorPage.printedLabel);
 		for (const region of priorPage.regions) priorByRegionId.set(region.id, region);
 	}
+	return { priorByRegionId, priorPrintedLabels };
+}
 
-	// Assign each outputFinding to exactly ONE selected page (never duplicating or silently dropping).
-	const outputFindingsByPage = new Map<number, CoveragePage['outputFindings']>();
-	for (const p of options.manifest.selectedPages) outputFindingsByPage.set(p, []);
-	const fallbackPage = options.manifest.selectedPages[0] ?? 1;
-	for (const f of options.result.outputFindings) {
+function outputFindingsByPage(
+	selectedPages: readonly number[],
+	findings: CoveragePage['outputFindings'],
+): Map<number, CoveragePage['outputFindings']> {
+	const selectedSet = new Set(selectedPages);
+	const findingsByPage = new Map<number, CoveragePage['outputFindings']>();
+	for (const page of selectedPages) findingsByPage.set(page, []);
+	const fallbackPage = selectedPages[0] ?? 1;
+	for (const finding of findings) {
 		const targetPage =
-			f.candidatePage !== undefined && selectedSet.has(f.candidatePage)
-				? f.candidatePage
+			finding.candidatePage !== undefined && selectedSet.has(finding.candidatePage)
+				? finding.candidatePage
 				: fallbackPage;
-		const bucket = outputFindingsByPage.get(targetPage);
-		if (bucket) bucket.push(f);
+		const bucket = findingsByPage.get(targetPage);
+		if (bucket) bucket.push(finding);
 	}
+	return findingsByPage;
+}
+
+function contributorPagesFor(
+	page: number,
+	pageRegions: readonly ReconciledRegion[],
+	digests: ReadonlyMap<number, string>,
+): Set<number> {
+	const contributorPages = new Set<number>([page]);
+	for (const region of pageRegions) {
+		for (const relationship of region.relationships) {
+			if (digests.has(relationship.page)) contributorPages.add(relationship.page);
+		}
+	}
+	return contributorPages;
+}
+
+function coverageRegionsForPage(
+	pageRegions: readonly ReconciledRegion[],
+	contributorPages: ReadonlySet<number>,
+	priorByRegionId: ReadonlyMap<string, CoverageRegion>,
+): CoverageRegion[] {
+	return pageRegions.map((region, index) => {
+		const prior = priorByRegionId.get(region.id);
+		const observations = [...(prior?.observations ?? []), ...region.observations].filter(
+			(observation, observationIndex, all) =>
+				all.findIndex(
+					other =>
+						other.source === observation.source &&
+						other.version === observation.version &&
+						other.bbox.x === observation.bbox.x &&
+						other.bbox.y === observation.bbox.y &&
+						other.bbox.width === observation.bbox.width &&
+						other.bbox.height === observation.bbox.height &&
+						other.text === observation.text,
+				) === observationIndex,
+		);
+		return {
+			id: region.id,
+			bbox: region.bbox,
+			order: index,
+			kind: region.kind,
+			relationships: region.relationships.filter(relationship =>
+				contributorPages.has(relationship.page),
+			),
+			outputs: region.outputs,
+			observations,
+			recovery: prior?.recovery.slice(0, 3) ?? [],
+			disposition: persistedPriorDisposition(region, prior),
+		};
+	});
+}
+
+function reconciliationPagesFromResult(options: PersistReconciliationPagesOptions): CoveragePage[] {
+	const { regionsByPage, clonedRegionById } = cloneReconciledRegions(
+		options.manifest.selectedPages,
+		options.result.regions,
+	);
+
+	// Symmetrize cross-page links so downstream pages carry inverse links and contributor fingerprints!
+	symmetrizeCrossPageRelationships(clonedRegionById);
+
+	const digests = contentDigestsForPages(options);
+	requireInitializedCoverageManifest(options.bookDir);
+
+	const computedManifestSha = manifestFingerprint(options.manifest);
+	const { priorByRegionId, priorPrintedLabels } = priorPageIndexes(options.priorPages);
+
+	const outputFindingsBySelectedPage = outputFindingsByPage(
+		options.manifest.selectedPages,
+		options.result.outputFindings,
+	);
 
 	const written: CoveragePage[] = [];
 	for (const page of options.manifest.selectedPages) {
 		const pageRegions = regionsByPage.get(page) ?? [];
-		const contributorPages = new Set<number>([page]);
-		for (const reg of pageRegions) {
-			for (const rel of reg.relationships) {
-				if (digests.has(rel.page)) {
-					contributorPages.add(rel.page);
-				}
-			}
-		}
+		const contributorPages = contributorPagesFor(page, pageRegions, digests);
 
 		const contributors = [...contributorPages]
 			.sort((a, b) => a - b)
@@ -3770,36 +3865,9 @@ function reconciliationPagesFromResult(options: PersistReconciliationPagesOption
 				contentSha256: digests.get(p) ?? '0'.repeat(64),
 			}));
 
-		const regions: CoverageRegion[] = pageRegions.map((reg, idx) => {
-			const prior = priorByRegionId.get(reg.id);
-			const observations = [...(prior?.observations ?? []), ...reg.observations].filter(
-				(observation, index, all) =>
-					all.findIndex(
-						other =>
-							other.source === observation.source &&
-							other.version === observation.version &&
-							other.bbox.x === observation.bbox.x &&
-							other.bbox.y === observation.bbox.y &&
-							other.bbox.width === observation.bbox.width &&
-							other.bbox.height === observation.bbox.height &&
-							other.text === observation.text,
-					) === index,
-			);
-			return {
-				id: reg.id,
-				bbox: reg.bbox,
-				order: idx,
-				kind: reg.kind,
-				relationships: reg.relationships.filter(rel => contributorPages.has(rel.page)),
-				outputs: reg.outputs,
-				observations,
-				recovery: prior?.recovery.slice(0, 3) ?? [],
-				disposition: persistedPriorDisposition(reg, prior),
-			};
-		});
+		const regions = coverageRegionsForPage(pageRegions, contributorPages, priorByRegionId);
 
 		const printedLabel = options.printedLabels?.[page] ?? priorPrintedLabels.get(page);
-		const freshFindings = outputFindingsByPage.get(page) ?? [];
 		const record: CoveragePage = {
 			version: 1,
 			manifestSha256: computedManifestSha,
@@ -3808,7 +3876,7 @@ function reconciliationPagesFromResult(options: PersistReconciliationPagesOption
 			checkpoint: options.result.checkpoint,
 			contributors,
 			regions,
-			outputFindings: freshFindings,
+			outputFindings: outputFindingsBySelectedPage.get(page) ?? [],
 		};
 
 		written.push(record);

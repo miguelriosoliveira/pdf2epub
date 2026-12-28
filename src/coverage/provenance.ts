@@ -596,7 +596,6 @@ export async function persistOcrProvenance(
 		verifierVersion: targetVerifierVersion,
 	});
 
-	initializeCoverage(options.bookDir, manifest);
 	const manifestSha = manifestFingerprint(manifest);
 	const contentDigests = computeWorkspaceContentDigests(options.bookDir, manifest.selectedPages);
 	const docByPage = new Map<number, PageDocument>(
@@ -883,7 +882,7 @@ export async function persistOcrProvenance(
 		});
 	}
 
-	const pages = writeCoveragePages(options.bookDir, manifest, writtenPages);
+	const pages = initializeCoverage(options.bookDir, manifest, writtenPages);
 	writeWorkspaceState(options.bookDir, nextState);
 
 	return {
@@ -1851,7 +1850,6 @@ export async function verifyLegacyWorkspaceFromSource(
 		verifierVersion: options.verifierVersion ?? COVERAGE_VERIFIER_VERSION,
 	});
 
-	initializeCoverage(bookDir, manifest);
 	const manifestSha = manifestFingerprint(manifest);
 	const contentDigests = computeWorkspaceContentDigests(bookDir, selectedPages);
 	const docByPage = new Map(docs.map(d => [d.frontmatter.page, d]));
@@ -2039,7 +2037,7 @@ export async function verifyLegacyWorkspaceFromSource(
 		});
 	}
 
-	const pages = writeCoveragePages(bookDir, manifest, writtenPages);
+	const pages = initializeCoverage(bookDir, manifest, writtenPages);
 	writeWorkspaceState(bookDir, state);
 
 	return {

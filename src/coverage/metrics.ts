@@ -1038,6 +1038,30 @@ export type TimingSummary = {
 	samplesMs: number[];
 };
 
+export type PairedOverheadRatioSummary = {
+	sampleCount: number;
+	medianRatio: number;
+	medianAbsoluteDeviationRatio: number;
+	p90Ratio: number;
+	minRatio: number;
+	maxRatio: number;
+	samples: number[];
+	confidenceInterval95: {
+		lower: number;
+		upper: number;
+		level: 0.95;
+		method: 'paired-percentile-bootstrap';
+		resamples: number;
+		seed: number;
+	} | null;
+};
+
+export type PairedOverheadAnalysis = {
+	ratio: PairedOverheadRatioSummary;
+	targetAddedWallRatio: number;
+	wallTimeTargetMet: boolean;
+};
+
 export type OverheadBenchmarkReport = {
 	workloadName: string;
 	iterations: number;
@@ -1056,6 +1080,7 @@ export type OverheadBenchmarkReport = {
 	netWallDeltaMs: number;
 	addedWallMs: number;
 	addedWallRatio: number | null;
+	pairedAddedWallRatio: PairedOverheadRatioSummary;
 	targetAddedWallRatio: number;
 	wallTimeTargetMet: boolean;
 	memoryByPhase: {
@@ -1249,6 +1274,100 @@ function summarizeTiming(samplesMs: readonly number[]): TimingSummary {
 	};
 }
 
+function percentile(sortedValues: readonly number[], quantile: number): number {
+	const index = (sortedValues.length - 1) * quantile;
+	const lowerIndex = Math.floor(index);
+	const upperIndex = Math.ceil(index);
+	const lower = sortedValues[lowerIndex];
+	const upper = sortedValues[upperIndex];
+	if (lower === undefined || upper === undefined) {
+		throw new Error('Cannot calculate a percentile without samples');
+	}
+	return lower + (upper - lower) * (index - lowerIndex);
+}
+
+function deterministicRandom(seed: number): () => number {
+	let state = seed >>> 0;
+	return () => {
+		state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+		return state / 0x1_0000_0000;
+	};
+}
+
+function pairedBootstrapConfidenceInterval(
+	sortedRatios: readonly number[],
+): PairedOverheadRatioSummary['confidenceInterval95'] {
+	if (sortedRatios.length < 2) return null;
+	const resamples = 10_000;
+	const seed = 0x5eedc0de;
+	const random = deterministicRandom(seed);
+	const bootstrapMedians: number[] = [];
+	for (let sampleIndex = 0; sampleIndex < resamples; sampleIndex++) {
+		const sample: number[] = [];
+		for (let pairIndex = 0; pairIndex < sortedRatios.length; pairIndex++) {
+			const value = sortedRatios[Math.floor(random() * sortedRatios.length)];
+			if (value === undefined) throw new Error('Could not sample a paired overhead ratio');
+			sample.push(value);
+		}
+		bootstrapMedians.push(median(sample));
+	}
+	bootstrapMedians.sort((a, b) => a - b);
+	return {
+		lower: percentile(bootstrapMedians, 0.025),
+		upper: percentile(bootstrapMedians, 0.975),
+		level: 0.95,
+		method: 'paired-percentile-bootstrap',
+		resamples,
+		seed,
+	};
+}
+
+export function analyzePairedOverhead(
+	addedWallSamplesMs: readonly number[],
+	baselineSamplesMs: readonly number[],
+	targetAddedWallRatio: number,
+): PairedOverheadAnalysis {
+	if (addedWallSamplesMs.length === 0 || addedWallSamplesMs.length !== baselineSamplesMs.length) {
+		throw new Error('Paired overhead analysis requires matching, nonempty sample arrays');
+	}
+	if (!Number.isFinite(targetAddedWallRatio) || targetAddedWallRatio < 0) {
+		throw new Error('Added wall-time target must be a finite nonnegative ratio');
+	}
+	const ratios = addedWallSamplesMs.map((addedMs, index) => {
+		const baselineMs = baselineSamplesMs[index];
+		if (
+			baselineMs === undefined ||
+			!Number.isFinite(addedMs) ||
+			addedMs < 0 ||
+			!Number.isFinite(baselineMs) ||
+			baselineMs <= 0
+		) {
+			throw new Error('Paired overhead analysis requires finite durations and positive baselines');
+		}
+		return addedMs / baselineMs;
+	});
+	const sortedRatios = [...ratios].sort((a, b) => a - b);
+	const medianRatio = median(sortedRatios);
+	const confidenceInterval95 = pairedBootstrapConfidenceInterval(sortedRatios);
+	return {
+		ratio: {
+			sampleCount: sortedRatios.length,
+			medianRatio,
+			medianAbsoluteDeviationRatio: median(
+				sortedRatios.map(ratio => Math.abs(ratio - medianRatio)),
+			),
+			p90Ratio: percentile(sortedRatios, 0.9),
+			minRatio: sortedRatios[0] ?? 0,
+			maxRatio: sortedRatios[sortedRatios.length - 1] ?? 0,
+			samples: ratios,
+			confidenceInterval95,
+		},
+		targetAddedWallRatio,
+		wallTimeTargetMet:
+			confidenceInterval95 !== null && confidenceInterval95.upper <= targetAddedWallRatio,
+	};
+}
+
 async function sampleBenchmarkOperation<Result>(
 	operation: () => Promise<Result> | Result,
 	memory: PhaseMemoryTracker,
@@ -1278,6 +1397,7 @@ function benchmarkUnmetTargets(
 	options: OverheadBenchmarkOptions,
 	wallTimeTargetMet: boolean,
 	addedWallRatio: number | null,
+	pairedAddedWallRatio: PairedOverheadRatioSummary,
 	renderBuffersBounded: boolean | null,
 	peakRenderBufferBytes: number | null,
 	maxRenderBufferBytes: number,
@@ -1285,9 +1405,12 @@ function benchmarkUnmetTargets(
 ): string[] {
 	const unmetTargets: string[] = [];
 	if (!wallTimeTargetMet) {
-		const percentage = addedWallRatio === null ? 'N/A' : `${(addedWallRatio * 100).toFixed(1)}%`;
+		const interval = pairedAddedWallRatio.confidenceInterval95;
+		const intervalText = interval
+			? `${(interval.lower * 100).toFixed(1)}–${(interval.upper * 100).toFixed(1)}%`
+			: 'unavailable (at least two paired samples are required)';
 		unmetTargets.push(
-			`Added wall time (${percentage}) exceeded ${(targetAddedWallRatio * 100).toFixed(0)}% target on workload "${options.workloadName}" (reported honestly without relaxing fidelity checks).`,
+			`Paired added wall-time ratio 95% CI ${intervalText} did not establish the ${(targetAddedWallRatio * 100).toFixed(0)}% target on workload "${options.workloadName}" (${pairedAddedWallRatio.sampleCount} pair(s); reported honestly without relaxing fidelity checks; point estimate=${addedWallRatio === null ? 'N/A' : `${(addedWallRatio * 100).toFixed(1)}%`}).`,
 		);
 	}
 	if (renderBuffersBounded === false) {
@@ -1355,8 +1478,13 @@ export async function benchmarkCoverageOverhead(
 		}),
 	);
 	const addedWallMs = addedTiming.medianMs;
-	const addedWallRatio = baselineWallMs > 0 ? addedWallMs / baselineWallMs : null;
-	const wallTimeTargetMet = addedWallRatio !== null && addedWallRatio <= targetAddedWallRatio;
+	const pairedOverhead = analyzePairedOverhead(
+		addedTiming.samplesMs,
+		totals.baselineSamplesMs,
+		targetAddedWallRatio,
+	);
+	const addedWallRatio = pairedOverhead.ratio.medianRatio;
+	const wallTimeTargetMet = pairedOverhead.wallTimeTargetMet;
 	const renderBuffersBounded =
 		totals.peakRenderBufferBytes === null
 			? null
@@ -1365,6 +1493,7 @@ export async function benchmarkCoverageOverhead(
 		options,
 		wallTimeTargetMet,
 		addedWallRatio,
+		pairedOverhead.ratio,
 		renderBuffersBounded,
 		totals.peakRenderBufferBytes,
 		maxRenderBufferBytes,
@@ -1391,6 +1520,7 @@ export async function benchmarkCoverageOverhead(
 		netWallDeltaMs,
 		addedWallMs,
 		addedWallRatio,
+		pairedAddedWallRatio: pairedOverhead.ratio,
 		targetAddedWallRatio,
 		wallTimeTargetMet,
 		memoryByPhase: {
@@ -1399,10 +1529,12 @@ export async function benchmarkCoverageOverhead(
 			recovery: recoveryMemory.metrics,
 		},
 		peakRssBytes: Math.max(
+			baseMemory.metrics.peakRssBytes,
 			verificationMemory.metrics.peakRssBytes,
 			recoveryMemory.metrics.peakRssBytes,
 		),
 		peakHeapUsedBytes: Math.max(
+			baseMemory.metrics.peakHeapUsedBytes,
 			verificationMemory.metrics.peakHeapUsedBytes,
 			recoveryMemory.metrics.peakHeapUsedBytes,
 		),
@@ -1652,10 +1784,17 @@ export type QualificationEnvironment = {
 	generatedAt: string;
 };
 
+export type QualificationSourceRevision = {
+	headSha: string;
+	workingTreeStatus: 'clean' | 'dirty';
+	workingTreeSha256: string;
+};
+
 export type CoverageQualificationReport = {
-	version: 1;
+	version: 2;
 	scope: 'cleared-offline-fixtures' | 'real-model-aggregate';
 	containsRawPrivateData: false;
+	sourceRevision: QualificationSourceRevision;
 	environment: QualificationEnvironment;
 	enforcement: EnforcementCheckReport;
 	inventoryAudit: InventoryAuditReport;
@@ -1740,6 +1879,11 @@ function formatOverheadSection(report: CoverageQualificationReport): string[] {
 	const overhead = report.overhead;
 	const addedPercentage =
 		overhead.addedWallRatio === null ? 'N/A' : `${(overhead.addedWallRatio * 100).toFixed(1)}%`;
+	const ratioSummary = overhead.pairedAddedWallRatio;
+	const confidenceInterval = ratioSummary.confidenceInterval95;
+	const confidenceText = confidenceInterval
+		? `${(confidenceInterval.lower * 100).toFixed(1)}–${(confidenceInterval.upper * 100).toFixed(1)}%`
+		: 'unavailable';
 	const timingText = (timing: TimingSummary) =>
 		`median=${timing.medianMs.toFixed(2)}ms, MAD=${timing.medianAbsoluteDeviationMs.toFixed(2)}ms, range=${timing.minMs.toFixed(2)}–${timing.maxMs.toFixed(2)}ms`;
 	const phaseLines = Object.entries(overhead.phaseTimings).map(
@@ -1750,6 +1894,7 @@ function formatOverheadSection(report: CoverageQualificationReport): string[] {
 		.join(', ');
 	return [
 		`[6] Resource overhead (${overhead.workloadName}, ${overhead.iterations} measured pairs, ${overhead.warmupIterations} warmup pairs): baseline=${overhead.baselineWallMs.toFixed(2)}ms, on=${overhead.verificationOnWallMs.toFixed(2)}ms, check=${overhead.checkTimeMs.toFixed(2)}ms, recovery=${overhead.recoveryTimeMs.toFixed(2)}ms, added=${addedPercentage} (target <= ${(overhead.targetAddedWallRatio * 100).toFixed(0)}%: ${overhead.wallTimeTargetMet ? 'MET' : 'UNMET'})`,
+		`    Paired added ratio: median=${(ratioSummary.medianRatio * 100).toFixed(1)}%, MAD=${(ratioSummary.medianAbsoluteDeviationRatio * 100).toFixed(1)}%, p90=${(ratioSummary.p90Ratio * 100).toFixed(1)}%, 95% CI=${confidenceText}`,
 		`    Timing medians: baseline ${timingText(overhead.baselineTiming)} | verification-on ${timingText(overhead.verificationOnTiming)} | added ${timingText(overhead.addedTiming)}`,
 		...(context ? [`    Workload context: ${context}`] : []),
 		'    Timed phases:',
