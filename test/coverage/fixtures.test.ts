@@ -3,8 +3,10 @@ import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import { type Block, control, type Sample, scenarios } from '../fixtures/coverage/cases.ts';
 import { controlRun, exercise } from '../fixtures/coverage/checkpoints.ts';
-import { generate } from '../fixtures/coverage/generate.ts';
+import { generate, generateNotesPdf } from '../fixtures/coverage/generate.ts';
 import {
+	notesBenchmarkReference,
+	notesBenchmarkRelationships,
 	type RegionId,
 	reference,
 	relationships,
@@ -46,6 +48,33 @@ function inPoints({ x, y, width, height }: Source['bbox']) {
 }
 
 describe('independent source inventory', () => {
+	it('accounts for visible text and unique identities throughout the 50-page notes workload', () => {
+		const pages = pageCommands(generateNotesPdf(50));
+		const refs = notesBenchmarkReference(50);
+		expect(pages).toHaveLength(50);
+		expect(Object.keys(refs)).toHaveLength(170);
+		const links = notesBenchmarkRelationships(50);
+		expect(links.filter(link => link.relation === 'continues')).toHaveLength(20);
+		expect(links).toContainEqual({ from: 'p48-start', to: 'p49-middle', relation: 'continues' });
+		expect(links).toContainEqual({ from: 'p49-middle', to: 'p50-end', relation: 'continues' });
+		expect(notesBenchmarkRelationships(3)).not.toContainEqual({
+			from: 'p3-start',
+			to: 'p4-middle',
+			relation: 'continues',
+		});
+		for (const [index, commands] of pages.entries()) {
+			const printed = [...commands.matchAll(/\(([^()]*(?:\\[()][^()]*)*)\) Tj ET/g)].map(
+				([, value]) => value?.replace(/\\([()])/g, '$1') ?? '',
+			);
+			const expected = Object.values(refs)
+				.filter(source => source.page === index + 1)
+				.flatMap(source => source.lines.flatMap(line => line.split('|').filter(Boolean)));
+			expect(printed.sort()).toEqual(expected.sort());
+			expect(refs[`p${index + 1}-section`]?.lines).toEqual([
+				`Section ${String(index + 1).padStart(3, '0')}`,
+			]);
+		}
+	});
 	it('regenerates byte-identical PDFs and fresh, stable reference mappings', () => {
 		const first = generate();
 		const second = generate();
