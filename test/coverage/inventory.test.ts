@@ -10,7 +10,12 @@ import {
 	analyzeGrayscaleSurface,
 	boundGrayscaleSurface,
 } from '../../src/coverage/pixel-analysis.ts';
-import { reference, relationships } from '../fixtures/coverage/reference.ts';
+import { generateNotesPdf } from '../fixtures/coverage/generate.ts';
+import {
+	notesBenchmarkReference,
+	reference,
+	relationships,
+} from '../fixtures/coverage/reference.ts';
 
 const FIXTURES_DIR = resolve(import.meta.dirname, '../fixtures/coverage');
 
@@ -86,6 +91,70 @@ function annotationsFor(book: 'notes' | 'signals'): ReferenceAnnotation[] {
 }
 
 describe('independent source-region inventory (01.03)', () => {
+	it('keeps ordinary body prose as prose when a table uses smaller print', async () => {
+		const pdf = makeSyntheticPdf([
+			{
+				commands: [
+					'0.8 w 40 170 240 120 re S 160 170 m 160 290 l S 40 200 m 280 200 l S 40 230 m 280 230 l S 40 260 m 280 260 l S',
+					...['Alpha', 'Beta', 'Gamma', 'Delta'].flatMap((value, row) => [
+						`BT /F 7 Tf 0 Tr 50 ${280 - row * 30} Td (${value}) Tj ET`,
+						`BT /F 7 Tf 0 Tr 170 ${280 - row * 30} Td (Cell) Tj ET`,
+					]),
+					'BT /F 10 Tf 0 Tr 20 100 Td (A normal paragraph without punctuation) Tj ET',
+				],
+			},
+		]);
+		const inventory = await buildSourceInventory(pdf);
+		const page = inventory.pages[0];
+		expect(page?.status).toBe('ok');
+		if (page?.status !== 'ok') throw new Error('Expected inspected page');
+		expect(
+			page.regions.find(region =>
+				region.lines.some(line => line.nativeText?.startsWith('A normal paragraph')),
+			)?.kind,
+		).toBe('prose');
+	});
+	it('keeps ordinary paragraphs as prose when a small table and a small caption occur on the page', async () => {
+		const pdf = makeSyntheticPdf([
+			{
+				commands: [
+					'0.8 w 40 170 240 120 re S 160 170 m 160 290 l S 40 200 m 280 200 l S 40 230 m 280 230 l S 40 260 m 280 260 l S',
+					...['Alpha', 'Beta', 'Gamma', 'Delta'].flatMap((value, row) => [
+						`BT /F 7 Tf 0 Tr 50 ${280 - row * 30} Td (${value}) Tj ET`,
+						`BT /F 7 Tf 0 Tr 170 ${280 - row * 30} Td (Cell) Tj ET`,
+					]),
+					'BT /F 10 Tf 0 Tr 20 145 Td (First ordinary body paragraph) Tj ET',
+					'BT /F 10 Tf 0 Tr 20 115 Td (Second ordinary body paragraph) Tj ET',
+					'BT /F 8 Tf 0 Tr 20 60 Td (Figure 1. Small caption) Tj ET',
+				],
+			},
+		]);
+		const inventory = await buildSourceInventory(pdf);
+		const page = inventory.pages[0];
+		expect(page?.status).toBe('ok');
+		if (page?.status !== 'ok') throw new Error('Expected inspected page');
+		for (const text of ['First ordinary body paragraph', 'Second ordinary body paragraph']) {
+			expect(
+				page.regions.find(region => region.lines.some(line => line.nativeText === text))?.kind,
+			).toBe('prose');
+		}
+	});
+
+	it('reports section headings classified as prose in the 50-page notes benchmark', async () => {
+		const inventory = await buildSourceInventory(generateNotesPdf(50));
+		const annotations = Object.entries(notesBenchmarkReference(50)).map(([id, source]) => ({
+			id,
+			page: source.page,
+			kind: source.kind,
+			bbox: source.bbox,
+		}));
+		const comparison = compareInventoryToReference(inventory, annotations, 0.5);
+		expect(comparison.missed.map(region => region.id)).toEqual(
+			Array.from({ length: 50 }, (_, index) => `p${index + 1}-section`),
+		);
+		expect(comparison.extra).toHaveLength(50);
+		expect(comparison.extra.every(region => region.kind === 'prose')).toBe(true);
+	});
 	it('matches all annotated regions, marks, columns, tables and cross-page continuations on notes.pdf without OCR', async () => {
 		const pdfPath = resolve(FIXTURES_DIR, 'notes.pdf');
 		const first = await buildSourceInventory(pdfPath);
