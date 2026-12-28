@@ -155,6 +155,10 @@ write can lose progress. Migration leaves individual records on disk. Older
 readers reject the new manifest, so keep a copy of the complete workspace
 before migration if a downgrade may be necessary.
 
+Use one writer per workspace. A snapshot replacement is atomic, but the
+read and merge before it run without a cross-process lock. Concurrent
+commands writing the same workspace can overwrite each other's changes.
+
 ### Region dispositions
 
 - `verified`: independent checks support complete representation.

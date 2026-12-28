@@ -307,7 +307,7 @@ export function validateImageBytes(
 
 // ─── Private Provenance Leak Detection ───────────────────────────────────────
 
-const PRIVATE_LEAK_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
+const PRIVATE_LEAK_PATTERNS: ReadonlyArray<{ label: string; re: RegExp; markupOnly?: boolean }> = [
 	{
 		label: 'private data-source/bbox/ocr attribute',
 		re: /(?:^|\s)data-(?:source-)?(?:bbox|coords|region-id|ocr(?:-[a-z-]+)?)\s*=/i,
@@ -316,14 +316,27 @@ const PRIVATE_LEAK_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
 	{ label: 'coverage evidence metadata', re: /\bpdfSha256\b|\bmanifestSha256\b/ },
 	{
 		label: 'coverage store path',
-		re: /\bcoverage\/(?:manifest|report|workspace-state|source-inventory|pages(?:-alt)?|page-\d+)\.json\b/i,
+		re: /\bcoverage\/(?:manifest|report|workspace-state|page-\d+)\.json\b/i,
+	},
+	{
+		label: 'coverage snapshot or inventory reference',
+		re: /\bcoverage\/(?:pages(?:-alt)?|source-inventory)\.json\b/i,
+		markupOnly: true,
 	},
 ];
 
+function containsPrivateReference(content: string, pattern: RegExp, markupOnly?: boolean): boolean {
+	if (!pattern.test(content)) return false;
+	if (!markupOnly) return true;
+	// Visible prose can name a file. Tags and comments can disclose private workspace references.
+	const markup = content.match(/<!--[\s\S]*?-->|<[a-zA-Z](?:[^<>"']|"[^"]*"|'[^']*')*>/g) ?? [];
+	return markup.some(tag => pattern.test(tag));
+}
+
 function checkPrivateProvenanceLeak(archivePath: string, content: string): PackageIntegrityIssue[] {
 	const issues: PackageIntegrityIssue[] = [];
-	for (const { label, re } of PRIVATE_LEAK_PATTERNS) {
-		if (re.test(content)) {
+	for (const { label, re, markupOnly } of PRIVATE_LEAK_PATTERNS) {
+		if (containsPrivateReference(content, re, markupOnly)) {
 			issues.push({
 				code: 'PRIVATE_PROVENANCE_LEAK',
 				location: archivePath,
