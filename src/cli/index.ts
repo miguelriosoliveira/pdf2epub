@@ -325,7 +325,7 @@ export function createCliProgram(overrides: Partial<CliDependencies> = {}): Comm
 				console.log(`Coverage: damaged (${coverage.details})`);
 			} else if (coverage.status === 'stale') {
 				console.log(
-					`Coverage: stale (unverified; affected pages: ${coverage.stalePages.join(', ') || 'manifest'}).`,
+					`Coverage: stale (unverified; affected pages: ${coverage.stalePages.join(', ') || 'manifest'}; current page evidence remains usable for pages: ${coverage.usablePages?.join(', ') || 'none'}).`,
 				);
 			} else {
 				console.log(

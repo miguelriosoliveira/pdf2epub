@@ -147,9 +147,24 @@ An incremental scan that changes the selection writes the complete replacement
 to the inactive file, alternating between `pages.json` and `pages-alt.json`,
 then atomically switches the manifest. The source inventory and workspace
 state are each replaced separately. An interrupted update can leave them out
-of sync. A missing, invalid or stale snapshot prevents verification, even if
-older records remain. The verifier checks the selected pages and their
-contributing content before trusting evidence.
+of sync. The verifier isolates an invalid or stale record when its selected
+page number is readable. Other current pages remain available for page-level
+reads and updates. The affected page stays unverified, and whole-book
+publication remains blocked while any selected page is invalid, stale or
+missing. Page-level reads report each selected record independently. An
+incremental scan of a damaged page rebuilds the active snapshot, preserving
+other records only when their evidence still matches current Markdown and
+assets. Status diagnostics list usable pages and pages needing repair or
+review. Partial page updates preserve an untouched damaged record. The
+verifier never falls back to individual records left from before migration or
+to an inactive snapshot.
+
+If the snapshot JSON or header is unreadable, a malformed record has no
+recoverable page number, or a record names a page outside the active selection,
+the store fails closed as a whole. Restore a complete workspace backup. If the
+manifest or source identity is damaged, do not mix old coverage files with a
+new source; restore the backup or create a fresh workspace and rescan from the
+source PDF.
 
 Updating one page rewrites the full snapshot. Recovery saves completed pages
 together on normal completion or a systemic stop. An interrupted page cannot

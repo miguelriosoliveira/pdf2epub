@@ -553,36 +553,43 @@ export async function persistOcrProvenance(
 				parsedExisting.data.engineVersion === targetEngineVersion &&
 				parsedExisting.data.configSha256 === options.configSha256
 			) {
-				// Reconcile any pending on-disk edits on existing pages BEFORE preserving them
-				// so un-reconciled edits are never silently re-stamped as verified/current.
-				// Only preserve existing pages if reconciliation succeeded cleanly.
+				// Reconcile pending edits first. A damaged page can stop whole-workspace
+				// reconciliation, so independently retain only records that still match
+				// their current Markdown and asset content.
 				const preReconcile = reconcileWorkspaceEdits(options.bookDir, parsedExisting.data);
-				if (preReconcile.status === 'reconciled' || preReconcile.status === 'unchanged') {
-					const verifierChanged = parsedExisting.data.verifierVersion !== targetVerifierVersion;
+				const reconciliationSucceeded =
+					preReconcile.status === 'reconciled' || preReconcile.status === 'unchanged';
+				if (reconciliationSucceeded) {
 					priorState = readWorkspaceState(
 						options.bookDir,
 						manifestFingerprint(parsedExisting.data),
 					);
-					const readPage = openCoveragePages(options.bookDir, parsedExisting.data, 'reconcile');
-					for (const page of parsedExisting.data.selectedPages) {
-						if (incomingPages.has(page)) continue;
-						const existingPage = readPage(page);
-						if (existingPage.status === 'current') {
-							const cloned = structuredClone(existingPage.data);
-							if (verifierChanged) {
-								// A verifier change invalidates affected checks, not usable recognition data.
-								for (const region of cloned.regions) {
-									if (
-										region.disposition.state === 'verified' ||
-										region.disposition.state === 'preserved'
-									) {
-										region.disposition = { state: 'unverified' };
-									}
-								}
+				}
+				const verifierChanged = parsedExisting.data.verifierVersion !== targetVerifierVersion;
+				const readPage = openCoveragePages(
+					options.bookDir,
+					parsedExisting.data,
+					reconciliationSucceeded
+						? 'reconcile'
+						: computeWorkspaceContentDigests(options.bookDir, parsedExisting.data.selectedPages),
+				);
+				for (const page of parsedExisting.data.selectedPages) {
+					if (incomingPages.has(page)) continue;
+					const existingPage = readPage(page);
+					if (existingPage.status !== 'current') continue;
+					const cloned = structuredClone(existingPage.data);
+					if (verifierChanged) {
+						// A verifier change invalidates affected checks, not usable recognition data.
+						for (const region of cloned.regions) {
+							if (
+								region.disposition.state === 'verified' ||
+								region.disposition.state === 'preserved'
+							) {
+								region.disposition = { state: 'unverified' };
 							}
-							preservedStoredPages.set(page, cloned);
 						}
 					}
+					preservedStoredPages.set(page, cloned);
 				}
 			}
 		}
@@ -1589,6 +1596,9 @@ export type WorkspaceCoverageInspection =
 			unverified: true;
 			reason: 'missing' | 'invalid';
 			details: string;
+			usablePages?: number[] | undefined;
+			pagesNeedingRepair?: number[] | undefined;
+			stalePages?: number[] | undefined;
 	  }
 	| {
 			status: 'stale';
@@ -1597,6 +1607,7 @@ export type WorkspaceCoverageInspection =
 			reason: 'stale';
 			manifestStale: boolean;
 			stalePages: number[];
+			usablePages?: number[] | undefined;
 	  }
 	| {
 			status: 'current';
@@ -1678,6 +1689,7 @@ export function inspectWorkspaceCoverage(
 	);
 	const stalePages: number[] = [];
 	const currentPages: CoveragePage[] = [];
+	const damagedPages: Array<{ page: number; reason: 'missing' | 'invalid' }> = [];
 
 	const readPage = openCoveragePages(bookDir, storedManifest, storedDigests);
 	for (const page of storedManifest.selectedPages) {
@@ -1687,14 +1699,35 @@ export function inspectWorkspaceCoverage(
 		} else if (checked.reason === 'stale') {
 			stalePages.push(page);
 		} else {
-			return {
-				status: 'damaged',
-				isLegacy: false,
-				unverified: true,
+			damagedPages.push({
+				page,
 				reason: checked.reason === 'missing' ? 'missing' : 'invalid',
-				details: `Coverage record for page ${page} is ${checked.reason}.`,
-			};
+			});
 		}
+	}
+	if (damagedPages.length > 0) {
+		const usablePages = currentPages.map(page => page.page).sort((a, b) => a - b);
+		const pagesNeedingRepair = damagedPages.map(({ page }) => page).sort((a, b) => a - b);
+		const reportedStalePages = [...new Set(stalePages)].sort((a, b) => a - b);
+		const damagedSummary = damagedPages
+			.map(({ page, reason }) => `page ${page} is ${reason}`)
+			.join(', ');
+		const staleSummary = reportedStalePages.length
+			? ` Stale pages also need review: ${reportedStalePages.join(', ')}.`
+			: '';
+		const usableSummary = usablePages.length ? usablePages.join(', ') : 'none';
+		const firstDamaged = damagedPages[0];
+		if (!firstDamaged) throw new Error('Expected at least one damaged coverage page');
+		return {
+			status: 'damaged',
+			isLegacy: false,
+			unverified: true,
+			reason: firstDamaged.reason,
+			details: `Coverage records need repair: ${damagedSummary}.${staleSummary} Current page evidence remains usable for pages ${usableSummary}. Rescan affected pages before publication.`,
+			usablePages,
+			pagesNeedingRepair,
+			...(reportedStalePages.length > 0 ? { stalePages: reportedStalePages } : {}),
+		};
 	}
 
 	// Check manifest staleness (explicit expectedManifest mismatch or unscanned pages in book.json).
@@ -1735,6 +1768,7 @@ export function inspectWorkspaceCoverage(
 			reason: 'stale',
 			manifestStale,
 			stalePages: allStalePages,
+			usablePages: currentPages.map(page => page.page).sort((a, b) => a - b),
 		};
 	}
 
