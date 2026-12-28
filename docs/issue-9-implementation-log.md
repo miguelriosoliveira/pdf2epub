@@ -50,3 +50,19 @@
   aggregate data is `.cache/issue-71/vision-20ab38d.json`. It again reported
   72 OCR flags, 182 output finding records, and draft-only publication. These
   are raw findings and do not yet establish false-investigation rates.
+- Reviewer inspection found 91 distinct transformation output locations:
+  30 table text fragments, 60 code text fragments and one generated cover.
+  Packaging reports corresponding findings again. Table and code fragments
+  remain beside source-image fallbacks, creating real duplicate output.
+  `spliceFallbackReplacement` removes output already owned by the source
+  region; unassigned OCR fragments have no such ownership and remain. A safe
+  repair needs evidence of ownership and protection of neighboring and edited
+  blocks. The cover has a separate whole-page duplication risk.
+- Ten instances of “Permit valid until dusk.” are marked excluded as repeated
+  running footer even though the independent reference labels them meaningful.
+  Investigate that exclusion before claiming zero critical misses or qualifying
+  real-model rates.
+- The new 50-page layout regression failed on the omitted notice. A tentative
+  rule retained repeated margin text ending in sentence punctuation, but the
+  reviewer reproduced the same error without terminal punctuation. The rule
+  was discarded. Tests document both known exclusions pending a general fix.
