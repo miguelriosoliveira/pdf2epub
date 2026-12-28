@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	annotationsForBook,
@@ -7,10 +8,12 @@ import {
 	fixtureSourceInventory,
 	runOfflineQualification,
 	transformationInputFromRun,
+	writeQualificationReport,
 } from '../../scripts/eval-coverage.ts';
 import {
 	ADDED_WALL_TIME_TARGET_RATIO,
 	ALL_CONTENT_KINDS,
+	analyzePairedOverhead,
 	auditInventoryAgainstReferences,
 	benchmarkCoverageOverhead,
 	evaluateInjectedFailureScenarios,
@@ -23,6 +26,7 @@ import {
 } from '../../src/coverage/metrics.ts';
 import { scenarios } from '../fixtures/coverage/cases.ts';
 import { controlRun, exercise } from '../fixtures/coverage/checkpoints.ts';
+import { createTempDir } from '../support/temporary-directory.ts';
 
 const FIXTURES_DIR = resolve(import.meta.dirname, '../fixtures/coverage');
 
@@ -205,6 +209,50 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 		});
 	});
 
+	it('uses a deterministic paired bootstrap interval and requires its upper bound to meet the wall-time ceiling', () => {
+		const baseline = Array.from({ length: 20 }, () => 100);
+		const stable = analyzePairedOverhead(
+			Array.from({ length: 20 }, () => 40),
+			baseline,
+			0.5,
+		);
+
+		expect(stable.ratio).toMatchObject({
+			sampleCount: 20,
+			medianRatio: 0.4,
+			medianAbsoluteDeviationRatio: 0,
+			p90Ratio: 0.4,
+			confidenceInterval95: {
+				lower: 0.4,
+				upper: 0.4,
+				level: 0.95,
+				method: 'paired-percentile-bootstrap',
+				resamples: 10_000,
+			},
+		});
+		expect(stable.wallTimeTargetMet).toBe(true);
+		expect(
+			analyzePairedOverhead(
+				Array.from({ length: 20 }, () => 40),
+				baseline,
+				0.5,
+			),
+		).toEqual(stable);
+
+		const variable = analyzePairedOverhead(
+			[...Array.from({ length: 11 }, () => 40), ...Array.from({ length: 9 }, () => 60)],
+			baseline,
+			0.5,
+		);
+		expect(variable.ratio.medianRatio).toBe(0.4);
+		expect(variable.ratio.confidenceInterval95?.upper).toBeGreaterThan(0.5);
+		expect(variable.wallTimeTargetMet).toBe(false);
+
+		const singlePair = analyzePairedOverhead([40], [100], 0.5);
+		expect(singlePair.ratio.confidenceInterval95).toBeNull();
+		expect(singlePair.wallTimeTargetMet).toBe(false);
+	});
+
 	it('records check time separately from recovery time, tracks memory & temp disk, and reports unmet overhead targets without relaxing fidelity checks', async () => {
 		// Synthetic workload where verification exceeds the 50% wall-time target to prove honest reporting
 		const busyWait = (ms: number) => {
@@ -250,11 +298,15 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 			external: 0,
 			arrayBuffers: 0,
 		};
+		const baselinePeakMemory: NodeJS.MemoryUsage = {
+			...lowMemory,
+			rss: 24_000,
+			heapUsed: 12_000,
+		};
 		let currentMemory = lowMemory;
 		let baselineTempDiskBytes = 0;
 		let verificationTempDiskBytes = 0;
 		let recoveryTempDiskBytes = 0;
-		const endpointMemoryValues = [lowMemory.rss];
 		vi.spyOn(process, 'memoryUsage').mockImplementation(() => currentMemory);
 		const waitForSampling = () => new Promise<void>(resolve => setTimeout(resolve, 25));
 
@@ -269,8 +321,10 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 				sampleVerificationTempDiskBytes: () => verificationTempDiskBytes,
 				sampleRecoveryTempDiskBytes: () => recoveryTempDiskBytes,
 				runBaseline: async () => {
+					currentMemory = baselinePeakMemory;
 					baselineTempDiskBytes = 2_048;
 					await waitForSampling();
+					currentMemory = lowMemory;
 					baselineTempDiskBytes = 8;
 					return { tempDiskBytes: baselineTempDiskBytes };
 				},
@@ -280,7 +334,6 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 					await waitForSampling();
 					currentMemory = lowMemory;
 					verificationTempDiskBytes = 16;
-					endpointMemoryValues.push(currentMemory.rss);
 					return { tempDiskBytes: verificationTempDiskBytes };
 				},
 				runRecovery: async () => {
@@ -289,18 +342,19 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 					await waitForSampling();
 					currentMemory = lowMemory;
 					recoveryTempDiskBytes = 32;
-					endpointMemoryValues.push(currentMemory.rss);
 				},
 			});
 
 			expect(report.baselineTempDiskBytes).toBe(2_048);
 			expect(report.tempDiskBytes).toBe(8_192);
+			expect(report.memoryByPhase.baseline.peakRssBytes).toBe(baselinePeakMemory.rss);
+			expect(report.memoryByPhase.baseline.peakHeapUsedBytes).toBe(baselinePeakMemory.heapUsed);
 			expect(report.memoryByPhase.verificationOn.peakRssBytes).toBe(8_000);
 			expect(report.memoryByPhase.verificationOn.peakHeapUsedBytes).toBe(4_000);
 			expect(report.memoryByPhase.recovery.peakRssBytes).toBe(16_000);
 			expect(report.memoryByPhase.recovery.peakHeapUsedBytes).toBe(6_000);
-			expect(report.peakRssBytes).toBeGreaterThan(Math.max(...endpointMemoryValues));
-			expect(report.peakHeapUsedBytes).toBeGreaterThan(lowMemory.heapUsed);
+			expect(report.peakRssBytes).toBe(baselinePeakMemory.rss);
+			expect(report.peakHeapUsedBytes).toBe(baselinePeakMemory.heapUsed);
 		} finally {
 			vi.restoreAllMocks();
 		}
@@ -347,8 +401,12 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 
 	it('runs the full deterministic offline qualification script cleanly and formats aggregate results without private data', async () => {
 		const report = await runOfflineQualification({ iterations: 2 });
+		const reportPath = join(createTempDir(), 'runs', 'qualification.json');
 		expect(report.scope).toBe('cleared-offline-fixtures');
 		expect(report.containsRawPrivateData).toBe(false);
+		expect(report.sourceRevision.headSha).toMatch(/^[a-f0-9]{40,64}$/);
+		expect(report.sourceRevision.workingTreeSha256).toMatch(/^[a-f0-9]{64}$/);
+		expect(['clean', 'dirty']).toContain(report.sourceRevision.workingTreeStatus);
 		expect(report.enforcement.enforcementEnabled).toBe(true);
 		expect(report.inventoryAudit.observedCriticalMisses).toBe(0);
 		expect(report.injectedFailures.observedCriticalMisses).toBe(0);
@@ -368,6 +426,9 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 			fixturePages: 50,
 		});
 		expect(report.environment.cpuModel).not.toBe('unknown');
+		writeQualificationReport(report, reportPath);
+		expect(JSON.parse(readFileSync(reportPath, 'utf8'))).toEqual(report);
+		expect(() => writeQualificationReport(report, reportPath)).toThrow();
 
 		const formatted = formatQualificationReport(report);
 		expect(formatted).toContain('Mandatory enforcement: ENABLED (PASS)');

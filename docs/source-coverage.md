@@ -101,15 +101,20 @@ output. Attribute a discrepancy to the earliest failing checkpoint.
 `src/coverage/` owns a common contract. OCR engines supply observations, not
 publication decisions. Integrate MinerU with targeted GLM-OCR first, then
 Apple Vision and Tesseract. Engines without an integrated verifier must not
-claim coverage. Keep evidence local, outside editable Markdown and the EPUB:
+claim coverage. Keep evidence local, outside editable Markdown and the EPUB.
 
 ```text
 book.json
 pages/page-0001.md
 pages/figures/
-coverage/manifest.json     version, PDF fingerprint, selection, engine/config and verifier versions
-coverage/page-0001.json    source regions, evidence, output links, findings and recovery history
-coverage/report.json       derived summary, never the authority for publication
+.coverage-enabled               records prior coverage even if evidence is lost
+coverage/manifest.json          PDF, selection, engine, settings, versions and active page store
+coverage/source-inventory.json  independent source inventory
+coverage/workspace-state.json   last reconciled text, asset digests and page joins
+coverage/page-0001.json         individual page record before migration
+coverage/pages.json             complete snapshot of selected page records
+coverage/pages-alt.json         alternate snapshot for selection changes
+coverage/report.json            derived summary, never the authority for publication
 ```
 
 Use 1-based PDF pages and visible-page rectangles measured from the top left
@@ -127,6 +132,28 @@ neighbors across a join, without discarding unrelated verified work. A style
 change need not rerun OCR. A verifier change invalidates affected checks, not
 usable recognition data. Preserve previous evidence and human edits on retry.
 Keep renders, masks, model archives and reproducible diagnostic crops temporary.
+
+### Page storage and rollback
+
+Until the first complete multi-page write, the verifier reads individual
+`page-NNNN.json` records. That write validates the batch, atomically replaces
+`pages.json`, then sets `pageStorage` to `"snapshot-v1"` in the manifest. Each
+record retains its regions, observations, contributors, links, findings and
+recovery history. Storage changes alone leave evidence fingerprints intact.
+
+An incremental scan that changes the selection writes the complete replacement
+to the inactive file, alternating between `pages.json` and `pages-alt.json`,
+then atomically switches the manifest. The source inventory and workspace
+state are each replaced separately. An interrupted update can leave them out
+of sync. A missing, invalid or stale snapshot prevents verification, even if
+older records remain. The verifier checks the selected pages and their
+contributing content before trusting evidence.
+
+Updating one page rewrites the full snapshot. Recovery saves completed pages
+together on normal completion or a systemic stop. An abrupt exit before that
+write can lose progress. Migration leaves individual records on disk. Older
+readers reject the new manifest, so keep a copy of the complete workspace
+before migration if a downgrade may be necessary.
 
 ### Region dispositions
 
@@ -245,85 +272,87 @@ to rewrap prose while leaving the extraction unchanged.
 Fixture IDs are test handles, not matching evidence. Passing these harness
 tests proves the defects were injected, not that the converter detects them.
 
-### Qualification and real-model evaluation protocol
+### Offline qualification
 
-Normal CI runs deterministic offline qualification without model weights:
+Run the following checks from the repository root. For
+[issue #71](https://github.com/miguelriosoliveira/pdf2epub/issues/71), use the
+same machine and revision for three independent 20-pair runs. The default
+report measures 10 pairs; use 20 pairs for comparison.
 
-- `pnpm test test/coverage/metrics.test.ts` — asserts zero observed critical misses across the independent inventory audit and all injected failure scenarios, per-kind false-investigation (`<= 5%`) and false-unresolved (`<= 1%`) ceilings with absent categories reported, zero unnecessary human interventions on supported controls, bounded page render buffers, separate check vs. recovery overhead measurement, and active mandatory enforcement.
-- `pnpm run eval:coverage` (or `pnpm run eval:coverage -- --json`) — prints build/node/verifier versions, denominators, per-kind false-alarm rates, render buffer bounds, overhead comparison, and explicitly tracked unmet targets without relaxing fidelity checks.
+```sh
+pnpm test test/coverage/metrics.test.ts test/coverage/benchmark-workload.test.ts
+pnpm eval:coverage
+mkdir -p .cache/issue-71
+pnpm eval:coverage -- --iterations 20 --json --output ".cache/issue-71/run-1-$(date -u +%Y%m%dT%H%M%SZ).json"
+pnpm eval:coverage -- --iterations 20 --json --output ".cache/issue-71/run-2-$(date -u +%Y%m%dT%H%M%SZ).json"
+pnpm eval:coverage -- --iterations 20 --json --output ".cache/issue-71/run-3-$(date -u +%Y%m%dT%H%M%SZ).json"
+```
 
-The offline overhead benchmark generates `notes-50.pdf` from the existing
-varied notes material, adding a unique `Section NNN` identifier to every page.
-It uses 2 warmup pairs and 10 measured verification-off/on pairs by default.
-Override the measured pair count with `pnpm eval:coverage -- --iterations 20`.
-The report includes per-run wall times, medians, median absolute deviation
-(MAD), min/max range, hardware, Node version, fixture page and byte counts,
-phase timings, and stated model and operating-system cache state. Inventory,
-workspace, reconciliation, persistence, EPUB build, and mandatory package
-verification all exercise the generated 50-page fixture. The remaining
-independent audits still use the smaller cleared fixtures.
+Each report records the HEAD SHA, whether the worktree is dirty, a SHA-256 of
+the tracked diff and untracked files, and the environment and fixture details.
+`--output` creates the file exclusively, so a repeated run cannot overwrite
+prior evidence. All three reports must have the same source-revision identity.
+A run that misses the confidence gate still saves its report and exits
+non-zero; continue the remaining runs and retain every result.
+
+Both sides write the same workspace and build an EPUB from `notes-50.pdf`,
+a generated 50-page fixture with a distinct `Section NNN` on each page. The
+offline run uses prepared observations and excludes OCR. After two warmup
+pairs the process is warm and the OS page cache is uncontrolled. Each pair
+runs verification off, then on. The enabled run inventories all 50 pages,
+reconciles extraction and transformation, persists production evidence and
+verifies the packaged EPUB during publication. The final archive also gets
+an independent check outside timing.
+
+The smaller cleared fixtures supply the inventory audit, fault injections
+and a separate exceptional recovery measurement. For each pair, add that
+recovery time to the ordinary check cost (the on-minus-off difference,
+floored at zero), then divide by that pair's baseline. Report the median,
+median absolute deviation, p90 and deterministic 95% paired percentile-
+bootstrap interval for those ratios. A run passes the **50% ceiling** only
+when the interval's upper bound is at most 50%; fewer than two pairs or an
+interval crossing the ceiling is inconclusive and fails the gate. Treat the
+three-run qualification as passing only when all three runs meet that gate.
+The confidence rule does not relax detection of all 36 injected failures,
+the per-kind false-alarm limits, bounded render buffers or mandatory
+publication checks. Keep the same workload and all checks in every comparison.
 
 ### Performance investigation for publication
 
-Initial three-pair profiling showed roughly 4.2–4.6 ms with verification off
-and 23–24 ms with it on. The publication boundary spent about 12–15 ms in
-`prepareWorkspaceInspection` for already-current evidence. Most of that time
-came from re-running reconciliation, local recovery coordination, and evidence
-persists after the existing inspection had already established that every
-region was verified. For a `current` inspection with no unresolved regions or
-output findings, the boundary now checks that the source PDF fingerprint still
-matches the manifest and reuses the inspection. A missing, changed, unreadable,
-or otherwise unverifiable source keeps the full refresh path; package
-verification still runs for every generated EPUB.
+At `884a6c0` the 20-pair run measured 44.81 ms off, 93.58 ms on and 49.74 ms
+added (median absolute deviation 8.66 ms), or **111.0% overhead**. Persisting
+page evidence alone took 23.43 ms, more than the 22.40 ms budget. The
+coverage store occupied 265,713 bytes. A single validated snapshot reduces
+file replacements and lets a reader load the batch once per operation.
+The trade-offs for edits and downgrades are described under
+[page storage and rollback](#page-storage-and-rollback).
 
-After that change, a 10-pair run measured 4.00 ms baseline and 10.67 ms with
-verification (167.2% added, still above the 50% target). A batch page writer
-then removed repeated manifest reads and fingerprinting while preserving
-per-file atomic replacement and validating every page before the first write.
-The timed run now feeds the source inventory generated from the 50-page
-`notes-50.pdf` into reconciliation and evidence persistence; it uses 50
-workspace pages and verifies the 50-page EPUB. Persistence now uses the
-production `persistReconciliationPages` path, including real contributors,
-cross-page relationships, observations, dispositions, findings, and schema
-validation. A bounded asynchronous staging experiment was reverted after its
-20-pair run was slower (143.6% added, versus 136.1% for the preceding
-synchronous run). The reconciliation matcher now caches tokenized `(kind, text)`
-pairs only for one checkpoint call. Raw table tokens and normalized table-cell
-tokens use separate cache namespaces; entries are not shared across kinds or
-calls. My unprofiled 20-pair production-persistence run measured 40.81 ms
-baseline and 85.47 ms with verification (110.0% added; baseline MAD 2.64 ms
-and added-time MAD 6.12 ms). An independent unprofiled reviewer run measured
-111.8% added, also above target. The detailed phase medians and dispersion
-below belong to my 110.0% run. Its observed ranges were 34.28–59.64 ms
-baseline and 75.35–135.58 ms verification-on, reflecting timing variability.
-Phase medians (with MADs) were 22.78 ms (2.23 ms) for workspace setup, 1.86 ms
-(0.30 ms) for source inventory, 7.75 ms (0.90 ms) for reconciliation, 1.62 ms
-(0.35 ms) for manifest and inventory persistence, 20.67 ms (2.10 ms) for
-coverage-page persistence, and 29.85 ms (1.59 ms) for the full publication build.
-Instrumentation separately reports EPUB archive rendering (6.06 ms, MAD 0.31
-ms) and mandatory packaged-EPUB verification (10.24 ms, MAD 0.75 ms) inside that
-build; an independent archive check still runs after timing. Separate `node --cpu-prof`
-observations are diagnostic only and are excluded from qualification because
-profiler overhead distorts timings. The 50% budget is 20.41 ms, below the
-31.90 ms measured for inventory, reconciliation, and evidence
-persistence before publication. The report records 50 inventory pages, 50
-persisted coverage pages, 50 package-verified pages, 130 persisted
-relationships, and 170 verified regions per run, with 20 observations per
-measured phase. No fidelity or publication gate was disabled. The deterministic
-result remains a performance miss and is not sufficient to close the target.
+A separate 25-pair CPU profile recorded 44 self samples in `alignTokens`
+and 36 in `getAttr` and `escapeRegExp` combined. Exclude profiled runs from
+timing comparisons. Reproduce the profile separately with
+`node --cpu-prof --cpu-prof-dir=.cache/issue-71 scripts/eval-coverage.ts --iterations 25`.
 
-The fast-path rollback risk is a stale or incomplete inspection being trusted.
-It is guarded by the `current` status, `unverified === false`, and an exact PDF
-fingerprint match; source mismatch tests confirm the full refresh path remains
-active. The batch writer can still leave earlier files written if a later
-filesystem operation fails, matching the prior per-file write behavior.
+- Identical token sequences can bypass general alignment. Stop searching
+  candidates only at a perfect same-kind text match. Cache tokens by kind
+  and text within one checkpoint, keeping raw tables separate from normalized
+  cells to avoid changing matches.
+- Reuse regular expressions only for fixed attribute names. Parse each
+  archive afresh so changed links and assets still surface.
+- Reuse a workspace inspection only when it is current, fully verified and
+  the PDF fingerprint matches. A changed or unreadable source forces a
+  refresh. Every enabled build still verifies the actual archive.
 
-Real-model evaluation runs separately on compatible local hardware before release:
+### Warm-model qualification
 
-1. Warm and cache the exact local OCR model weights (`mineru`, `macos-vision`, `tesseract`, and any secondary model) on the target machine before timing.
-2. Run the identical page range and settings twice on the same machine: baseline conversion with coverage verification disabled vs. conversion with mandatory coverage verification enabled, recording `pdf2epub` commit/version, Node version, hardware/OS, exact OCR model versions, wall time (ordinary checks separated from exceptional recovery), peak RSS/heap memory, temporary disk usage, and per-kind numerators/denominators/absent categories.
-3. Verify mandatory enforcement is enabled (`pnpm run eval:coverage` reports `Mandatory enforcement: ENABLED (PASS)`) and track any unmet performance target explicitly without disabling or relaxing critical fidelity checks.
-4. Keep raw private PDFs, workspace Markdown, per-page `coverage/*.json`, and generated EPUBs local; publish only cleared fixtures and aggregate metrics.
+Before release, warm each applicable local OCR engine and any secondary
+model on compatible hardware. Compare verification off and on with identical
+inputs, page selection and settings. Record the revision, Node and model
+versions, hardware, OS, scan time, ordinary checks, exceptional recovery,
+packaging, peak RSS and heap, temporary disk, store size and per-kind counts.
+Report unavailable measurements and unmet targets separately from offline
+qualification. Keep private PDFs, derived text, crops, annotations, workspace
+Markdown, coverage records and EPUBs local. Share only cleared fixtures and
+aggregate results.
 
 ## Ownership and rollout
 

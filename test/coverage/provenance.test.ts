@@ -69,6 +69,75 @@ function makeBookManifest(
 }
 
 describe('OCR provenance, workspace edits and reloads (01.05)', () => {
+	it('reconciles omitted source regions before certifying a matching EPUB', async () => {
+		const bookDir = createTempDir();
+		const pdfPath = join(bookDir, 'book.pdf');
+		writeFileSync(pdfPath, 'unchanged source');
+		makeBookManifest(bookDir, pdfPath, [2]);
+		const text = 'Body paragraph with a missing coverage record.';
+		const bbox = { x: 0.1, y: 0.15, width: 0.8, height: 0.08 };
+		const doc: PageDocument = {
+			frontmatter: {
+				page: 2,
+				status: 'clean',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'p2-b1',
+					kind: 'paragraph',
+					text,
+					bbox,
+					confidence: {
+						composite: 1,
+						ocr: 1,
+						dictionary: 1,
+						garble: 1,
+						flagged: false,
+						reasons: [],
+					},
+				},
+			],
+		};
+		writePageFile(bookDir, doc);
+		const saved = await persistOcrProvenance({
+			bookDir,
+			pdfPath,
+			engine: 'mineru',
+			configSha256: fingerprint('settings'),
+			selectedPages: [2],
+			documents: [doc],
+			provenance: [],
+		});
+		const [page] = saved.pages;
+		if (!page) throw new Error('Expected a page record');
+		writeCoveragePage(bookDir, saved.manifest, {
+			...page,
+			checkpoint: 'transformation',
+			regions: [],
+			outputFindings: [],
+		});
+		writeSourceInventory(bookDir, saved.manifest, {
+			selectedPages: [2],
+			regions: [
+				{
+					id: 'src-p2-r1',
+					page: 2,
+					order: 0,
+					kind: 'prose',
+					bbox,
+					lines: [{ nativeText: text }],
+					relationships: [],
+				},
+			],
+		});
+		const built = await buildEpubFromWorkspace({ bookDir, outputPath: join(bookDir, 'book.epub') });
+		expect(built.report.summary).toMatchObject({ totalRegions: 1, accountedForRegions: 1 });
+	});
+
 	it('refuses to apply recovered output after concurrent workspace edits', () => {
 		const bookDir = createTempDir();
 		makeBookManifest(bookDir, join(bookDir, 'book.pdf'), [1]);

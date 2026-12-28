@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
 	existsSync,
 	mkdirSync,
@@ -10,7 +12,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { buildSourceInventory, type ReferenceAnnotation } from '../src/coverage/inventory.ts';
 import {
 	type CheckpointInput,
@@ -32,6 +34,7 @@ import {
 	measureDirectoryBytes,
 	measureFalseAlarmRates,
 	type OverheadBenchmarkReport,
+	type QualificationSourceRevision,
 	verifyEnforcementEnabled,
 	verifyRenderBuffersBounded,
 } from '../src/coverage/metrics.ts';
@@ -61,6 +64,42 @@ function readPackageVersion(): string {
 		version?: string;
 	};
 	return pkg.version ?? '0.1.0';
+}
+
+export function collectSourceRevision(root = ROOT): QualificationSourceRevision {
+	const runGit = (...args: string[]) => execFileSync('git', args, { cwd: root });
+	const headSha = runGit('rev-parse', 'HEAD').toString('utf8').trim();
+	const status = runGit('status', '--porcelain', '--untracked-files=all').toString('utf8');
+	const trackedDiff = runGit('diff', '--binary', 'HEAD', '--');
+	const untrackedPaths = runGit('ls-files', '--others', '--exclude-standard', '-z')
+		.toString('utf8')
+		.split('\0')
+		.filter(Boolean)
+		.sort();
+	const hash = createHash('sha256').update(trackedDiff);
+	for (const path of untrackedPaths) {
+		hash
+			.update('\0')
+			.update(path)
+			.update('\0')
+			.update(readFileSync(resolve(root, path)))
+			.update('\0');
+	}
+	return {
+		headSha,
+		workingTreeStatus: status.trim().length > 0 ? 'dirty' : 'clean',
+		workingTreeSha256: hash.digest('hex'),
+	};
+}
+
+export function writeQualificationReport(
+	report: CoverageQualificationReport,
+	outputPath: string,
+): string {
+	const absolutePath = resolve(outputPath);
+	mkdirSync(dirname(absolutePath), { recursive: true });
+	writeFileSync(absolutePath, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx' });
+	return absolutePath;
 }
 
 export function annotationsForBook(book: Book): {
@@ -223,6 +262,7 @@ export async function runOfflineQualification(options?: {
 	iterations?: number;
 	warmupIterations?: number;
 }): Promise<CoverageQualificationReport> {
+	const sourceRevision = collectSourceRevision(ROOT);
 	const env = collectQualificationEnvironment({
 		pdf2epubVersion: readPackageVersion(),
 		modelVersions: {
@@ -690,9 +730,10 @@ export async function runOfflineQualification(options?: {
 	}
 
 	return {
-		version: 1,
+		version: 2,
 		scope: 'cleared-offline-fixtures',
 		containsRawPrivateData: false,
+		sourceRevision,
 		environment: env,
 		enforcement,
 		inventoryAudit,
@@ -709,6 +750,19 @@ const isDirectMain =
 	process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import.meta.filename);
 if (isDirectMain) {
 	const jsonMode = process.argv.includes('--json');
+	const outputIndex = process.argv.indexOf('--output');
+	const outputPath = outputIndex >= 0 ? process.argv[outputIndex + 1] : undefined;
+	if (
+		outputIndex >= 0 &&
+		(!outputPath ||
+			outputPath.startsWith('--') ||
+			process.argv.indexOf('--output', outputIndex + 1) >= 0)
+	) {
+		throw new Error('--output requires exactly one file path');
+	}
+	if (outputPath && !jsonMode) {
+		throw new Error('--output requires --json');
+	}
 	const iterationsArg = process.argv
 		.find(arg => arg.startsWith('--iterations='))
 		?.slice('--iterations='.length);
@@ -723,6 +777,9 @@ if (isDirectMain) {
 		iterations === undefined ? undefined : { iterations },
 	);
 	if (jsonMode) {
+		if (outputPath) {
+			writeQualificationReport(report, outputPath);
+		}
 		console.log(JSON.stringify(report, null, 2));
 	} else {
 		console.log(formatQualificationReport(report));
@@ -733,7 +790,8 @@ if (isDirectMain) {
 		report.injectedFailures.observedCriticalMisses > 0 ||
 		!report.falseAlarms.allWithinCeilings ||
 		!report.renderBufferBound.bounded ||
-		!report.renderBufferBound.allPagesOk;
+		!report.renderBufferBound.allPagesOk ||
+		!report.overhead.wallTimeTargetMet;
 	if (hardFailure) {
 		process.exitCode = 1;
 	}
