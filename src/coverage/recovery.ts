@@ -16,6 +16,7 @@ import {
 	fingerprint,
 	manifestFingerprint,
 	openCoveragePages,
+	readCoverageManifest,
 	writeCoveragePages,
 } from './store.ts';
 import { type VerifiedCheckpointResult, verifyReconciledByKind } from './verifiers.ts';
@@ -1329,6 +1330,15 @@ type PersistPageCoverageOptions = {
 	priorPrintedLabelsByPage: ReadonlyMap<number, string>;
 };
 
+function recoveryPageSelection(manifest: CoverageManifest) {
+	const selectedPages = new Set(manifest.selectedPages);
+	return {
+		manifestSha256: manifestFingerprint(manifest),
+		selectedPages,
+		firstSelectedPage: Math.min(...selectedPages),
+	};
+}
+
 function buildPageCoverage(options: PersistPageCoverageOptions): CoveragePage {
 	const {
 		persistence,
@@ -1633,6 +1643,7 @@ class LocalRecoveryCoordinator {
 	private readonly executor: LocalStrategyExecutor;
 	private readonly fallback: ImageFallbackHandler | undefined;
 	private readonly persistence: RecoveryPersistenceConfig | undefined;
+	private readonly pageSelection: ReturnType<typeof recoveryPageSelection> | undefined;
 	private readonly strategyOrderForRegion: RecoveryCoordinatorOptions['strategyOrderForRegion'];
 	private readonly input: CheckpointInput;
 	private readonly pages: number[];
@@ -1641,10 +1652,12 @@ class LocalRecoveryCoordinator {
 	private readonly persistedAttemptsByRegion = new Map<string, CoverageRegion['recovery']>();
 	private readonly priorPrintedLabelsByPage = new Map<number, string>();
 	private readonly priorObservationsByRegion = new Map<string, OutputObservationInput[]>();
-	private readonly preservedFallbacks = new Map<string, PreservedFallbackMeta>();
+	private preservedFallbacks = new Map<string, PreservedFallbackMeta>();
 	private readonly protectedItemDigests = new Map<string, string>();
 	private readonly regionReports: RegionRecoveryReport[] = [];
 	private readonly processedPages: number[] = [];
+	private readonly legacyPageRecords: CoveragePage[] = [];
+	private usesIndividualRecords = false;
 	private collectedObservationsByRegion = new Map<string, OutputObservationInput[]>();
 	private currentInput!: CheckpointInput;
 	private currentVerified!: VerifiedCheckpointResult;
@@ -1656,6 +1669,7 @@ class LocalRecoveryCoordinator {
 		this.executor = options.executor;
 		this.fallback = options.fallback;
 		this.persistence = options.persistence;
+		this.pageSelection = options.persistence && recoveryPageSelection(options.persistence.manifest);
 		this.strategyOrderForRegion = options.strategyOrderForRegion;
 		this.input = options.input;
 		this.pages = [...new Set(options.inventory.selectedPages)].sort((a, b) => a - b);
@@ -1671,8 +1685,11 @@ class LocalRecoveryCoordinator {
 		this.initializeCurrentState();
 		this.collectedObservationsByRegion = new Map(this.priorObservationsByRegion);
 		for (const page of this.pages) {
-			if (await this.processPage(page)) break;
+			if (await this.processPageWithRollback(page)) break;
 			this.processedPages.push(page);
+			if (this.usesIndividualRecords && this.persistence) {
+				this.legacyPageRecords.push(this.buildCompletedPage(page, this.persistence));
+			}
 		}
 
 		// Commit completed pages together, including changes to earlier, linked pages.
@@ -1704,6 +1721,11 @@ class LocalRecoveryCoordinator {
 		if (!persistence) return null;
 		let pageIndex = 0;
 		try {
+			const manifest = readCoverageManifest(persistence.bookDir, persistence.manifest);
+			this.usesIndividualRecords =
+				manifest.status === 'current' &&
+				manifest.data.pageStorage === undefined &&
+				manifest.data.selectedPages.length > 1;
 			const readPage = openCoveragePages(
 				persistence.bookDir,
 				persistence.manifest,
@@ -1829,6 +1851,19 @@ class LocalRecoveryCoordinator {
 			if (await this.processRegion(source, page)) return true;
 		}
 		return false;
+	}
+
+	private async processPageWithRollback(page: number): Promise<boolean> {
+		const { currentInput, currentVerified, preservedFallbacks } = this;
+		const reportCount = this.regionReports.length;
+		if (!(await this.processPage(page))) return false;
+		// Earlier records must only depend on recoveries from completed pages.
+		this.currentInput = currentInput;
+		this.currentVerified = currentVerified;
+		this.preservedFallbacks = preservedFallbacks;
+		this.regionReports.length = reportCount;
+		this.synchronizeRegionReports();
+		return true;
 	}
 
 	private async processRegion(source: SourceRegionInput, page: number): Promise<boolean> {
@@ -2299,9 +2334,7 @@ class LocalRecoveryCoordinator {
 		if (!check.ok) return { status: 'rejected-invalid', reason: check.reason };
 
 		this.acceptVerifiedCandidate(spliced.candidate, check.candidateVerified);
-		for (const [regionId, meta] of candidateFallbacks) {
-			this.preservedFallbacks.set(regionId, meta);
-		}
+		this.preservedFallbacks = candidateFallbacks;
 		return {
 			status: 'accepted-preserved',
 			location,
@@ -2341,32 +2374,39 @@ class LocalRecoveryCoordinator {
 		const persistence = this.persistence;
 		const firstPage = this.processedPages[0];
 		if (!persistence || firstPage === undefined) return;
+		let committedCount = 0;
 		try {
-			const manifestSha256 = manifestFingerprint(persistence.manifest);
-			const selectedPages = new Set(persistence.manifest.selectedPages);
-			const firstSelectedPage = Math.min(...selectedPages);
-			const records = this.processedPages.map(page =>
-				buildPageCoverage({
-					persistence,
-					manifestSha256,
-					selectedPages,
-					firstSelectedPage,
-					page,
-					checkpoint: this.checkpoint,
-					inventory: this.inventory,
-					verified: this.currentVerified,
-					persistedAttemptsByRegion: this.persistedAttemptsByRegion,
-					collectedObservationsByRegion: this.collectedObservationsByRegion,
-					userModifiedRegionIds: this.userModifiedRegionIds,
-					preservedFallbacks: this.preservedFallbacks,
-					priorPrintedLabelsByPage: this.priorPrintedLabelsByPage,
-				}),
-			);
-			writeCoveragePages(persistence.bookDir, persistence.manifest, records);
+			// A partial legacy write can fail after any record. Each record must depend
+			// only on the evidence available when that page finished processing.
+			const records =
+				this.usesIndividualRecords &&
+				this.processedPages.length < persistence.manifest.selectedPages.length
+					? this.legacyPageRecords
+					: this.processedPages.map(page => this.buildCompletedPage(page, persistence));
+			writeCoveragePages(persistence.bookDir, persistence.manifest, records, () => {
+				committedCount++;
+			});
 		} catch (error) {
-			if (!this.recordSystemicError(error, firstPage, null)) throw error;
-			this.processedPages.length = 0;
+			const failedPage = this.processedPages[committedCount] ?? firstPage;
+			if (!this.recordSystemicError(error, failedPage, null)) throw error;
+			this.processedPages.length = committedCount;
 		}
+	}
+
+	private buildCompletedPage(page: number, persistence: RecoveryPersistenceConfig): CoveragePage {
+		return buildPageCoverage({
+			persistence,
+			...(this.pageSelection ?? recoveryPageSelection(persistence.manifest)),
+			page,
+			checkpoint: this.checkpoint,
+			inventory: this.inventory,
+			verified: this.currentVerified,
+			persistedAttemptsByRegion: this.persistedAttemptsByRegion,
+			collectedObservationsByRegion: this.collectedObservationsByRegion,
+			userModifiedRegionIds: this.userModifiedRegionIds,
+			preservedFallbacks: this.preservedFallbacks,
+			priorPrintedLabelsByPage: this.priorPrintedLabelsByPage,
+		});
 	}
 
 	private recordSystemicError(error: unknown, page: number, regionId: string | null): boolean {

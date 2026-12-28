@@ -140,6 +140,8 @@ Until the first complete multi-page write, the verifier reads individual
 `pages.json`, then sets `pageStorage` to `"snapshot-v1"` in the manifest. Each
 record retains its regions, observations, contributors, links, findings and
 recovery history. Storage changes alone leave evidence fingerprints intact.
+A complete rescan with a changed manifest can also switch to a snapshot,
+including for a one-page workspace after recognition settings change.
 
 An incremental scan that changes the selection writes the complete replacement
 to the inactive file, alternating between `pages.json` and `pages-alt.json`,
@@ -150,8 +152,11 @@ older records remain. The verifier checks the selected pages and their
 contributing content before trusting evidence.
 
 Updating one page rewrites the full snapshot. Recovery saves completed pages
-together on normal completion or a systemic stop. An abrupt exit before that
-write can lose progress. Migration leaves individual records on disk. Older
+together on normal completion or a systemic stop. An interrupted page cannot
+change the evidence saved for earlier pages. During a partial write in the
+legacy format, each record reflects the evidence available when its page
+finished, and the result identifies which writes committed. An abrupt exit
+before persistence can lose progress. Migration leaves individual records on disk. Older
 readers reject the new manifest, so keep a copy of the complete workspace
 before migration if a downgrade may be necessary.
 
@@ -345,6 +350,12 @@ timing comparisons. Reproduce the profile separately with
 - Reuse a workspace inspection only when it is current, fully verified and
   the PDF fingerprint matches. A changed or unreadable source forces a
   refresh. Every enabled build still verifies the actual archive.
+
+Publication renders the Markdown bytes already read for coverage inspection
+when the source and page fingerprints match. A refresh reads the workspace
+again. The package check still validates the archive, source content and
+assets. It skips the diagnostic chapter trace there because the publication
+policy does not consume that trace.
 
 On `2f0168c`, the upper confidence bounds from three 20-pair runs were
 65.3%, 49.6% and 60.4%. A follow-up 65-pair CPU profile on the same revision

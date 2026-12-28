@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -925,6 +925,158 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			code: 'EXHAUSTED_STORAGE',
 			originalCode: 'ENOSPC',
 			page: 1,
+		});
+	});
+
+	it.each([
+		{ failure: 'an interrupted recovery', failWrite: false },
+		{ failure: 'an interrupted write', failWrite: true },
+	])('keeps linked evidence consistent after $failure', async ({ failWrite }) => {
+		const stopPage = failWrite ? 3 : 2;
+		const selectedPages = failWrite ? [1, 2, 3] : [1, 2];
+		const ws = createWorkspace(selectedPages);
+		if (failWrite) mkdirSync(join(ws.bookDir, 'coverage', 'page-0002.json'));
+		const figureBounds = { x: 0.1, y: 0.2, width: 0.8, height: 0.4 };
+		const captionBounds = { x: 0.1, y: 0.1, width: 0.8, height: 0.05 };
+		const caption = 'Diagram of the sorting invariant.';
+		const inventory: SourceInventoryInput = {
+			selectedPages,
+			regions: [
+				{
+					id: 'figure',
+					page: 1,
+					order: 0,
+					kind: 'figure',
+					bbox: figureBounds,
+					lines: [],
+					relationships: [{ relation: 'caption', targetPage: 2, targetRegionId: 'caption' }],
+				},
+				{
+					id: 'caption',
+					page: 2,
+					order: 0,
+					kind: 'caption',
+					bbox: captionBounds,
+					lines: [{ nativeText: caption }],
+					relationships: [],
+				},
+				{
+					id: 'body',
+					page: stopPage,
+					order: 1,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.4, width: 0.8, height: 0.1 },
+					lines: [{ nativeText: 'The rest of the discussion follows the diagram.' }],
+					relationships: [],
+				},
+			],
+		};
+		const input: CheckpointInput = {
+			items: [
+				{
+					location: 'blocks#figure',
+					page: 1,
+					order: 0,
+					kind: 'figure',
+					bbox: figureBounds,
+					bboxMeasured: true,
+					lines: [],
+					asset: { src: 'diagram.png', present: true },
+				},
+			],
+		};
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor: {
+				async runStrategy({ region }) {
+					if (region.id === 'figure') return { observations: [] };
+					if (region.id === 'body') {
+						throw new SystemicRecoveryError('EXHAUSTED_STORAGE', 'No space left', 'ENOSPC');
+					}
+					return {
+						observations: [],
+						replacementItems: [
+							{
+								location: 'blocks#caption',
+								page: 2,
+								order: 1,
+								kind: 'caption',
+								bbox: captionBounds,
+								bboxMeasured: true,
+								lines: [caption],
+								text: caption,
+							},
+						],
+					};
+				},
+			},
+			persistence: ws,
+		});
+
+		expect(result.status).toBe('stopped-systemic');
+		expect(readCoveragePage(ws.bookDir, ws.manifest, 2, ws.pageDigests)).toMatchObject({
+			status: 'unverified',
+		});
+		const pageOne = readCoveragePage(ws.bookDir, ws.manifest, 1, ws.pageDigests);
+		if (failWrite) {
+			expect(pageOne).not.toMatchObject({
+				status: 'current',
+				data: { regions: [{ id: 'figure', disposition: { state: 'preserved' } }] },
+			});
+			return;
+		}
+		expect(result).toMatchObject({
+			processedPages: [1],
+			skippedPages: [2],
+			systemicError: { page: 2, regionId: 'body' },
+		});
+		expect(pageOne).toMatchObject({
+			status: 'current',
+			data: { regions: [{ id: 'figure', disposition: { state: 'conflicting' } }] },
+		});
+		expect(result.updatedInput).toEqual(input);
+	});
+
+	it('reports the committed prefix when an individual coverage page write fails', async () => {
+		const ws = createWorkspace([1, 2, 3]);
+		mkdirSync(join(ws.bookDir, 'coverage', 'page-0002.json'));
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory: {
+				selectedPages: [1, 2, 3],
+				regions: [
+					{
+						id: 'body',
+						page: 3,
+						order: 0,
+						kind: 'prose',
+						bbox: { x: 0.1, y: 0.4, width: 0.8, height: 0.1 },
+						lines: [{ nativeText: 'This discussion appears on the final page.' }],
+						relationships: [],
+					},
+				],
+			},
+			input: { items: [] },
+			executor: {
+				async runStrategy() {
+					throw new SystemicRecoveryError('EXHAUSTED_STORAGE', 'No space left', 'ENOSPC');
+				},
+			},
+			persistence: ws,
+		});
+
+		expect(readCoveragePage(ws.bookDir, ws.manifest, 1, ws.pageDigests)).toMatchObject({
+			status: 'current',
+		});
+		expect(readCoveragePage(ws.bookDir, ws.manifest, 2, ws.pageDigests)).toMatchObject({
+			status: 'unverified',
+		});
+		expect(result).toMatchObject({
+			status: 'stopped-systemic',
+			processedPages: [1],
+			skippedPages: [2, 3],
 		});
 	});
 
