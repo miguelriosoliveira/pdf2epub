@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpus, tmpdir, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { buildEpubFromWorkspace } from '../epub/builder.ts';
@@ -987,6 +987,7 @@ export type OverheadBenchmarkOptions = {
 	iterations?: number;
 	warmupIterations?: number;
 	targetAddedWallRatio?: number;
+	benchmarkContext?: Record<string, string | number>;
 	/** Identical baseline workload with coverage verification OFF. */
 	runBaseline: () =>
 		| Promise<{ tempDiskBytes?: number } | undefined>
@@ -1006,12 +1007,14 @@ export type OverheadBenchmarkOptions = {
 				tempDiskBytes?: number;
 				coverageStoreBytes?: number;
 				checkTimeMs?: number;
+				phaseTimingsMs?: Readonly<Record<string, number>>;
 		  }>
 		| {
 				peakBufferBytes?: number;
 				tempDiskBytes?: number;
 				coverageStoreBytes?: number;
 				checkTimeMs?: number;
+				phaseTimingsMs?: Readonly<Record<string, number>>;
 		  };
 	/** Set true when `runOrdinaryChecks` executes the complete verification-ON build end-to-end. */
 	verificationIncludesBaseline?: boolean;
@@ -1026,9 +1029,26 @@ export type OverheadBenchmarkOptions = {
 	maxBufferBytes?: number;
 };
 
+export type TimingSummary = {
+	sampleCount: number;
+	medianMs: number;
+	medianAbsoluteDeviationMs: number;
+	minMs: number;
+	maxMs: number;
+	samplesMs: number[];
+};
+
 export type OverheadBenchmarkReport = {
 	workloadName: string;
 	iterations: number;
+	warmupIterations: number;
+	benchmarkContext: Record<string, string | number>;
+	baselineTiming: TimingSummary;
+	checkTiming: TimingSummary;
+	recoveryTiming: TimingSummary;
+	verificationOnTiming: TimingSummary;
+	addedTiming: TimingSummary;
+	phaseTimings: Record<string, TimingSummary>;
 	baselineWallMs: number;
 	checkTimeMs: number;
 	recoveryTimeMs: number;
@@ -1060,9 +1080,10 @@ type PhaseMemoryTracker = {
 };
 
 type BenchmarkTotals = {
-	baselineTotalMs: number;
-	verificationOnTotalMs: number;
-	checkTotalMs: number;
+	baselineSamplesMs: number[];
+	verificationOnSamplesMs: number[];
+	checkSamplesMs: number[];
+	phaseSamplesMs: Map<string, number[]>;
 	peakRenderBufferBytes: number | null;
 	baselineTempDiskBytes: number;
 	tempDiskBytes: number;
@@ -1094,9 +1115,10 @@ async function warmUpBenchmark(
 
 function initialBenchmarkTotals(): BenchmarkTotals {
 	return {
-		baselineTotalMs: 0,
-		verificationOnTotalMs: 0,
-		checkTotalMs: 0,
+		baselineSamplesMs: [],
+		verificationOnSamplesMs: [],
+		checkSamplesMs: [],
+		phaseSamplesMs: new Map(),
 		peakRenderBufferBytes: null,
 		baselineTempDiskBytes: 0,
 		tempDiskBytes: 0,
@@ -1120,7 +1142,7 @@ async function measureBenchmarkIteration(
 		samplingIntervalMs,
 	);
 	const baselineMs = performance.now() - baselineStart;
-	totals.baselineTotalMs += baselineMs;
+	totals.baselineSamplesMs.push(baselineMs);
 	totals.baselineTempDiskBytes = Math.max(
 		totals.baselineTempDiskBytes,
 		baselineMeasurement.peakTempDiskBytes,
@@ -1140,10 +1162,19 @@ async function measureBenchmarkIteration(
 		samplingIntervalMs,
 	);
 	const verificationMs = performance.now() - verificationStart;
-	totals.verificationOnTotalMs += verificationMs;
-	totals.checkTotalMs +=
+	totals.verificationOnSamplesMs.push(verificationMs);
+	const checkTimeMs =
 		verificationMeasurement.result.checkTimeMs ??
 		(includesBaseline ? Math.max(0, verificationMs - baselineMs) : performance.now() - checkStart);
+	totals.checkSamplesMs.push(checkTimeMs);
+	for (const [phase, phaseMs] of Object.entries(
+		verificationMeasurement.result.phaseTimingsMs ?? {},
+	)) {
+		if (!Number.isFinite(phaseMs) || phaseMs < 0) continue;
+		const samples = totals.phaseSamplesMs.get(phase) ?? [];
+		samples.push(phaseMs);
+		totals.phaseSamplesMs.set(phase, samples);
+	}
 	updateBenchmarkResourceTotals(
 		totals,
 		verificationMeasurement.result,
@@ -1179,19 +1210,43 @@ async function measureBenchmarkRecovery(
 	tempDiskSampler: OverheadBenchmarkOptions['sampleRecoveryTempDiskBytes'],
 	samplingIntervalMs: number,
 	totals: BenchmarkTotals,
-): Promise<number> {
-	if (!runRecovery) return 0;
-	const start = performance.now();
+): Promise<number[]> {
+	if (!runRecovery) return Array.from({ length: iterations }, () => 0);
+	const samples: number[] = [];
 	for (let i = 0; i < iterations; i++) {
+		const start = performance.now();
 		const measurement = await sampleBenchmarkOperation(
 			runRecovery,
 			recoveryMemory,
 			tempDiskSampler,
 			samplingIntervalMs,
 		);
+		samples.push(performance.now() - start);
 		totals.tempDiskBytes = Math.max(totals.tempDiskBytes, measurement.peakTempDiskBytes);
 	}
-	return (performance.now() - start) / iterations;
+	return samples;
+}
+
+function median(values: readonly number[]): number {
+	const sorted = [...values].sort((a, b) => a - b);
+	if (sorted.length === 0) return 0;
+	const middle = Math.floor(sorted.length / 2);
+	return sorted.length % 2 === 0
+		? ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
+		: (sorted[middle] ?? 0);
+}
+
+function summarizeTiming(samplesMs: readonly number[]): TimingSummary {
+	const samples = [...samplesMs];
+	const medianMs = median(samples);
+	return {
+		sampleCount: samples.length,
+		medianMs,
+		medianAbsoluteDeviationMs: median(samples.map(sample => Math.abs(sample - medianMs))),
+		minMs: samples.length === 0 ? 0 : Math.min(...samples),
+		maxMs: samples.length === 0 ? 0 : Math.max(...samples),
+		samplesMs: samples,
+	};
 }
 
 async function sampleBenchmarkOperation<Result>(
@@ -1253,7 +1308,7 @@ function benchmarkUnmetTargets(
 export async function benchmarkCoverageOverhead(
 	options: OverheadBenchmarkOptions,
 ): Promise<OverheadBenchmarkReport> {
-	const iterations = Math.max(1, options.iterations ?? 3);
+	const iterations = Math.max(1, options.iterations ?? 10);
 	const warmupIterations = Math.max(0, options.warmupIterations ?? 1);
 	const targetAddedWallRatio = options.targetAddedWallRatio ?? ADDED_WALL_TIME_TARGET_RATIO;
 	const maxRenderBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
@@ -1273,10 +1328,7 @@ export async function benchmarkCoverageOverhead(
 			totals,
 		);
 	}
-	const baselineWallMs = totals.baselineTotalMs / iterations;
-	const verificationOnWallMs = totals.verificationOnTotalMs / iterations;
-	const checkTimeMs = totals.checkTotalMs / iterations;
-	const recoveryTimeMs = await measureBenchmarkRecovery(
+	const recoverySamplesMs = await measureBenchmarkRecovery(
 		options.runRecovery,
 		iterations,
 		recoveryMemory,
@@ -1284,10 +1336,25 @@ export async function benchmarkCoverageOverhead(
 		Math.max(1, options.resourceSamplingIntervalMs ?? 10),
 		totals,
 	);
-	const verificationIncludingRecoveryMs = verificationOnWallMs + recoveryTimeMs;
-
-	const netWallDeltaMs = verificationIncludingRecoveryMs - baselineWallMs;
-	const addedWallMs = Math.max(checkTimeMs + recoveryTimeMs, netWallDeltaMs);
+	const baselineTiming = summarizeTiming(totals.baselineSamplesMs);
+	const checkTiming = summarizeTiming(totals.checkSamplesMs);
+	const recoveryTiming = summarizeTiming(recoverySamplesMs);
+	const verificationOnTiming = summarizeTiming(
+		totals.verificationOnSamplesMs.map((sample, index) => sample + (recoverySamplesMs[index] ?? 0)),
+	);
+	const baselineWallMs = baselineTiming.medianMs;
+	const verificationOnWallMs = verificationOnTiming.medianMs;
+	const checkTimeMs = checkTiming.medianMs;
+	const recoveryTimeMs = recoveryTiming.medianMs;
+	const netWallDeltaMs = verificationOnWallMs - baselineWallMs;
+	const addedTiming = summarizeTiming(
+		totals.verificationOnSamplesMs.map((sample, index) => {
+			const recoveryMs = recoverySamplesMs[index] ?? 0;
+			const deltaMs = sample + recoveryMs - (totals.baselineSamplesMs[index] ?? 0);
+			return Math.max((totals.checkSamplesMs[index] ?? 0) + recoveryMs, deltaMs);
+		}),
+	);
+	const addedWallMs = addedTiming.medianMs;
 	const addedWallRatio = baselineWallMs > 0 ? addedWallMs / baselineWallMs : null;
 	const wallTimeTargetMet = addedWallRatio !== null && addedWallRatio <= targetAddedWallRatio;
 	const renderBuffersBounded =
@@ -1307,10 +1374,20 @@ export async function benchmarkCoverageOverhead(
 	return {
 		workloadName: options.workloadName,
 		iterations,
+		warmupIterations,
+		benchmarkContext: options.benchmarkContext ?? {},
+		baselineTiming,
+		checkTiming,
+		recoveryTiming,
+		verificationOnTiming,
+		addedTiming,
+		phaseTimings: Object.fromEntries(
+			[...totals.phaseSamplesMs].map(([phase, samples]) => [phase, summarizeTiming(samples)]),
+		),
 		baselineWallMs,
 		checkTimeMs,
 		recoveryTimeMs,
-		verificationOnWallMs: verificationIncludingRecoveryMs,
+		verificationOnWallMs,
 		netWallDeltaMs,
 		addedWallMs,
 		addedWallRatio,
@@ -1566,6 +1643,9 @@ export type QualificationEnvironment = {
 	nodeVersion: string;
 	platform: string;
 	arch: string;
+	cpuModel: string;
+	logicalCpuCount: number;
+	totalMemoryBytes: number;
 	inventoryVersion: string;
 	verifierVersion: string;
 	modelVersions: Record<string, string>;
@@ -1596,6 +1676,9 @@ export function collectQualificationEnvironment(options?: {
 		nodeVersion: process.version,
 		platform: process.platform,
 		arch: process.arch,
+		cpuModel: cpus()[0]?.model ?? 'unknown',
+		logicalCpuCount: cpus().length,
+		totalMemoryBytes: totalmem(),
 		inventoryVersion: INVENTORY_VERSION,
 		verifierVersion: COVERAGE_VERIFIER_VERSION,
 		modelVersions: options?.modelVersions ?? {
@@ -1657,8 +1740,20 @@ function formatOverheadSection(report: CoverageQualificationReport): string[] {
 	const overhead = report.overhead;
 	const addedPercentage =
 		overhead.addedWallRatio === null ? 'N/A' : `${(overhead.addedWallRatio * 100).toFixed(1)}%`;
+	const timingText = (timing: TimingSummary) =>
+		`median=${timing.medianMs.toFixed(2)}ms, MAD=${timing.medianAbsoluteDeviationMs.toFixed(2)}ms, range=${timing.minMs.toFixed(2)}–${timing.maxMs.toFixed(2)}ms`;
+	const phaseLines = Object.entries(overhead.phaseTimings).map(
+		([phase, timing]) => `    - ${phase}: ${timingText(timing)}`,
+	);
+	const context = Object.entries(overhead.benchmarkContext)
+		.map(([key, value]) => `${key}=${value}`)
+		.join(', ');
 	return [
-		`[6] Resource overhead (${overhead.workloadName}, ${overhead.iterations} iter): baseline=${overhead.baselineWallMs.toFixed(2)}ms, on=${overhead.verificationOnWallMs.toFixed(2)}ms, check=${overhead.checkTimeMs.toFixed(2)}ms, recovery=${overhead.recoveryTimeMs.toFixed(2)}ms, added=${addedPercentage} (target <= ${(overhead.targetAddedWallRatio * 100).toFixed(0)}%: ${overhead.wallTimeTargetMet ? 'MET' : 'UNMET'})`,
+		`[6] Resource overhead (${overhead.workloadName}, ${overhead.iterations} measured pairs, ${overhead.warmupIterations} warmup pairs): baseline=${overhead.baselineWallMs.toFixed(2)}ms, on=${overhead.verificationOnWallMs.toFixed(2)}ms, check=${overhead.checkTimeMs.toFixed(2)}ms, recovery=${overhead.recoveryTimeMs.toFixed(2)}ms, added=${addedPercentage} (target <= ${(overhead.targetAddedWallRatio * 100).toFixed(0)}%: ${overhead.wallTimeTargetMet ? 'MET' : 'UNMET'})`,
+		`    Timing medians: baseline ${timingText(overhead.baselineTiming)} | verification-on ${timingText(overhead.verificationOnTiming)} | added ${timingText(overhead.addedTiming)}`,
+		...(context ? [`    Workload context: ${context}`] : []),
+		'    Timed phases:',
+		...phaseLines,
 		`    Memory: baselineRSS=${(overhead.memoryByPhase.baseline.peakRssBytes / (1024 * 1024)).toFixed(1)} MiB, onRSS=${(overhead.memoryByPhase.verificationOn.peakRssBytes / (1024 * 1024)).toFixed(1)} MiB, peakHeap=${(overhead.peakHeapUsedBytes / (1024 * 1024)).toFixed(1)} MiB | Temp disk: ${overhead.tempDiskBytes} bytes (baseline=${overhead.baselineTempDiskBytes} bytes) | Coverage store: ${overhead.coverageStoreBytes} bytes | Peak render buffer: ${overhead.peakRenderBufferBytes ?? 'unmeasured'} bytes`,
 	];
 }
@@ -1681,6 +1776,7 @@ export function formatQualificationReport(report: CoverageQualificationReport): 
 	return [
 		'=== pdf2epub Coverage Qualification & Overhead Report ===',
 		`Scope: ${report.scope} | pdf2epub=${env.pdf2epubVersion} | node=${env.nodeVersion} (${env.platform}/${env.arch}) | inventory=${env.inventoryVersion} | verifier=${env.verifierVersion}`,
+		`Hardware: ${env.cpuModel} | logicalCPUs=${env.logicalCpuCount} | memory=${env.totalMemoryBytes} bytes`,
 		`Models: ${modelVersions}`,
 		'',
 		`[1] Mandatory enforcement: ${report.enforcement.enforcementEnabled ? 'ENABLED (PASS)' : 'DISABLED (FAIL)'}`,

@@ -17,6 +17,7 @@ import {
 	readCoverageManifest,
 	readCoveragePage,
 	writeCoveragePage,
+	writeCoveragePages,
 } from '../../src/coverage/store.ts';
 import { createTempDir } from '../support/temporary-directory.ts';
 
@@ -88,6 +89,42 @@ function workspace(): string {
 }
 
 describe('coverage evidence', () => {
+	it('validates a batch before writing any page and round-trips the records', () => {
+		const dir = workspace();
+		const page3Digest = content.get(3);
+		const page4Digest = content.get(4);
+		if (page3Digest === undefined || page4Digest === undefined) {
+			throw new Error('Missing fixture content digest');
+		}
+		const page3: CoveragePage = {
+			...record,
+			page: 3,
+			contributors: [{ page: 3, contentSha256: page3Digest }],
+			regions: [],
+		};
+		const page4: CoveragePage = {
+			...record,
+			page: 4,
+			contributors: [{ page: 4, contentSha256: page4Digest }],
+			regions: [],
+		};
+
+		expect(() =>
+			writeCoveragePages(dir, manifest, [
+				page3,
+				{ ...page4, page: 9, contributors: [{ page: 9, contentSha256: page4Digest }] },
+			]),
+		).toThrow(/unselected page/);
+		expect(readCoveragePage(dir, manifest, 3, content)).toEqual({
+			status: 'unverified',
+			reason: 'missing',
+		});
+
+		writeCoveragePages(dir, manifest, [page3, page4]);
+		expect(readCoveragePage(dir, manifest, 3, content)).toEqual({ status: 'current', data: page3 });
+		expect(readCoveragePage(dir, manifest, 4, content)).toEqual({ status: 'current', data: page4 });
+	});
+
 	it('round-trips original readings, links, recovery and all eight dispositions independently of review', () => {
 		const dispositions: CoverageDisposition[] = [
 			region.disposition,

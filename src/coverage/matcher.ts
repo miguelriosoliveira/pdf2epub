@@ -29,7 +29,7 @@ import {
 	MARKDOWN_PLACEHOLDER_BBOX,
 	type WorkspaceCoverageInspection,
 } from './provenance.ts';
-import { manifestFingerprint, writeCoveragePage } from './store.ts';
+import { manifestFingerprint, writeCoveragePages } from './store.ts';
 
 const transformationMarkdown = createBookMarkdown();
 
@@ -300,6 +300,26 @@ type TokenSpan = {
 	end: number;
 };
 
+export type ReconciliationDiagnostics = {
+	onTokenization?: (kind: string, text: string) => void;
+};
+
+type CachedTokenize = (kind: string, text: string, compute?: () => TokenSpan[]) => TokenSpan[];
+
+function createCachedTokenize(diagnostics?: ReconciliationDiagnostics): CachedTokenize {
+	const cache = new Map<string, Map<string, TokenSpan[]>>();
+	return (kind, text, compute = () => tokenizeWithSpans(text)) => {
+		const byText = cache.get(kind);
+		const cached = byText?.get(text);
+		if (cached) return cached;
+		diagnostics?.onTokenization?.(kind, text);
+		const tokens = compute();
+		if (byText) byText.set(text, tokens);
+		else cache.set(kind, new Map([[text, tokens]]));
+		return tokens;
+	};
+}
+
 function tokenizeWithSpans(text: string): TokenSpan[] {
 	const spans: TokenSpan[] = [];
 	const re = /<\/?(?:sup|sub)\b[^>]*>|[\p{L}\p{N}]+|[=+\-*/<>≤≥≠±∑∫√|]+/giu;
@@ -396,14 +416,23 @@ function parseTableRows(text: string): string[][] {
 	return lines.map(normalizeTableRow);
 }
 
-function tokensForComparison(text: string, kind: CoverageRegion['kind']): TokenSpan[] {
-	if (kind === 'table') {
-		const cellText = parseTableRows(text)
-			.map(row => row.join(' '))
-			.join('\n');
-		return tokenizeWithSpans(cellText);
-	}
-	return tokenizeWithSpans(text);
+function tokensForComparison(
+	text: string,
+	kind: CoverageRegion['kind'],
+	tokenize: CachedTokenize,
+): TokenSpan[] {
+	// Table matching tokenizes parsed cells, while continuation matching needs raw Markdown spans.
+	// Keep those strategies in distinct cache namespaces even though both represent table text.
+	const cacheKind = kind === 'table' ? 'table-normalized' : kind;
+	return tokenize(cacheKind, text, () => {
+		if (kind === 'table') {
+			const cellText = parseTableRows(text)
+				.map(row => row.join(' '))
+				.join('\n');
+			return tokenizeWithSpans(cellText);
+		}
+		return tokenizeWithSpans(text);
+	});
 }
 
 function alignTokens(
@@ -906,15 +935,16 @@ type VerificationOutcome =
 
 function checkObservationContradiction(
 	observations: OutputObservationInput[] | undefined,
+	tokenize: CachedTokenize,
 ): string | null {
 	if (!observations || observations.length < 2) return null;
 	const first = observations[0];
 	if (!first) return null;
-	const firstTokens = tokenizeWithSpans(first.text);
+	const firstTokens = tokenize('observation', first.text);
 	for (let i = 1; i < observations.length; i++) {
 		const other = observations[i];
 		if (!other) continue;
-		const otherTokens = tokenizeWithSpans(other.text);
+		const otherTokens = tokenize('observation', other.text);
 		if (firstTokens.length === 0 && otherTokens.length === 0) continue;
 		const aligned = alignTokens(firstTokens, otherTokens);
 		const minCov = Math.min(aligned.sourceCoverage, aligned.outputCoverage);
@@ -944,10 +974,11 @@ function verifySingleRegionMatch(
 	outputItems: CheckpointOutputItem[],
 	outputSlices: string[],
 	checkpoint: CoverageCheckpoint,
+	tokenize: CachedTokenize,
 ): VerificationOutcome {
 	// 1) Check contradictory observations attached to output items.
 	for (const item of outputItems) {
-		const contradiction = checkObservationContradiction(item.observations);
+		const contradiction = checkObservationContradiction(item.observations, tokenize);
 		if (contradiction) {
 			return {
 				ok: false,
@@ -1028,8 +1059,8 @@ function verifySingleRegionMatch(
 		const expectedCaption = sourceExpectedText(source);
 		if (captionItems.length > 0 && expectedCaption !== undefined) {
 			const captionText = captionItems.map(itemText).join('\n');
-			const srcTokens = tokenizeWithSpans(expectedCaption);
-			const capTokens = tokenizeWithSpans(captionText);
+			const srcTokens = tokenize(source.kind, expectedCaption);
+			const capTokens = tokenize(source.kind, captionText);
 			if (srcTokens.length > 0) {
 				const aligned = alignTokens(srcTokens, capTokens);
 				if (aligned.sourceCoverage < 0.35) {
@@ -1134,8 +1165,8 @@ function verifySingleRegionMatch(
 					reason: `Table missing ${srcRows.length - outRows.length} row(s) (expected ${srcRows.length}, got ${outRows.length})`,
 				};
 			}
-			const srcTokens = tokensForComparison(expectedText, 'table');
-			const outTokens = tokensForComparison(combinedOutput, 'table');
+			const srcTokens = tokensForComparison(expectedText, 'table', tokenize);
+			const outTokens = tokensForComparison(combinedOutput, 'table', tokenize);
 			const aligned = alignTokens(srcTokens, outTokens);
 			if (aligned.sourceCoverage < 0.85) {
 				return {
@@ -1247,7 +1278,7 @@ function verifySingleRegionMatch(
 			const matchedOutLineIndices = new Set<number>();
 			let matchedLines = 0;
 			for (const srcLine of srcLines) {
-				const sTok = tokenizeWithSpans(srcLine);
+				const sTok = tokenize(source.kind, srcLine);
 				for (let j = cursor; j < outLines.length; j++) {
 					const oLine = outLines[j] ?? '';
 					if (srcLine.trim() === oLine.trim()) {
@@ -1256,7 +1287,7 @@ function verifySingleRegionMatch(
 						cursor = j + 1;
 						break;
 					}
-					const oTok = tokenizeWithSpans(oLine);
+					const oTok = tokenize(source.kind, oLine);
 					const aligned = alignTokens(sTok, oTok);
 					if (sTok.length > 0 && aligned.sourceCoverage >= 0.85) {
 						matchedLines++;
@@ -1349,8 +1380,8 @@ function verifySingleRegionMatch(
 
 	// Equation text must survive completely, and extra interior symbols cannot pass silently.
 	if (source.kind === 'equation' && expectedText !== undefined) {
-		const srcTokens = tokenizeWithSpans(expectedText);
-		const outTokens = tokenizeWithSpans(combinedOutput);
+		const srcTokens = tokenize(source.kind, expectedText);
+		const outTokens = tokenize(source.kind, combinedOutput);
 		const aligned = alignTokens(srcTokens, outTokens);
 		if (aligned.sourceCoverage < 0.9) {
 			return {
@@ -1422,8 +1453,8 @@ function verifySingleRegionMatch(
 	//    Accept legal reflow, catch even 1-word dropped sentences, reject contradictions,
 	//    and keep missing-evidence regions uncertain.
 	if (expectedText !== undefined) {
-		const srcTokens = tokenizeWithSpans(expectedText);
-		const outTokens = tokenizeWithSpans(combinedOutput);
+		const srcTokens = tokenize(source.kind, expectedText);
+		const outTokens = tokenize(source.kind, combinedOutput);
 		if (srcTokens.length === 0) {
 			return {
 				ok: false,
@@ -1572,7 +1603,7 @@ function verifySingleRegionMatch(
 		it => it.bbox !== undefined && it.bboxMeasured !== false && isValidMeasuredBBox(it.bbox),
 	);
 	const outLines = outputItems.flatMap(itemNonEmptyLines);
-	const outWordCount = tokenizeWithSpans(combinedOutput).length;
+	const outWordCount = tokenize(source.kind, combinedOutput).length;
 
 	if (checkpoint === 'extraction') {
 		if (!hasMeasuredOutputBox) {
@@ -1649,8 +1680,12 @@ function mergeCoverageSpans(spans: ItemCoverageSpan[]): Array<{ start: number; e
 	return merged;
 }
 
-function isSignificantGapText(text: string, kind?: CoverageRegion['kind']): boolean {
-	if (tokenizeWithSpans(text).length === 0) return false;
+function isSignificantGapText(
+	text: string,
+	kind: CoverageRegion['kind'] | undefined,
+	tokenize: CachedTokenize,
+): boolean {
+	if (tokenize(kind ?? 'unknown', text).length === 0) return false;
 	if (kind === 'code' || kind === 'equation') return true;
 	// For prose/heading/caption/footnote/table, ignore pure Markdown formatting delimiters (*, **, >, -).
 	return /[\p{L}\p{N}]/u.test(text);
@@ -1659,11 +1694,12 @@ function isSignificantGapText(text: string, kind?: CoverageRegion['kind']): bool
 function computeUncoveredTextSpans(
 	text: string,
 	spans: ItemCoverageSpan[],
-	kind?: CoverageRegion['kind'],
+	kind: CoverageRegion['kind'] | undefined,
+	tokenize: CachedTokenize,
 ): Array<{ start: number; end: number; text: string }> {
 	if (spans.length === 0) {
 		const trimmed = text.trim();
-		return isSignificantGapText(trimmed, kind)
+		return isSignificantGapText(trimmed, kind, tokenize)
 			? [{ start: 0, end: text.length, text: trimmed }]
 			: [];
 	}
@@ -1673,7 +1709,7 @@ function computeUncoveredTextSpans(
 	for (const seg of merged) {
 		if (seg.start > cursor) {
 			const gapText = text.slice(cursor, seg.start).trim();
-			if (isSignificantGapText(gapText, kind)) {
+			if (isSignificantGapText(gapText, kind, tokenize)) {
 				gaps.push({ start: cursor, end: seg.start, text: gapText });
 			}
 		}
@@ -1681,7 +1717,7 @@ function computeUncoveredTextSpans(
 	}
 	if (cursor < text.length) {
 		const tail = text.slice(cursor).trim();
-		if (isSignificantGapText(tail, kind)) {
+		if (isSignificantGapText(tail, kind, tokenize)) {
 			gaps.push({ start: cursor, end: text.length, text: tail });
 		}
 	}
@@ -1740,16 +1776,17 @@ function checkTextMatchesAssignedSources(
 	text: string,
 	kind: CoverageRegion['kind'],
 	assignedSources: SourceRegionInput[],
+	tokenize: CachedTokenize,
 ): SourceRegionInput[] {
-	const outTokens = tokensForComparison(text, kind);
+	const outTokens = tokensForComparison(text, kind, tokenize);
 	if (outTokens.length === 0) return [];
 
 	for (const src of assignedSources) {
 		if (!kindsCompatible(src.kind, kind)) continue;
 		const srcText = sourceExpectedText(src);
 		if (!srcText) continue;
-		const srcTokens = tokensForComparison(srcText, src.kind);
-		const cmpOutTokens = tokensForComparison(text, src.kind);
+		const srcTokens = tokensForComparison(srcText, src.kind, tokenize);
+		const cmpOutTokens = tokensForComparison(text, src.kind, tokenize);
 		if (srcTokens.length === 0) continue;
 		const aligned = alignTokens(srcTokens, cmpOutTokens);
 		if (aligned.sourceCoverage >= 0.8 && aligned.outputCoverage >= 0.65) {
@@ -1782,7 +1819,7 @@ function checkTextMatchesAssignedSources(
 		}
 		if (chain.length < 2) continue;
 		const chainText = chain.map(s => sourceExpectedText(s) ?? '').join('\n');
-		const chainTokens = tokenizeWithSpans(chainText);
+		const chainTokens = tokenize('text', chainText);
 		if (chainTokens.length === 0) continue;
 		const aligned = alignTokens(chainTokens, outTokens);
 		if (aligned.sourceCoverage >= 0.7 && aligned.outputCoverage >= 0.65) {
@@ -1834,7 +1871,9 @@ export function reconcileCheckpoint(
 	checkpoint: CoverageCheckpoint,
 	inventory: SourceInventoryInput,
 	input: CheckpointInput,
+	diagnostics?: ReconciliationDiagnostics,
 ): CheckpointReconciliationResult {
+	const tokenize = createCachedTokenize(diagnostics);
 	const generatedLocations: Array<{ location: string; role: GeneratedRole }> = [];
 	const contentItems: CheckpointOutputItem[] = [];
 	for (const item of [...input.items].sort((a, b) => a.order - b.order)) {
@@ -1974,7 +2013,7 @@ export function reconcileCheckpoint(
 
 		for (const src of meaningfulSources) {
 			const srcText = sourceExpectedText(src);
-			const srcTokens = srcText ? tokensForComparison(srcText, src.kind) : [];
+			const srcTokens = srcText ? tokensForComparison(srcText, src.kind, tokenize) : [];
 			for (const item of contentItems) {
 				if (item.page !== undefined && item.page !== src.page) continue;
 				if (!kindsCompatible(src.kind, item.kind)) continue;
@@ -1985,7 +2024,7 @@ export function reconcileCheckpoint(
 
 				let textScore = 0;
 				if (srcTokens.length > 0) {
-					const outTokens = tokensForComparison(itemText(item), src.kind);
+					const outTokens = tokensForComparison(itemText(item), src.kind, tokenize);
 					const aligned = alignTokens(srcTokens, outTokens);
 					textScore = (aligned.sourceCoverage + aligned.outputCoverage) / 2;
 				}
@@ -2006,7 +2045,7 @@ export function reconcileCheckpoint(
 			const item = iProps[0]?.item;
 			if (!item || item.kind === 'table') continue;
 			const fullText = itemText(item);
-			const outTokens = tokensForComparison(fullText, item.kind);
+			const outTokens = tokensForComparison(fullText, item.kind, tokenize);
 			const orderedSources = [...iProps].sort((a, b) => a.src.order - b.src.order).map(p => p.src);
 
 			let tokenCursor = 0;
@@ -2021,7 +2060,7 @@ export function reconcileCheckpoint(
 				if (assignedSourceIds.has(src.id)) continue;
 				const srcText = sourceExpectedText(src);
 				if (!srcText || outTokens.length === 0) continue;
-				const sTokens = tokensForComparison(srcText, src.kind);
+				const sTokens = tokensForComparison(srcText, src.kind, tokenize);
 				const win = findSubsequenceWindow(sTokens, outTokens, tokenCursor, outTokens.length, 0.45);
 				if (!win) continue;
 				const startSpan = outTokens[win.spanStartToken];
@@ -2092,7 +2131,7 @@ export function reconcileCheckpoint(
 			}
 
 			if (srcText) {
-				const srcTokens = tokensForComparison(srcText, src.kind);
+				const srcTokens = tokensForComparison(srcText, src.kind, tokenize);
 				let srcCursor = 0;
 				const pieces: Array<{
 					item: CheckpointOutputItem;
@@ -2103,7 +2142,7 @@ export function reconcileCheckpoint(
 				for (const p of exclusiveProps) {
 					if (itemFullyMatched.has(p.item.location)) continue;
 					const outTxt = itemText(p.item);
-					const outTokens = tokensForComparison(outTxt, src.kind);
+					const outTokens = tokensForComparison(outTxt, src.kind, tokenize);
 					if (outTokens.length === 0) continue;
 					const win = findSubsequenceWindow(
 						outTokens,
@@ -2159,8 +2198,8 @@ export function reconcileCheckpoint(
 				continue;
 			}
 			if (srcTxt !== undefined) {
-				const srcTokens = tokensForComparison(srcTxt, prop.src.kind);
-				const outTokens = tokensForComparison(txt, prop.src.kind);
+				const srcTokens = tokensForComparison(srcTxt, prop.src.kind, tokenize);
+				const outTokens = tokensForComparison(txt, prop.src.kind, tokenize);
 				const sliced = matchedOutputSliceRange(srcTokens, txt, outTokens, prop.src.kind);
 				recordMatch(
 					prop.src,
@@ -2214,7 +2253,7 @@ export function reconcileCheckpoint(
 			const firstMember = unassignedMembers[0];
 			if (!firstMember || !kindsCompatible(firstMember.kind, item.kind)) continue;
 			const fullText = itemText(item);
-			const outTokens = tokenizeWithSpans(fullText);
+			const outTokens = tokenize(item.kind, fullText);
 			if (outTokens.length === 0) continue;
 
 			let cursor = 0;
@@ -2228,7 +2267,7 @@ export function reconcileCheckpoint(
 			for (const member of unassignedMembers) {
 				const memberText = sourceExpectedText(member);
 				if (!memberText) continue;
-				const sTokens = tokenizeWithSpans(memberText);
+				const sTokens = tokenize(member.kind, memberText);
 				if (sTokens.length === 0) continue;
 				const win = findSubsequenceWindow(sTokens, outTokens, cursor, outTokens.length, 0.45);
 				if (!win) continue;
@@ -2270,7 +2309,7 @@ export function reconcileCheckpoint(
 	for (const src of meaningfulSources) {
 		if (assignedSourceIds.has(src.id)) continue;
 		const srcText = sourceExpectedText(src);
-		const srcTokens = srcText ? tokensForComparison(srcText, src.kind) : [];
+		const srcTokens = srcText ? tokensForComparison(srcText, src.kind, tokenize) : [];
 
 		let bestItem: CheckpointOutputItem | null = null;
 		let bestScore = -1;
@@ -2301,7 +2340,7 @@ export function reconcileCheckpoint(
 					score += geometryProposesMatch(src.bbox, item.bbox) * 0.15;
 				}
 			} else if (srcTokens.length > 0) {
-				const outTokens = tokensForComparison(itemText(item), src.kind);
+				const outTokens = tokensForComparison(itemText(item), src.kind, tokenize);
 				const aligned = alignTokens(srcTokens, outTokens);
 				if (aligned.sourceCoverage < 0.72 || aligned.outputCoverage < 0.72) continue;
 				score = aligned.sourceCoverage * 0.55 + aligned.outputCoverage * 0.45;
@@ -2325,7 +2364,7 @@ export function reconcileCheckpoint(
 			if (src.kind === 'figure' || srcText === undefined) {
 				recordMatch(src, bestItem, undefined, buildRange(0, txt.length), txt, true);
 			} else {
-				const outTokens = tokensForComparison(txt, src.kind);
+				const outTokens = tokensForComparison(txt, src.kind, tokenize);
 				const sliced = matchedOutputSliceRange(srcTokens, txt, outTokens, src.kind);
 				recordMatch(
 					src,
@@ -2348,7 +2387,7 @@ export function reconcileCheckpoint(
 		if (assignedSourceIds.has(src.id) || src.kind !== 'table') continue;
 		const srcText = sourceExpectedText(src);
 		if (!srcText) continue;
-		const srcTokens = tokensForComparison(srcText, 'table');
+		const srcTokens = tokensForComparison(srcText, 'table', tokenize);
 		if (srcTokens.length === 0) continue;
 
 		let bestItem: CheckpointOutputItem | null = null;
@@ -2358,7 +2397,7 @@ export function reconcileCheckpoint(
 			if ((itemSpans.get(item.location)?.length ?? 0) > 0) continue;
 			if (item.page !== undefined && item.page !== src.page) continue;
 			if (item.kind !== 'table') continue;
-			const outTokens = tokensForComparison(itemText(item), 'table');
+			const outTokens = tokensForComparison(itemText(item), 'table', tokenize);
 			const aligned = alignTokens(srcTokens, outTokens);
 			if (aligned.sourceCoverage < 0.35 && aligned.outputCoverage < 0.35) continue;
 			const score = aligned.sourceCoverage * 0.55 + aligned.outputCoverage * 0.45;
@@ -2388,7 +2427,7 @@ export function reconcileCheckpoint(
 		const srcText = sourceExpectedText(src);
 		const hasSeparateCaptionSource = src.relationships.some(r => r.relation === 'caption');
 		if (!srcText || hasSeparateCaptionSource) continue;
-		const srcTokens = tokenizeWithSpans(srcText);
+		const srcTokens = tokenize(src.kind, srcText);
 		if (srcTokens.length === 0) continue;
 
 		for (const item of contentItems) {
@@ -2397,7 +2436,7 @@ export function reconcileCheckpoint(
 			if (item.page !== undefined && item.page !== src.page) continue;
 			if (item.kind !== 'caption' && item.kind !== 'prose') continue;
 			const txt = itemText(item);
-			const outTokens = tokenizeWithSpans(txt);
+			const outTokens = tokenize(item.kind, txt);
 			if (outTokens.length === 0) continue;
 			const aligned = alignTokens(srcTokens, outTokens);
 			if (aligned.outputCoverage >= 0.75) {
@@ -2423,7 +2462,7 @@ export function reconcileCheckpoint(
 		if (assignedSourceIds.has(src.id) || src.kind === 'table') continue;
 		const srcText = sourceExpectedText(src);
 		if (!srcText) continue;
-		const srcTokens = tokensForComparison(srcText, src.kind);
+		const srcTokens = tokensForComparison(srcText, src.kind, tokenize);
 		if (srcTokens.length === 0) continue;
 
 		let srcCursor = sourceMatchedTokenEnd.get(src.id) ?? 0;
@@ -2436,7 +2475,7 @@ export function reconcileCheckpoint(
 
 			const fullText = itemText(item);
 			const existingSpans = itemSpans.get(item.location) ?? [];
-			const freeGaps = computeUncoveredTextSpans(fullText, existingSpans);
+			const freeGaps = computeUncoveredTextSpans(fullText, existingSpans, undefined, tokenize);
 			if (freeGaps.length === 0) continue;
 
 			const remainingSrcTokens = srcTokens.slice(srcCursor);
@@ -2444,7 +2483,7 @@ export function reconcileCheckpoint(
 
 			for (const gap of freeGaps) {
 				const gapText = fullText.slice(gap.start, gap.end);
-				const gapTokens = tokensForComparison(gapText, src.kind);
+				const gapTokens = tokensForComparison(gapText, src.kind, tokenize);
 				if (gapTokens.length === 0) continue;
 
 				// Case A: Most of `remainingSrcTokens` fits inside a window of `gapTokens` (many-to-one or block+tail).
@@ -2620,6 +2659,7 @@ export function reconcileCheckpoint(
 				assignment.outputItems,
 				assignment.outputSlices,
 				checkpoint,
+				tokenize,
 			);
 			if (verified.ok) {
 				disposition =
@@ -2900,7 +2940,12 @@ export function reconcileCheckpoint(
 				continue;
 			}
 
-			const dupSources = checkTextMatchesAssignedSources(fullText, item.kind, assignedSourcesList);
+			const dupSources = checkTextMatchesAssignedSources(
+				fullText,
+				item.kind,
+				assignedSourcesList,
+				tokenize,
+			);
 			if (dupSources.length > 0) {
 				const reason = `duplicate: output at ${item.location} duplicates ${dupSources.map(s => s.id).join(', ')}`;
 				const candPage =
@@ -2946,7 +2991,7 @@ export function reconcileCheckpoint(
 			}
 		} else if (!itemFullyMatched.has(item.location)) {
 			// Check uncovered spans on EVERY partially-covered output item (including 1-to-1 items with appended/prepended text!).
-			const uncoveredGaps = computeUncoveredTextSpans(fullText, spans, item.kind);
+			const uncoveredGaps = computeUncoveredTextSpans(fullText, spans, item.kind, tokenize);
 			for (const gap of uncoveredGaps) {
 				const candPage = inferCandidatePage(
 					item,
@@ -2958,6 +3003,7 @@ export function reconcileCheckpoint(
 					gap.text,
 					item.kind,
 					assignedSourcesList,
+					tokenize,
 				);
 				if (dupSources.length > 0) {
 					const reason = `duplicate: extra slice "${gap.text.slice(0, 60)}" in ${item.location} duplicates ${dupSources.map(s => s.id).join(', ')}`;
@@ -3599,16 +3645,18 @@ export function transformationInputFromWorkspace(
 /**
  * Convert a `CheckpointReconciliationResult` into schema-validated `CoveragePage` records
  * (symmetrizing cross-page `continues-from` / `caption-for` links and contributor digests)
- * and persist them atomically via `writeCoveragePage`.
+ * and persist them atomically via `writeCoveragePages`.
  */
-export function persistReconciliationPages(options: {
+type PersistReconciliationPagesOptions = {
 	bookDir: string;
 	manifest: CoverageManifest;
 	result: CheckpointReconciliationResult;
 	printedLabels?: Record<number, string>;
 	pageContentDigests?: ReadonlyMap<number, string>;
 	priorPages?: readonly CoveragePage[];
-}): CoveragePage[] {
+};
+
+function reconciliationPagesFromResult(options: PersistReconciliationPagesOptions): CoveragePage[] {
 	const selectedSet = new Set(options.manifest.selectedPages);
 	const regionsByPage = new Map<number, ReconciledRegion[]>();
 	const clonedRegionById = new Map<string, ReconciledRegion>();
@@ -3741,10 +3789,16 @@ export function persistReconciliationPages(options: {
 			outputFindings: freshFindings,
 		});
 
-		writeCoveragePage(options.bookDir, options.manifest, record);
 		written.push(record);
 	}
+	return written;
+}
 
+export function persistReconciliationPages(
+	options: PersistReconciliationPagesOptions,
+): CoveragePage[] {
+	const written = reconciliationPagesFromResult(options);
+	writeCoveragePages(options.bookDir, options.manifest, written);
 	return written;
 }
 

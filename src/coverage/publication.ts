@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { loadAllPageDocuments, readBookManifest } from '../markdown/page-serializer.ts';
 import type { BookManifest, PageDocument } from '../types/domain.ts';
 import { refreshWorkspaceEvidenceFromSource } from './evidence.ts';
@@ -9,6 +11,7 @@ import {
 	evaluatePublicationPolicy,
 	type PublicationPolicyEvaluation,
 } from './report.ts';
+import { fingerprintPdf } from './store.ts';
 
 export type EpubPublicationArtifact = {
 	buffer: Uint8Array | Buffer;
@@ -24,12 +27,21 @@ export type RenderEpubPublicationArtifact = (input: {
 	pages: readonly PageDocument[];
 }) => Promise<EpubPublicationArtifact>;
 
+export type EpubPublicationPhase = 'epubRender' | 'packagedEpubVerification';
+export type EpubPublicationPhaseTimingObserver = (
+	phase: EpubPublicationPhase,
+	durationMs: number,
+	verifiedPageCount?: number,
+) => void;
+
 export type DecideEpubPublicationOptions = {
 	bookDir: string;
 	allowUnreviewed: boolean;
 	draft: boolean;
 	fallbackAvailable?: boolean;
 	inventory?: SourceInventoryInput;
+	/** Optional timing observer for profiling the render and mandatory package-verification phases. */
+	onPhaseTiming?: EpubPublicationPhaseTimingObserver;
 	renderArtifact: RenderEpubPublicationArtifact;
 };
 
@@ -79,6 +91,18 @@ export function assertEpubPublicationResult(
 
 async function prepareWorkspaceInspection(bookDir: string): Promise<WorkspaceCoverageInspection> {
 	const initialCoverage = inspectWorkspaceCoverage(bookDir);
+	if (initialCoverage.status === 'current' && !initialCoverage.unverified) {
+		const sourcePdf = readBookManifest(bookDir).sourcePdf;
+		if (existsSync(sourcePdf)) {
+			try {
+				if ((await fingerprintPdf(sourcePdf)) === initialCoverage.manifest.pdfSha256) {
+					return initialCoverage;
+				}
+			} catch {
+				// Fall through to the full refresh path so it can return its existing source error.
+			}
+		}
+	}
 	const needsCanonicalInventoryMigration =
 		initialCoverage.status === 'damaged' &&
 		initialCoverage.details.startsWith('Canonical source inventory is ');
@@ -105,20 +129,42 @@ async function evaluateArtifact(
 	if (inspection.status === 'current' && !options.inventory && !inspection.inventory) {
 		throw new Error('Cannot verify publication without the canonical source inventory.');
 	}
-	const packagedVerification =
-		inspection.status === 'legacy'
-			? await parsePackagedEpub(artifact.buffer, { expectedAssets: artifact.expectedAssets })
-			: await verifyPackagedEpub({
-					epub: artifact.buffer,
-					inventory:
-						options.inventory ??
-						(inspection.status === 'current' && inspection.inventory
-							? inspection.inventory
-							: { selectedPages: [], regions: [] }),
-					expectedAssets: artifact.expectedAssets,
-					workspacePages: pages,
-					fallbackTitle: manifest.title,
-				});
+	const packageVerificationStart = performance.now();
+	let packagedVerification:
+		| Awaited<ReturnType<typeof parsePackagedEpub>>
+		| Awaited<ReturnType<typeof verifyPackagedEpub>>;
+	let verifiedPageCount = 0;
+	try {
+		packagedVerification =
+			inspection.status === 'legacy'
+				? await parsePackagedEpub(artifact.buffer, { expectedAssets: artifact.expectedAssets })
+				: await verifyPackagedEpub({
+						epub: artifact.buffer,
+						inventory:
+							options.inventory ??
+							(inspection.status === 'current' && inspection.inventory
+								? inspection.inventory
+								: { selectedPages: [], regions: [] }),
+						expectedAssets: artifact.expectedAssets,
+						workspacePages: pages,
+						fallbackTitle: manifest.title,
+					});
+		const verificationInventory =
+			options.inventory ?? (inspection.status === 'current' ? inspection.inventory : undefined);
+		const findingCount =
+			'verified' in packagedVerification
+				? (packagedVerification.verified?.findings.length ?? 0)
+				: 0;
+		if (packagedVerification.packageStatus === 'valid' && findingCount === 0) {
+			verifiedPageCount = verificationInventory?.selectedPages.length ?? 0;
+		}
+	} finally {
+		options.onPhaseTiming?.(
+			'packagedEpubVerification',
+			performance.now() - packageVerificationStart,
+			verifiedPageCount,
+		);
+	}
 
 	return evaluatePublicationPolicy({
 		inspection,
@@ -142,7 +188,15 @@ export async function decideEpubPublication(
 	if (pages.length === 0) {
 		throw new Error(`No page Markdown files found in ${options.bookDir}/pages`);
 	}
-	let artifact = await options.renderArtifact({
+	const render = async (input: Parameters<RenderEpubPublicationArtifact>[0]) => {
+		const renderStart = performance.now();
+		try {
+			return await options.renderArtifact(input);
+		} finally {
+			options.onPhaseTiming?.('epubRender', performance.now() - renderStart);
+		}
+	};
+	let artifact = await render({
 		inspection: coverage,
 		draftNotices: [],
 		manifest,
@@ -158,7 +212,7 @@ export async function decideEpubPublication(
 	);
 
 	if (evaluation.allowed && evaluation.isDraft && evaluation.draftNotices.length > 0) {
-		artifact = await options.renderArtifact({
+		artifact = await render({
 			inspection: coverage,
 			draftNotices: evaluation.draftNotices,
 			manifest,
