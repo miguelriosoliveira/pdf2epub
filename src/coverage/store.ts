@@ -16,6 +16,8 @@ import {
 	CoverageManifestSchema,
 	type CoveragePage,
 	CoveragePageSchema,
+	type CoverageSnapshot,
+	CoverageSnapshotSchema,
 	type SourceInventoryInput,
 	type StoredSourceInventory,
 	StoredSourceInventorySchema,
@@ -38,7 +40,10 @@ export async function fingerprintPdf(path: string): Promise<string> {
 }
 
 export function manifestFingerprint(manifest: CoverageManifest): string {
-	return fingerprint(JSON.stringify(CoverageManifestSchema.parse(manifest)));
+	// A storage migration must preserve inventory, workspace-state and page fingerprints.
+	const parsed = CoverageManifestSchema.parse(manifest);
+	delete parsed.pageStorage;
+	return fingerprint(JSON.stringify(parsed));
 }
 
 function pagePath(bookDir: string, page: number): string {
@@ -47,13 +52,17 @@ function pagePath(bookDir: string, page: number): string {
 
 function writeJson(
 	path: string,
-	data: CoverageManifest | CoveragePage | StoredSourceInventory,
+	data: CoverageManifest | CoveragePage | CoverageSnapshot | StoredSourceInventory,
 ): void {
 	const target = resolveFilePath(path);
 	const temporary = resolveWorkspacePath(dirname(target), `.${randomUUID()}.tmp`);
 	let cleanupNeeded = true;
 	try {
-		writeFileSync(temporary, `${JSON.stringify(data, null, '\t')}\n`, { flag: 'wx' });
+		writeFileSync(
+			temporary,
+			`${JSON.stringify(data, null, 'pages' in data ? undefined : '\t')}\n`,
+			{ flag: 'wx' },
+		);
 		renameSync(temporary, target);
 		cleanupNeeded = false;
 	} finally {
@@ -90,6 +99,14 @@ export function initializeCoverage(bookDir: string, manifest: CoverageManifest):
 	const existing = readJson(path, CoverageManifestSchema);
 	if (existing.status === 'unverified' && existing.reason === 'invalid') {
 		throw new Error('Cannot replace an invalid or unsupported coverage manifest');
+	}
+	// Never switch a migrated workspace back to superseded individual records.
+	if (
+		existing.status === 'current'
+			? existing.data.pageStorage
+			: existsSync(resolveWorkspacePath(bookDir, MARKER))
+	) {
+		parsed.pageStorage = 'snapshot-v1';
 	}
 	mkdirSync(directory, { recursive: true });
 	writeFileSync(resolveWorkspacePath(bookDir, MARKER), '', { flag: 'a' });
@@ -152,32 +169,54 @@ export function readCoverageManifest(
 	return result;
 }
 
-function matchesSelection(record: CoveragePage, manifest: CoverageManifest): boolean {
-	const selected = new Set(manifest.selectedPages);
+function matchesSelection(record: CoveragePage, selected: ReadonlySet<number>): boolean {
 	return record.contributors.every(c => selected.has(c.page));
 }
 
-function validatedCoveragePages(
+function readSnapshot(
 	bookDir: string,
-	manifest: CoverageManifest,
-	pages: readonly CoveragePage[],
-): CoveragePage[] {
-	const parsedPages = pages.map(page => CoveragePageSchema.parse(page));
-	if (parsedPages.length === 0) return parsedPages;
-	const stored = readCoverageManifest(bookDir, manifest);
-	if (stored.status !== 'current') {
-		throw new Error('Cannot write coverage for an absent or mismatched manifest');
+	manifestSha256: string,
+	selected: ReadonlySet<number>,
+): Evidence<Map<number, CoveragePage>> {
+	const result = readJson(
+		resolveWorkspacePath(bookDir, 'coverage', 'pages.json'),
+		CoverageSnapshotSchema,
+	);
+	if (result.status !== 'current') return result;
+	if (result.data.manifestSha256 !== manifestSha256) {
+		return { status: 'unverified', reason: 'stale' };
 	}
-	const currentManifestFingerprint = manifestFingerprint(stored.data);
-	for (const page of parsedPages) {
-		if (page.manifestSha256 !== currentManifestFingerprint) {
+	const records = new Map<number, CoveragePage>();
+	for (const record of result.data.pages) {
+		if (record.manifestSha256 !== manifestSha256) return { status: 'unverified', reason: 'stale' };
+		if (records.has(record.page) || !matchesSelection(record, selected)) {
+			return { status: 'unverified', reason: 'invalid' };
+		}
+		records.set(record.page, record);
+	}
+	// The page schema requires every page to contribute to itself.
+	if (records.size !== selected.size) return { status: 'unverified', reason: 'invalid' };
+	return { status: 'current', data: records };
+}
+
+function validatedCoveragePages(
+	pages: readonly CoveragePage[],
+	manifestSha256: string,
+	selected: ReadonlySet<number>,
+): Map<number, CoveragePage> {
+	const records = new Map<number, CoveragePage>();
+	for (const input of pages) {
+		const page = CoveragePageSchema.parse(input);
+		if (page.manifestSha256 !== manifestSha256) {
 			throw new Error('Cannot write coverage for an absent or mismatched manifest');
 		}
-		if (!matchesSelection(page, stored.data)) {
+		if (!matchesSelection(page, selected)) {
 			throw new Error('Coverage references an unselected page');
 		}
+		if (records.has(page.page)) throw new Error('Duplicate coverage page');
+		records.set(page.page, page);
 	}
-	return parsedPages;
+	return records;
 }
 
 export function writeCoveragePage(
@@ -188,14 +227,100 @@ export function writeCoveragePage(
 	writeCoveragePages(bookDir, manifest, [page]);
 }
 
-/** Validate a set against one manifest snapshot, then atomically replace each page record. */
+/** A complete multi-page batch migrates the workspace. Publish the selector last. */
 export function writeCoveragePages(
 	bookDir: string,
 	manifest: CoverageManifest,
 	pages: readonly CoveragePage[],
-): void {
-	const parsedPages = validatedCoveragePages(bookDir, manifest, pages);
-	for (const page of parsedPages) writeJson(pagePath(bookDir, page.page), page);
+): CoveragePage[] {
+	if (!pages.length) return [];
+	const stored = readCoverageManifest(bookDir, manifest);
+	if (stored.status !== 'current') {
+		throw new Error('Cannot write coverage for an absent or mismatched manifest');
+	}
+	const manifestSha256 = manifestFingerprint(stored.data);
+	const selected = new Set(stored.data.selectedPages);
+	const records = validatedCoveragePages(pages, manifestSha256, selected);
+	const parsed = [...records.values()];
+	const complete = records.size === selected.size;
+	if (!stored.data.pageStorage && (!complete || selected.size === 1)) {
+		for (const page of parsed) writeJson(pagePath(bookDir, page.page), page);
+		return parsed;
+	}
+	if (!complete) {
+		const prior = readSnapshot(bookDir, manifestSha256, selected);
+		if (prior.status !== 'current') {
+			throw new Error(`Cannot update ${prior.reason} coverage snapshot`);
+		}
+		for (const [page, record] of prior.data) {
+			if (!records.has(page)) records.set(page, record);
+		}
+	}
+	writeJson(resolveWorkspacePath(bookDir, 'coverage', 'pages.json'), {
+		version: 1,
+		manifestSha256,
+		pages: [...records.values()].sort((a, b) => a.page - b.page),
+	});
+	if (!stored.data.pageStorage) {
+		writeJson(resolveWorkspacePath(bookDir, 'coverage', 'manifest.json'), {
+			...stored.data,
+			pageStorage: 'snapshot-v1',
+		});
+	}
+	return parsed;
+}
+
+function readIndividualPage(
+	bookDir: string,
+	page: number,
+	manifestSha256: string,
+	selected: ReadonlySet<number>,
+): Evidence<CoveragePage> {
+	const result = readJson(pagePath(bookDir, page), CoveragePageSchema);
+	if (result.status !== 'current') return result;
+	if (result.data.page !== page || !matchesSelection(result.data, selected)) {
+		return { status: 'unverified', reason: 'invalid' };
+	}
+	if (result.data.manifestSha256 !== manifestSha256) {
+		return { status: 'unverified', reason: 'stale' };
+	}
+	return result;
+}
+
+/** Read one manifest and snapshot per operation. Only edit reconciliation may omit content checks. */
+export function openCoveragePages(
+	bookDir: string,
+	manifest: CoverageManifest,
+	currentContent: ReadonlyMap<number, string> | 'reconcile',
+): (page: number) => Evidence<CoveragePage> {
+	const stored = readCoverageManifest(bookDir, manifest);
+	if (stored.status === 'unverified') return () => stored;
+	const selected = new Set(stored.data.selectedPages);
+	const manifestSha256 = manifestFingerprint(stored.data);
+	const snapshot = stored.data.pageStorage
+		? readSnapshot(bookDir, manifestSha256, selected)
+		: undefined;
+	return page => {
+		if (!selected.has(page)) return { status: 'unverified', reason: 'invalid' };
+		if (snapshot?.status === 'unverified') return snapshot;
+		let record: CoveragePage;
+		if (snapshot) {
+			const entry = snapshot.data.get(page);
+			if (!entry) return { status: 'unverified', reason: 'invalid' };
+			record = entry;
+		} else {
+			const result = readIndividualPage(bookDir, page, manifestSha256, selected);
+			if (result.status !== 'current') return result;
+			record = result.data;
+		}
+		if (
+			currentContent !== 'reconcile' &&
+			record.contributors.some(c => currentContent.get(c.page) !== c.contentSha256)
+		) {
+			return { status: 'unverified', reason: 'stale' };
+		}
+		return { status: 'current', data: record };
+	};
 }
 
 /** Supply fresh content digests for this page and any dependencies. Unrelated entries are ignored. */
@@ -205,19 +330,5 @@ export function readCoveragePage(
 	page: number,
 	currentContent: ReadonlyMap<number, string>,
 ): Evidence<CoveragePage> {
-	const stored = readCoverageManifest(bookDir, manifest);
-	if (stored.status === 'unverified') return stored;
-	if (!stored.data.selectedPages.includes(page)) return { status: 'unverified', reason: 'invalid' };
-	const result = readJson(pagePath(bookDir, page), CoveragePageSchema);
-	if (result.status === 'unverified') return result;
-	const record = result.data;
-	if (record.page !== page) return { status: 'unverified', reason: 'invalid' };
-	if (record.manifestSha256 !== manifestFingerprint(stored.data)) {
-		return { status: 'unverified', reason: 'stale' };
-	}
-	if (!matchesSelection(record, stored.data)) return { status: 'unverified', reason: 'invalid' };
-	if (record.contributors.some(c => currentContent.get(c.page) !== c.contentSha256)) {
-		return { status: 'unverified', reason: 'stale' };
-	}
-	return result;
+	return openCoveragePages(bookDir, manifest, currentContent)(page);
 }

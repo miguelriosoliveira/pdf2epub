@@ -39,7 +39,7 @@ import {
 	type LocalStrategyExecutor,
 	selectDefaultStrategies,
 } from './recovery.ts';
-import { fingerprintPdf, readCoveragePage, writeSourceInventory } from './store.ts';
+import { fingerprintPdf, openCoveragePages, writeSourceInventory } from './store.ts';
 
 const recoveredMarkdown = createBookMarkdown();
 
@@ -82,8 +82,9 @@ function readExistingManifest(bookDir: string): CoverageManifest {
 function readCurrentCoveragePages(bookDir: string, manifest: CoverageManifest): CoveragePage[] {
 	const digests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
 	const pages: CoveragePage[] = [];
+	const readPage = openCoveragePages(bookDir, manifest, digests);
 	for (const page of manifest.selectedPages) {
-		const stored = readCoveragePage(bookDir, manifest, page, digests);
+		const stored = readPage(page);
 		if (stored.status === 'current') pages.push(stored.data);
 	}
 	return pages;
@@ -325,7 +326,8 @@ async function prepareEvidenceRefresh(
 		}
 	}
 
-	const inspection = inspectWorkspaceCoverage(bookDir);
+	const inspection =
+		initialInspection.status === 'legacy' ? inspectWorkspaceCoverage(bookDir) : initialInspection;
 	const manifest =
 		inspection.status === 'current' ? inspection.manifest : readExistingManifest(bookDir);
 	return { ok: true, inspection, manifest };

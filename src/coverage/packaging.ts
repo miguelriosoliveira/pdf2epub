@@ -126,11 +126,34 @@ function escapeRegExp(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
 
-function getAttr(attrs: string, name: string): string | undefined {
-	const m = new RegExp(
-		String.raw`(?:^|\s)${escapeRegExp(name)}\s*=\s*(?:"([^"]*)"|'([^']*)')`,
-		'i',
-	).exec(attrs);
+type AttributeName =
+	| 'alt'
+	| 'class'
+	| 'data-coverage-notice'
+	| 'data-pdf2epub-generated'
+	| 'epub:type'
+	| 'full-path'
+	| 'href'
+	| 'id'
+	| 'idref'
+	| 'media-type'
+	| 'properties'
+	| 'src';
+
+// Only fixed attribute names are cached. The patterns have no mutable match position.
+const attributePatterns = new Map<AttributeName, RegExp>();
+
+function getAttr(attrs: string, name: AttributeName): string | undefined {
+	if (!attrs.includes('=')) return undefined;
+	let pattern = attributePatterns.get(name);
+	if (!pattern) {
+		pattern = new RegExp(
+			String.raw`(?:^|\s)${escapeRegExp(name)}\s*=\s*(?:"([^"]*)"|'([^']*)')`,
+			'i',
+		);
+		attributePatterns.set(name, pattern);
+	}
+	const m = pattern.exec(attrs);
 	const raw = m?.[1] ?? m?.[2];
 	return raw !== undefined ? decodeHtmlEntities(raw).trim() : undefined;
 }
@@ -293,7 +316,7 @@ const PRIVATE_LEAK_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
 	{ label: 'coverage evidence metadata', re: /\bpdfSha256\b|\bmanifestSha256\b/ },
 	{
 		label: 'coverage store path',
-		re: /\bcoverage\/(?:manifest|report|workspace-state|page-\d+)\.json\b/i,
+		re: /\bcoverage\/(?:manifest|report|workspace-state|source-inventory|pages|page-\d+)\.json\b/i,
 	},
 ];
 
