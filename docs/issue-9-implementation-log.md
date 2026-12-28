@@ -45,3 +45,8 @@
   whole region. These are string comparisons, not false-alarm classifications:
   output order, image fallbacks, and publication still require inspection.
   The report contains 91 transformation and 91 packaging output findings.
+- Repeated the Vision diagnostic on commit `20ab38d` using the 50-page PDF,
+  outside the sandbox. The new workspace is `.cache/issue-71/pair-OtzE9j`;
+  aggregate data is `.cache/issue-71/vision-20ab38d.json`. It again reported
+  72 OCR flags, 182 output finding records, and draft-only publication. These
+  are raw findings and do not yet establish false-investigation rates.
