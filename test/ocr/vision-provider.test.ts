@@ -1,10 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { processOcrPagesToDocuments } from '../../src/nlp/index.ts';
 import { resolveOcrBatchSize, VisionOcrProvider } from '../../src/ocr/vision-provider.ts';
 import { writeOcrPagesToWorkspace } from '../../src/pipeline/scan-writer.ts';
+import { CTCI_PDF_PATH, runCtciTests } from '../support/ctci-fixture.ts';
 import { createTempDir } from '../support/temporary-directory.ts';
 
 function paethPredictor(a: number, b: number, c: number): number {
@@ -280,12 +281,12 @@ describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs
 });
 
 describe('Apple Vision rendering and batching', () => {
-	it.skipIf(process.platform !== 'darwin' || !existsSync(join(process.cwd(), 'test/ctci.pdf')))(
+	it.skipIf(!runCtciTests)(
 		'trims a graph to its ink bounds and applies equal pixel margins',
 		async () => {
 			const imagePath = join(createTempDir(), 'tight-graph.png');
 			await new VisionOcrProvider().renderPageImage({
-				pdfPath: join(process.cwd(), 'test/ctci.pdf'),
+				pdfPath: CTCI_PDF_PATH,
 				page: 51,
 				outputPath: imagePath,
 				dpi: 160,
@@ -300,12 +301,12 @@ describe('Apple Vision rendering and batching', () => {
 		30_000,
 	);
 
-	it.skipIf(process.platform !== 'darwin' || !existsSync(join(process.cwd(), 'test/ctci.pdf')))(
+	it.skipIf(!runCtciTests)(
 		'keeps the neighboring caption and paragraph outside the graph crop',
 		async () => {
 			const imagePath = join(createTempDir(), 'captioned-graph.png');
 			await new VisionOcrProvider().renderPageImage({
-				pdfPath: join(process.cwd(), 'test/ctci.pdf'),
+				pdfPath: CTCI_PDF_PATH,
 				page: 54,
 				outputPath: imagePath,
 				dpi: 220,

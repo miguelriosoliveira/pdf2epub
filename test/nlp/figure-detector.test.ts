@@ -1,10 +1,9 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { detectGraphFigureRegions, detectInkFigureRegions } from '../../src/nlp/figure-detector.ts';
 import { processOcrPagesToDocuments } from '../../src/nlp/index.ts';
 import { VisionOcrProvider } from '../../src/ocr/vision-provider.ts';
 import type { NormalizedBBox, OcrLine, OcrPageResult } from '../../src/types/domain.ts';
+import { CTCI_PDF_PATH, runCtciTests } from '../support/ctci-fixture.ts';
 
 describe('graph figure regions', () => {
 	it('bounds graph-label contents without rejecting ordinary whitespace', () => {
@@ -228,11 +227,11 @@ describe('drawings found by the OCR helper', () => {
 		expect(blocks.some(block => block.text.includes('The following map'))).toBe(true);
 	});
 
-	it.skipIf(process.platform !== 'darwin' || !existsSync(join(process.cwd(), 'test/ctci.pdf')))(
+	it.skipIf(!runCtciTests)(
 		'finds the flowcharts on pages 42 and 43 and the tree on page 57, but not the table or code',
 		async () => {
 			const result = await new VisionOcrProvider().recognizePages({
-				pdfPath: join(process.cwd(), 'test/ctci.pdf'),
+				pdfPath: CTCI_PDF_PATH,
 				pages: [42, 43, 55, 57, 58],
 				dpi: 220,
 				language: 'en',
