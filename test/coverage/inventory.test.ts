@@ -140,6 +140,44 @@ describe('independent source-region inventory (01.03)', () => {
 		}
 	});
 
+	it('keeps a section reference in a page footer as ordinary prose', async () => {
+		const pdf = makeSyntheticPdf([
+			{
+				commands: [
+					'BT /F 10 Tf 0 Tr 20 300 Td (The procedure continues on the next page.) Tj ET',
+					'BT /F 10 Tf 0 Tr 20 18 Td (Section 12) Tj ET',
+				],
+			},
+		]);
+		const inventory = await buildSourceInventory(pdf);
+		const page = inventory.pages[0];
+		expect(page?.status).toBe('ok');
+		if (page?.status !== 'ok') throw new Error('Expected inspected page');
+		expect(
+			page.regions.find(region => region.lines.some(line => line.nativeText === 'Section 12'))
+				?.kind,
+		).toBe('prose');
+	});
+
+	it('does not turn a repeated section running header into a heading on every page', async () => {
+		const pdf = makeSyntheticPdf(
+			['A first paragraph.', 'A second paragraph.'].map(text => ({
+				commands: [
+					'BT /F 10 Tf 0 Tr 20 382 Td (Section 12) Tj ET',
+					`BT /F 10 Tf 0 Tr 20 300 Td (${text}) Tj ET`,
+				],
+			})),
+		);
+		const inventory = await buildSourceInventory(pdf);
+		for (const page of inventory.pages) {
+			if (page.status !== 'ok') throw new Error('Expected inspected page');
+			expect(
+				page.regions.find(region => region.lines.some(line => line.nativeText === 'Section 12'))
+					?.kind,
+			).not.toBe('heading');
+		}
+	});
+
 	it('reports section headings classified as prose in the 50-page notes benchmark', async () => {
 		const inventory = await buildSourceInventory(generateNotesPdf(50));
 		const annotations = Object.entries(notesBenchmarkReference(50)).map(([id, source]) => ({
