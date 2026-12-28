@@ -6,15 +6,16 @@ import type { OcrProvider, RenderPageImageOptions } from '../../src/ocr/provider
 import { VisionOcrProvider } from '../../src/ocr/vision-provider.ts';
 import { writeOcrPagesToWorkspace } from '../../src/pipeline/scan-writer.ts';
 import type { OcrPageResult } from '../../src/types/domain.ts';
+import { CTCI_PDF_PATH, runCtciTests } from '../support/ctci-fixture.ts';
 import { createTempDir } from '../support/temporary-directory.ts';
 
 describe('legacy scan workspace', () => {
-	it.skipIf(process.platform !== 'darwin' || !existsSync(join(process.cwd(), 'test/ctci.pdf')))(
+	it.skipIf(!runCtciTests)(
 		'reconstructs code comparisons, tables, and code blocks from the sample PDF',
 		async () => {
 			const pages = [51, 55, 57, 58];
 			const result = await new VisionOcrProvider().recognizePages({
-				pdfPath: join(process.cwd(), 'test/ctci.pdf'),
+				pdfPath: CTCI_PDF_PATH,
 				pages,
 				dpi: 220,
 				language: 'en',

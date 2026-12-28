@@ -107,7 +107,7 @@ export class VisionOcrProvider implements OcrProvider {
 		for (let i = 0; i < targetPages.length; i += batchSize) {
 			const slice = targetPages.slice(i, i + batchSize);
 			const pagesSpec = slice.join(',');
-			const { stdout } = await execFileAsync(
+			const { stdout, stderr } = await execFileAsync(
 				bin,
 				['ocr', '--pdf', resolvedPdf, '--pages', pagesSpec, '--lang', lang, '--dpi', dpi],
 				{
@@ -115,6 +115,13 @@ export class VisionOcrProvider implements OcrProvider {
 				},
 			);
 			const batchResult = OcrBatchOutputSchema.parse(JSON.parse(stdout));
+			const returnedPages = new Set(batchResult.pages.map(page => page.page));
+			const missingPages = [...new Set(slice)].filter(page => !returnedPages.has(page));
+			if (missingPages.length > 0) {
+				const message = `Apple Vision OCR returned no result for page(s) ${missingPages.join(', ')}`;
+				const diagnostic = stderr.trim();
+				throw new Error(diagnostic ? `${message}:\n${diagnostic}` : `${message}.`);
+			}
 			collectedPages.push(...batchResult.pages);
 			options.onPageProgress?.(collectedPages.length, targetPages.length);
 		}
