@@ -7,6 +7,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,6 +16,7 @@ import {
 	type CheckpointInput,
 	type CheckpointOutputItem,
 	parseTransformationMarkdown,
+	persistReconciliationPages,
 	type SourceInventoryInput,
 	type SourceRegionInput,
 } from '../src/coverage/matcher.ts';
@@ -34,25 +36,16 @@ import {
 	verifyRenderBuffersBounded,
 } from '../src/coverage/metrics.ts';
 import { verifyPackagedEpub } from '../src/coverage/packaging.ts';
-import {
-	COVERAGE_VERIFIER_VERSION,
-	computePageContentDigest,
-	ENGINE_CAPABILITIES,
-} from '../src/coverage/provenance.ts';
+import { COVERAGE_VERIFIER_VERSION, ENGINE_CAPABILITIES } from '../src/coverage/provenance.ts';
 import { coordinateLocalRecovery } from '../src/coverage/recovery.ts';
-import {
-	fingerprint,
-	initializeCoverage,
-	manifestFingerprint,
-	writeCoveragePage,
-	writeSourceInventory,
-} from '../src/coverage/store.ts';
+import { fingerprint, initializeCoverage, writeSourceInventory } from '../src/coverage/store.ts';
 import { reconcileAndVerifyCheckpoints } from '../src/coverage/verifiers.ts';
 import { buildEpubFromWorkspace } from '../src/epub/builder.ts';
 import { writeBookManifest, writePageFile } from '../src/markdown/page-serializer.ts';
 import type { PageDocument } from '../src/types/domain.ts';
 import { type Block, type Sample, scenarios } from '../test/fixtures/coverage/cases.ts';
 import { controlRun, exercise } from '../test/fixtures/coverage/checkpoints.ts';
+import { generateNotesPdf } from '../test/fixtures/coverage/generate.ts';
 import {
 	type Book,
 	reference,
@@ -118,6 +111,43 @@ export function fixtureSourceInventory(book: Book): SourceInventoryInput {
 	}
 
 	return { selectedPages: [...pages].sort((a, b) => a - b), regions };
+}
+
+function sourceInventoryFromDocument(
+	document: Awaited<ReturnType<typeof buildSourceInventory>>,
+): SourceInventoryInput {
+	const pageFailures = document.pages.flatMap(page =>
+		page.status === 'error' ? [{ page: page.page, reason: page.error }] : [],
+	);
+	return {
+		selectedPages: document.selectedPages,
+		regions: document.pages.flatMap(page =>
+			page.status === 'ok'
+				? page.regions.map(region => ({
+						id: region.id,
+						page: region.page,
+						order: region.order,
+						kind: region.kind,
+						bbox: region.bbox,
+						column: region.column,
+						lines: region.lines.map(line => ({
+							bbox: line.bbox,
+							...(line.nativeText !== undefined ? { nativeText: line.nativeText } : {}),
+							...(line.leadingSpaces !== undefined ? { leadingSpaces: line.leadingSpaces } : {}),
+							...(line.fontSize !== undefined ? { fontSize: line.fontSize } : {}),
+						})),
+						marks: region.marks.map(mark => ({ kind: mark.kind, bbox: mark.bbox })),
+						relationships: region.relationships.map(relationship => ({
+							relation: relationship.relation,
+							targetPage: relationship.targetPage,
+							targetRegionId: relationship.targetRegionId,
+						})),
+						ambiguous: region.ambiguous,
+					}))
+				: [],
+		),
+		...(pageFailures.length > 0 ? { pageFailures } : {}),
+	};
 }
 
 export function extractionInputFromSample(sample: Sample): CheckpointInput {
@@ -191,6 +221,7 @@ export function exclusionsFromSample(sample: Sample): NonNullable<CheckpointInpu
 
 export async function runOfflineQualification(options?: {
 	iterations?: number;
+	warmupIterations?: number;
 }): Promise<CoverageQualificationReport> {
 	const env = collectQualificationEnvironment({
 		pdf2epubVersion: readPackageVersion(),
@@ -272,10 +303,8 @@ export async function runOfflineQualification(options?: {
 	});
 
 	// 6) Resource overhead comparison: identical `notes.pdf` workspace conversion/build (verification OFF vs ON)
-	const notesPdfPath = resolve(FIXTURES_DIR, 'notes.pdf');
 	const notesControl = await controlRun('notes');
 	const notesInv = fixtureSourceInventory('notes');
-	const notesExt = extractionInputFromSample(notesControl.extraction);
 	const deleteFormulaScenario = scenarios.find(
 		s => s.fault === 'delete-formula' && s.checkpoint === 'transformation',
 	);
@@ -302,7 +331,17 @@ export async function runOfflineQualification(options?: {
 	};
 
 	const benchDir = mkdtempSync(join(tmpdir(), 'pdf2epub-overhead-bench-'));
+	const notesBenchmarkPdfPath = join(benchDir, 'notes-50.pdf');
+	writeFileSync(notesBenchmarkPdfPath, generateNotesPdf(50));
+	const notesBenchmarkPdfBytes = statSync(notesBenchmarkPdfPath).size;
 	let overhead: OverheadBenchmarkReport;
+	let finalBenchmarkEpubPath = '';
+	let finalBenchmarkInventory = notesInv;
+	let inventoryPagesPerRun = 0;
+	let persistedCoveragePagesPerRun = 0;
+	let packageVerifiedPagesPerRun = 0;
+	let relationshipsPerRun = 0;
+	let verifiedRegionsPerRun = 0;
 	try {
 		const mkConf = () => ({
 			composite: 0.99,
@@ -327,7 +366,7 @@ export async function runOfflineQualification(options?: {
 		});
 
 		const refById = reference();
-		const benchPages: PageDocument[] = [
+		const pageTemplates: PageDocument[] = [
 			{
 				frontmatter: {
 					page: 1,
@@ -411,12 +450,35 @@ export async function runOfflineQualification(options?: {
 				blocks: [mkBlock('p5-b1', 'code', refById.end.lines.join('\n'), refById.end.bbox)],
 			},
 		];
+		const benchPages: PageDocument[] = Array.from({ length: 50 }, (_, index) => {
+			const template = pageTemplates[index % pageTemplates.length];
+			if (!template) throw new Error('Missing notes workspace page template');
+			const pageNumber = index + 1;
+			const section = String(pageNumber).padStart(3, '0');
+			return {
+				frontmatter: { ...template.frontmatter, page: pageNumber },
+				blocks: [
+					mkBlock(`p${pageNumber}-section`, 'heading', `Section ${section}`, {
+						x: 0.06,
+						y: 0.035,
+						width: 0.6,
+						height: 0.04,
+					}),
+					...template.blocks.map((block, blockIndex) =>
+						mkBlock(`p${pageNumber}-b${blockIndex + 1}`, block.kind, block.text, block.bbox),
+					),
+				],
+			};
+		});
 
 		const benchMarkdown = benchPages
 			.flatMap(p => p.blocks.map(b => (b.kind === 'code' ? `\`\`\`\n${b.text}\n\`\`\`` : b.text)))
 			.join('\n\n')
 			.replaceAll('\n```\n\n```\n', '\n');
 		const benchTrans = parseTransformationMarkdown(benchMarkdown);
+		const benchExtraction = parseTransformationMarkdown(benchMarkdown, {
+			artifactName: 'extraction',
+		});
 
 		const writeWorkspacePages = (dir: string): void => {
 			rmSync(dir, { recursive: true, force: true });
@@ -425,7 +487,7 @@ export async function runOfflineQualification(options?: {
 				title: 'Notes Benchmark',
 				author: 'Fixture',
 				language: 'en',
-				sourcePdf: notesPdfPath,
+				sourcePdf: notesBenchmarkPdfPath,
 				totalPages: benchPages.length,
 				scannedPages: benchPages.map(p => p.frontmatter.page),
 				threshold: 0.8,
@@ -443,9 +505,15 @@ export async function runOfflineQualification(options?: {
 		};
 
 		overhead = await benchmarkCoverageOverhead({
-			workloadName: 'notes.pdf workspace build (verification off vs on, no-model offline)',
-			iterations: options?.iterations ?? 3,
-			warmupIterations: 1,
+			workloadName: 'notes-50.pdf workspace build (verification off vs on, no-model offline)',
+			iterations: options?.iterations ?? 10,
+			warmupIterations: options?.warmupIterations ?? 2,
+			benchmarkContext: {
+				fixtureName: 'notes-50.pdf',
+				fixturePages: benchPages.length,
+				fixtureBytes: notesBenchmarkPdfBytes,
+				cacheState: `${options?.warmupIterations ?? 2} warmup pairs; no model weights; in-process/JIT warm; OS page-cache state uncontrolled`,
+			},
 			verificationIncludesBaseline: true,
 			sampleBaselineTempDiskBytes: () => measureScratchDiskBytes(join(benchDir, 'off')),
 			sampleVerificationTempDiskBytes: () => measureScratchDiskBytes(join(benchDir, 'on')),
@@ -459,76 +527,84 @@ export async function runOfflineQualification(options?: {
 				return { tempDiskBytes: measureScratchDiskBytes(offDir) };
 			},
 			runOrdinaryChecks: async () => {
+				const phaseTimingsMs: Record<string, number> = {};
 				const onDir = join(benchDir, 'on');
+				let phaseStart = performance.now();
 				writeWorkspacePages(onDir);
+				phaseTimingsMs.workspaceSetup = performance.now() - phaseStart;
 
-				const notesInvDoc = await buildSourceInventory(notesPdfPath);
-				const multi = reconcileAndVerifyCheckpoints(notesInv, {
-					extraction: notesExt,
+				phaseStart = performance.now();
+				const notesInvDoc = await buildSourceInventory(notesBenchmarkPdfPath);
+				const sourceInventory = sourceInventoryFromDocument(notesInvDoc);
+				finalBenchmarkInventory = sourceInventory;
+				inventoryPagesPerRun = notesInvDoc.selectedPages.length;
+				phaseTimingsMs.sourceInventory = performance.now() - phaseStart;
+				phaseStart = performance.now();
+				const multi = reconcileAndVerifyCheckpoints(sourceInventory, {
+					extraction: benchExtraction,
 					transformation: benchTrans,
 				});
+				phaseTimingsMs.reconciliation = performance.now() - phaseStart;
 
 				const manifest = {
 					version: 1 as const,
 					pdfSha256: notesInvDoc.pdfSha256,
-					selectedPages: notesInv.selectedPages,
+					selectedPages: sourceInventory.selectedPages,
 					engine: 'mineru' as const,
 					engineVersion: ENGINE_CAPABILITIES.mineru.defaultEngineVersion,
 					configSha256: fingerprint('bench'),
 					verifierVersion: COVERAGE_VERIFIER_VERSION,
 				};
+				phaseStart = performance.now();
 				initializeCoverage(onDir, manifest);
-				writeSourceInventory(onDir, manifest, notesInv);
-				const manifestSha = manifestFingerprint(manifest);
-				const transRegions = multi.byCheckpoint.transformation?.regions ?? [];
-				for (const pageNum of notesInv.selectedPages) {
-					writeCoveragePage(onDir, manifest, {
-						version: 1,
-						manifestSha256: manifestSha,
-						page: pageNum,
-						checkpoint: 'transformation',
-						contributors: [
-							{ page: pageNum, contentSha256: computePageContentDigest(onDir, pageNum) },
-						],
-						regions: transRegions
-							.filter(r => r.page === pageNum)
-							.map((r, idx) => ({
-								id: r.id,
-								order: idx,
-								kind: r.kind,
-								bbox: r.bbox,
-								relationships: [],
-								observations: [],
-								outputs: r.outputs.map(o => ({ location: o.location })),
-								recovery: [],
-								disposition: r.disposition,
-							})),
-						outputFindings: [],
-					});
+				writeSourceInventory(onDir, manifest, sourceInventory);
+				phaseTimingsMs.coverageManifestAndInventory = performance.now() - phaseStart;
+				const transformationResult = multi.byCheckpoint.transformation;
+				if (!transformationResult) {
+					throw new Error(
+						'Benchmark transformation checkpoint did not produce reconciliation results',
+					);
 				}
+				phaseStart = performance.now();
+				const coveragePages = persistReconciliationPages({
+					bookDir: onDir,
+					manifest,
+					result: transformationResult,
+				});
+				persistedCoveragePagesPerRun = coveragePages.length;
+				const persistedRegions = coveragePages.flatMap(page => page.regions);
+				relationshipsPerRun = persistedRegions.reduce(
+					(sum, region) => sum + region.relationships.length,
+					0,
+				);
+				verifiedRegionsPerRun = persistedRegions.filter(
+					region => region.disposition.state === 'verified',
+				).length;
+				phaseTimingsMs.coveragePagePersistence = performance.now() - phaseStart;
 
 				// Run the ACTUAL coverage-enabled build (enforces policy, validates archive, writes coverage/report.json)
 				const builtEpubPath = join(onDir, 'out.epub');
+				phaseStart = performance.now();
 				await buildEpubFromWorkspace({
 					bookDir: onDir,
 					outputPath: builtEpubPath,
+					onPhaseTiming: (phase, durationMs, verifiedPageCount) => {
+						const phaseName =
+							phase === 'epubRender' ? 'epubArchiveRendering' : 'mandatoryPackagedEpubVerification';
+						phaseTimingsMs[phaseName] = (phaseTimingsMs[phaseName] ?? 0) + durationMs;
+						if (phase === 'packagedEpubVerification') {
+							packageVerifiedPagesPerRun = verifiedPageCount ?? 0;
+						}
+					},
 				});
-
-				// Verify the actually generated EPUB archive against source regions and fail loudly if invalid
-				const pkgVerify = await verifyPackagedEpub({
-					epub: builtEpubPath,
-					inventory: notesInv,
-				});
-				if (pkgVerify.packageStatus !== 'valid' || (pkgVerify.verified?.findings.length ?? 0) > 0) {
-					throw new Error(
-						`Benchmark EPUB failed packaged verification: status=${pkgVerify.packageStatus}, findings=${JSON.stringify(pkgVerify.verified?.findings ?? [])}`,
-					);
-				}
+				phaseTimingsMs.publicationBuild = performance.now() - phaseStart;
+				finalBenchmarkEpubPath = builtEpubPath;
 
 				return {
 					peakBufferBytes: notesInvDoc.peakBufferBytes,
 					tempDiskBytes: measureScratchDiskBytes(onDir),
 					coverageStoreBytes: measureDirectoryBytes(join(onDir, 'coverage')),
+					phaseTimingsMs,
 				};
 			},
 			runRecovery: async () => {
@@ -573,6 +649,23 @@ export async function runOfflineQualification(options?: {
 				}
 			},
 		});
+
+		// The publication build already performs mandatory archive verification in each timed pair.
+		// Independently recheck the final artifact once outside the timed workload.
+		const pkgVerify = await verifyPackagedEpub({
+			epub: finalBenchmarkEpubPath,
+			inventory: finalBenchmarkInventory,
+		});
+		if (pkgVerify.packageStatus !== 'valid' || (pkgVerify.verified?.findings.length ?? 0) > 0) {
+			throw new Error(
+				`Benchmark EPUB failed packaged verification: status=${pkgVerify.packageStatus}, findings=${JSON.stringify(pkgVerify.verified?.findings ?? [])}`,
+			);
+		}
+		overhead.benchmarkContext.inventoryPagesPerRun = inventoryPagesPerRun;
+		overhead.benchmarkContext.persistedCoveragePagesPerRun = persistedCoveragePagesPerRun;
+		overhead.benchmarkContext.packageVerifiedPagesPerRun = packageVerifiedPagesPerRun;
+		overhead.benchmarkContext.relationshipsPerRun = relationshipsPerRun;
+		overhead.benchmarkContext.verifiedRegionsPerRun = verifiedRegionsPerRun;
 	} finally {
 		rmSync(benchDir, { recursive: true, force: true });
 	}
@@ -616,7 +709,19 @@ const isDirectMain =
 	process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import.meta.filename);
 if (isDirectMain) {
 	const jsonMode = process.argv.includes('--json');
-	const report = await runOfflineQualification();
+	const iterationsArg = process.argv
+		.find(arg => arg.startsWith('--iterations='))
+		?.slice('--iterations='.length);
+	const iterationsIndex = process.argv.indexOf('--iterations');
+	const iterationsText =
+		iterationsArg ?? (iterationsIndex >= 0 ? process.argv[iterationsIndex + 1] : undefined);
+	const iterations = iterationsText === undefined ? undefined : Number.parseInt(iterationsText, 10);
+	if (iterations !== undefined && (!Number.isInteger(iterations) || iterations < 1)) {
+		throw new Error('--iterations must be a positive integer');
+	}
+	const report = await runOfflineQualification(
+		iterations === undefined ? undefined : { iterations },
+	);
 	if (jsonMode) {
 		console.log(JSON.stringify(report, null, 2));
 	} else {

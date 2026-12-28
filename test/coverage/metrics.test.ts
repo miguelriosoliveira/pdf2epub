@@ -183,6 +183,28 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 		expect(honestlyCapped.bounded).toBe(true);
 	});
 
+	it('reports median and dispersion for paired runs and each measured phase', async () => {
+		let phaseIteration = 0;
+		const report = await benchmarkCoverageOverhead({
+			workloadName: 'timing-summary-probe',
+			iterations: 3,
+			warmupIterations: 0,
+			runBaseline: () => undefined,
+			runOrdinaryChecks: () => ({
+				phaseTimingsMs: { inventory: [3, 1, 2][phaseIteration++] ?? 0 },
+			}),
+		});
+
+		expect(report.baselineTiming.sampleCount).toBe(3);
+		expect(report.verificationOnTiming.sampleCount).toBe(3);
+		expect(report.baselineTiming.medianMs).toBeGreaterThanOrEqual(0);
+		expect(report.baselineTiming.medianAbsoluteDeviationMs).toBeGreaterThanOrEqual(0);
+		expect(report.phaseTimings.inventory).toMatchObject({
+			sampleCount: 3,
+			medianMs: 2,
+		});
+	});
+
 	it('records check time separately from recovery time, tracks memory & temp disk, and reports unmet overhead targets without relaxing fidelity checks', async () => {
 		// Synthetic workload where verification exceeds the 50% wall-time target to prove honest reporting
 		const busyWait = (ms: number) => {
@@ -339,12 +361,21 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 		expect(report.overhead.renderBuffersBounded).toBe(true);
 		expect(report.overhead.checkTimeMs).toBeGreaterThan(0);
 		expect(report.overhead.recoveryTimeMs).toBeGreaterThan(0);
+		expect(report.overhead.baselineTiming.sampleCount).toBe(2);
+		expect(report.overhead.phaseTimings.sourceInventory?.sampleCount).toBe(2);
+		expect(report.overhead.benchmarkContext).toMatchObject({
+			fixtureName: 'notes-50.pdf',
+			fixturePages: 50,
+		});
+		expect(report.environment.cpuModel).not.toBe('unknown');
 
 		const formatted = formatQualificationReport(report);
 		expect(formatted).toContain('Mandatory enforcement: ENABLED (PASS)');
 		expect(formatted).toContain('0 observed critical miss(es)');
 		expect(formatted).toContain('Absent categories:');
 		expect(formatted).toContain('BOUNDED (PASS)');
+		expect(formatted).toContain('Timing medians');
+		expect(formatted).toContain('Workload context: fixtureName=notes-50.pdf');
 		expect(formatted).toContain('keep raw private inputs/outputs local');
 		// Includes injected failure limitations alongside inventory and false-alarm limitations
 		expect(formatted).toContain('single-defect scenarios');

@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import JSZip from 'jszip';
 import type { WorkspaceCoverageInspection } from '../coverage/provenance.ts';
-import { decideEpubPublication } from '../coverage/publication.ts';
+import {
+	decideEpubPublication,
+	type EpubPublicationPhaseTimingObserver,
+} from '../coverage/publication.ts';
 import {
 	CoveragePolicyError,
 	type CoverageReport,
@@ -53,6 +56,8 @@ export interface BuildEpubOptions {
 	fallbackAvailable?: boolean;
 	/** Write local derived `coverage/report.json` on coverage-enabled workspaces (default true). */
 	writeReport?: boolean;
+	/** Optional timing observer for EPUB rendering and mandatory packaged verification. */
+	onPhaseTiming?: EpubPublicationPhaseTimingObserver;
 	/** Optional CSS override for OEBPS/styles.css; stylesheet-only rebuilds do not rerun OCR. */
 	stylesheet?: string | undefined;
 }
@@ -758,6 +763,7 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		...(options.fallbackAvailable !== undefined
 			? { fallbackAvailable: options.fallbackAvailable }
 			: {}),
+		...(options.onPhaseTiming ? { onPhaseTiming: options.onPhaseTiming } : {}),
 		renderArtifact: renderArchive,
 	});
 	const { coverage, evaluation, artifact } = publication;

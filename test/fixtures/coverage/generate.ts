@@ -82,8 +82,8 @@ function pdf(pages: Page[]) {
 	return Buffer.from(bytes, 'latin1');
 }
 
-export function generate() {
-	const notes = pdf([
+function notesPageTemplates(): Page[] {
+	return [
 		{
 			commands: [
 				text(20, 360, 'Field notes', 16),
@@ -119,7 +119,10 @@ export function generate() {
 			],
 		},
 		{ commands: [text(32, 354, '    return n')] },
-	]);
+	];
+}
+
+export function generate() {
 	const signals = pdf([
 		{
 			commands: [],
@@ -153,7 +156,23 @@ export function generate() {
 		},
 		{ commands: [text(20, 360, 'Figure 1. Send from A to B.')] },
 	]);
-	return { notes, signals };
+	return { notes: pdf(notesPageTemplates()), signals };
+}
+
+export function generateNotesPdf(pageCount: number): Buffer {
+	if (!Number.isInteger(pageCount) || pageCount < 1) {
+		throw new Error('pageCount must be a positive integer');
+	}
+	const templates = notesPageTemplates();
+	const pages = Array.from({ length: pageCount }, (_, index) => {
+		const template = templates[index % templates.length];
+		if (!template) throw new Error('Missing notes PDF template');
+		const section = String(index + 1).padStart(3, '0');
+		return {
+			commands: [text(20, 382, `Section ${section}`, 12), ...template.commands],
+		};
+	});
+	return pdf(pages);
 }
 
 if (import.meta.main) {

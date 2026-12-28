@@ -1,12 +1,15 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import * as evidence from '../../src/coverage/evidence.ts';
+import * as provenance from '../../src/coverage/provenance.ts';
 import {
 	assertEpubPublicationResult,
 	decideEpubPublication,
 	type EpubPublicationResult,
 	type RenderEpubPublicationArtifact,
 } from '../../src/coverage/publication.ts';
+import { fingerprintPdf } from '../../src/coverage/store.ts';
 import { buildEpubFromWorkspace } from '../../src/epub/builder.ts';
 import { writeBookManifest, writePageFile } from '../../src/markdown/page-serializer.ts';
 import type { PageDocument } from '../../src/types/domain.ts';
@@ -66,6 +69,95 @@ async function createLegacyArtifact(bookDir: string): Promise<Buffer> {
 }
 
 describe('EPUB publication boundary', () => {
+	it('skips refresh for a matching source and preserves the publication decision', async () => {
+		const bookDir = createTempDir();
+		const buffer = await createLegacyArtifact(bookDir);
+		const sourcePdf = join(bookDir, 'source.pdf');
+		writeFileSync(sourcePdf, 'unchanged source fixture');
+		const manifest = {
+			version: 1 as const,
+			pdfSha256: await fingerprintPdf(sourcePdf),
+			selectedPages: [1],
+			engine: 'macos-vision' as const,
+			engineVersion: 'test-engine',
+			configSha256: 'a'.repeat(64),
+			verifierVersion: 'test-verifier',
+		};
+		const inventory = { selectedPages: [1], regions: [] };
+		const inspection = {
+			status: 'current' as const,
+			isLegacy: false,
+			unverified: false,
+			manifest,
+			capabilities: { integrated: true, source: 'test' },
+			pages: [],
+			inventory,
+		} as unknown as provenance.WorkspaceCoverageInspection;
+		const inspectSpy = vi.spyOn(provenance, 'inspectWorkspaceCoverage').mockReturnValue(inspection);
+		const refreshSpy = vi
+			.spyOn(evidence, 'refreshWorkspaceEvidenceFromSource')
+			.mockResolvedValue({ ok: true, manifest, inventory, pages: [] });
+		const fastPathTimings: Array<{ phase: string; durationMs: number }> = [];
+
+		try {
+			const result = await decideEpubPublication({
+				bookDir,
+				allowUnreviewed: false,
+				draft: false,
+				onPhaseTiming: (phase, durationMs) => fastPathTimings.push({ phase, durationMs }),
+				renderArtifact: async () => ({
+					buffer,
+					expectedAssets: new Map(),
+					chapterCount: 1,
+					stitchedCrossPageParagraphs: 0,
+				}),
+			});
+
+			expect(result).toMatchObject({ allowed: false, decision: 'blocked', isDraft: false });
+			expect(new Set(fastPathTimings.map(timing => timing.phase))).toEqual(
+				new Set(['epubRender', 'packagedEpubVerification']),
+			);
+			expect(
+				fastPathTimings.every(
+					timing => Number.isFinite(timing.durationMs) && timing.durationMs >= 0,
+				),
+			).toBe(true);
+			expect(inspectSpy).toHaveBeenCalledTimes(1);
+			expect(refreshSpy).not.toHaveBeenCalled();
+
+			inspectSpy.mockClear();
+			writeFileSync(sourcePdf, 'changed source fixture');
+			const fullRefreshResult = await decideEpubPublication({
+				bookDir,
+				allowUnreviewed: false,
+				draft: false,
+				renderArtifact: async () => ({
+					buffer,
+					expectedAssets: new Map(),
+					chapterCount: 1,
+					stitchedCrossPageParagraphs: 0,
+				}),
+			});
+			expect(fullRefreshResult).toMatchObject({
+				allowed: result.allowed,
+				decision: result.decision,
+				isDraft: result.isDraft,
+				evaluation: {
+					decision: result.evaluation.decision,
+					report: {
+						publicationDecision: result.evaluation.report.publicationDecision,
+						canPublishNormal: result.evaluation.report.canPublishNormal,
+						blockingReasons: result.evaluation.report.blockingReasons,
+					},
+				},
+			});
+			expect(refreshSpy).toHaveBeenCalledTimes(1);
+			expect(inspectSpy).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+
 	it('owns the two-pass draft decision and returns the final verified artifact', async () => {
 		const bookDir = createTempDir();
 		const buffer = await createLegacyArtifact(bookDir);

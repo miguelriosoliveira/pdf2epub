@@ -252,6 +252,72 @@ Normal CI runs deterministic offline qualification without model weights:
 - `pnpm test test/coverage/metrics.test.ts` — asserts zero observed critical misses across the independent inventory audit and all injected failure scenarios, per-kind false-investigation (`<= 5%`) and false-unresolved (`<= 1%`) ceilings with absent categories reported, zero unnecessary human interventions on supported controls, bounded page render buffers, separate check vs. recovery overhead measurement, and active mandatory enforcement.
 - `pnpm run eval:coverage` (or `pnpm run eval:coverage -- --json`) — prints build/node/verifier versions, denominators, per-kind false-alarm rates, render buffer bounds, overhead comparison, and explicitly tracked unmet targets without relaxing fidelity checks.
 
+The offline overhead benchmark generates `notes-50.pdf` from the existing
+varied notes material, adding a unique `Section NNN` identifier to every page.
+It uses 2 warmup pairs and 10 measured verification-off/on pairs by default.
+Override the measured pair count with `pnpm eval:coverage -- --iterations 20`.
+The report includes per-run wall times, medians, median absolute deviation
+(MAD), min/max range, hardware, Node version, fixture page and byte counts,
+phase timings, and stated model and operating-system cache state. Inventory,
+workspace, reconciliation, persistence, EPUB build, and mandatory package
+verification all exercise the generated 50-page fixture. The remaining
+independent audits still use the smaller cleared fixtures.
+
+### Performance investigation for publication
+
+Initial three-pair profiling showed roughly 4.2–4.6 ms with verification off
+and 23–24 ms with it on. The publication boundary spent about 12–15 ms in
+`prepareWorkspaceInspection` for already-current evidence. Most of that time
+came from re-running reconciliation, local recovery coordination, and evidence
+persists after the existing inspection had already established that every
+region was verified. For a `current` inspection with no unresolved regions or
+output findings, the boundary now checks that the source PDF fingerprint still
+matches the manifest and reuses the inspection. A missing, changed, unreadable,
+or otherwise unverifiable source keeps the full refresh path; package
+verification still runs for every generated EPUB.
+
+After that change, a 10-pair run measured 4.00 ms baseline and 10.67 ms with
+verification (167.2% added, still above the 50% target). A batch page writer
+then removed repeated manifest reads and fingerprinting while preserving
+per-file atomic replacement and validating every page before the first write.
+The timed run now feeds the source inventory generated from the 50-page
+`notes-50.pdf` into reconciliation and evidence persistence; it uses 50
+workspace pages and verifies the 50-page EPUB. Persistence now uses the
+production `persistReconciliationPages` path, including real contributors,
+cross-page relationships, observations, dispositions, findings, and schema
+validation. A bounded asynchronous staging experiment was reverted after its
+20-pair run was slower (143.6% added, versus 136.1% for the preceding
+synchronous run). The reconciliation matcher now caches tokenized `(kind, text)`
+pairs only for one checkpoint call. Raw table tokens and normalized table-cell
+tokens use separate cache namespaces; entries are not shared across kinds or
+calls. My unprofiled 20-pair production-persistence run measured 40.81 ms
+baseline and 85.47 ms with verification (110.0% added; baseline MAD 2.64 ms
+and added-time MAD 6.12 ms). An independent unprofiled reviewer run measured
+111.8% added, also above target. The detailed phase medians and dispersion
+below belong to my 110.0% run. Its observed ranges were 34.28–59.64 ms
+baseline and 75.35–135.58 ms verification-on, reflecting timing variability.
+Phase medians (with MADs) were 22.78 ms (2.23 ms) for workspace setup, 1.86 ms
+(0.30 ms) for source inventory, 7.75 ms (0.90 ms) for reconciliation, 1.62 ms
+(0.35 ms) for manifest and inventory persistence, 20.67 ms (2.10 ms) for
+coverage-page persistence, and 29.85 ms (1.59 ms) for the full publication build.
+Instrumentation separately reports EPUB archive rendering (6.06 ms, MAD 0.31
+ms) and mandatory packaged-EPUB verification (10.24 ms, MAD 0.75 ms) inside that
+build; an independent archive check still runs after timing. Separate `node --cpu-prof`
+observations are diagnostic only and are excluded from qualification because
+profiler overhead distorts timings. The 50% budget is 20.41 ms, below the
+31.90 ms measured for inventory, reconciliation, and evidence
+persistence before publication. The report records 50 inventory pages, 50
+persisted coverage pages, 50 package-verified pages, 130 persisted
+relationships, and 170 verified regions per run, with 20 observations per
+measured phase. No fidelity or publication gate was disabled. The deterministic
+result remains a performance miss and is not sufficient to close the target.
+
+The fast-path rollback risk is a stale or incomplete inspection being trusted.
+It is guarded by the `current` status, `unverified === false`, and an exact PDF
+fingerprint match; source mismatch tests confirm the full refresh path remains
+active. The batch writer can still leave earlier files written if a later
+filesystem operation fails, matching the prior per-file write behavior.
+
 Real-model evaluation runs separately on compatible local hardware before release:
 
 1. Warm and cache the exact local OCR model weights (`mineru`, `macos-vision`, `tesseract`, and any secondary model) on the target machine before timing.

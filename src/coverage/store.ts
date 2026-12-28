@@ -51,11 +51,13 @@ function writeJson(
 ): void {
 	const target = resolveFilePath(path);
 	const temporary = resolveWorkspacePath(dirname(target), `.${randomUUID()}.tmp`);
+	let cleanupNeeded = true;
 	try {
 		writeFileSync(temporary, `${JSON.stringify(data, null, '\t')}\n`, { flag: 'wx' });
 		renameSync(temporary, target);
+		cleanupNeeded = false;
 	} finally {
-		rmSync(temporary, { force: true });
+		if (cleanupNeeded) rmSync(temporary, { force: true });
 	}
 }
 
@@ -155,20 +157,45 @@ function matchesSelection(record: CoveragePage, manifest: CoverageManifest): boo
 	return record.contributors.every(c => selected.has(c.page));
 }
 
+function validatedCoveragePages(
+	bookDir: string,
+	manifest: CoverageManifest,
+	pages: readonly CoveragePage[],
+): CoveragePage[] {
+	const parsedPages = pages.map(page => CoveragePageSchema.parse(page));
+	if (parsedPages.length === 0) return parsedPages;
+	const stored = readCoverageManifest(bookDir, manifest);
+	if (stored.status !== 'current') {
+		throw new Error('Cannot write coverage for an absent or mismatched manifest');
+	}
+	const currentManifestFingerprint = manifestFingerprint(stored.data);
+	for (const page of parsedPages) {
+		if (page.manifestSha256 !== currentManifestFingerprint) {
+			throw new Error('Cannot write coverage for an absent or mismatched manifest');
+		}
+		if (!matchesSelection(page, stored.data)) {
+			throw new Error('Coverage references an unselected page');
+		}
+	}
+	return parsedPages;
+}
+
 export function writeCoveragePage(
 	bookDir: string,
 	manifest: CoverageManifest,
 	page: CoveragePage,
 ): void {
-	const parsed = CoveragePageSchema.parse(page);
-	const stored = readCoverageManifest(bookDir, manifest);
-	if (stored.status !== 'current' || parsed.manifestSha256 !== manifestFingerprint(stored.data)) {
-		throw new Error('Cannot write coverage for an absent or mismatched manifest');
-	}
-	if (!matchesSelection(parsed, stored.data)) {
-		throw new Error('Coverage references an unselected page');
-	}
-	writeJson(pagePath(bookDir, parsed.page), parsed);
+	writeCoveragePages(bookDir, manifest, [page]);
+}
+
+/** Validate a set against one manifest snapshot, then atomically replace each page record. */
+export function writeCoveragePages(
+	bookDir: string,
+	manifest: CoverageManifest,
+	pages: readonly CoveragePage[],
+): void {
+	const parsedPages = validatedCoveragePages(bookDir, manifest, pages);
+	for (const page of parsedPages) writeJson(pagePath(bookDir, page.page), page);
 }
 
 /** Supply fresh content digests for this page and any dependencies. Unrelated entries are ignored. */
