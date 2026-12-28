@@ -62,6 +62,18 @@ Real OCR remains a proportional integration check. Use `pnpm test:vision` on
 macOS and the applicable model setup for changes that affect those boundaries.
 Do not add private PDFs, derived private text or OCR model weights here.
 
+## Coverage storage
+
+The one-page fixture exercises individual `coverage/page-NNNN.json` records.
+For multi-page workspaces, the first complete write installs `coverage/pages.json`
+and then sets `pageStorage` to `"snapshot-v1"` in `coverage/manifest.json`.
+The selector leaves the evidence fingerprint unchanged. After the switch, a
+missing or invalid snapshot blocks verification even if individual records remain.
+
+Run `pnpm test test/coverage/store.test.ts test/coverage/provenance.test.ts`
+to check migration, failed replacements, single-page edits and incremental scans.
+These cases need multiple pages and controlled file failures beyond the CLI fixture.
+
 ## Evidence and cleanup
 
 The default artifact root is

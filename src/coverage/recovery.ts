@@ -12,7 +12,12 @@ import {
 } from './matcher.ts';
 import type { CoverageManifest, CoveragePage, CoverageRegion } from './model.ts';
 import { isValidMeasuredBBox } from './provenance.ts';
-import { fingerprint, manifestFingerprint, readCoveragePage, writeCoveragePage } from './store.ts';
+import {
+	fingerprint,
+	manifestFingerprint,
+	openCoveragePages,
+	writeCoveragePages,
+} from './store.ts';
 import { type VerifiedCheckpointResult, verifyReconciledByKind } from './verifiers.ts';
 
 export const MAX_LOCAL_STRATEGIES_PER_REGION = 3;
@@ -1310,6 +1315,9 @@ function mergeUniqueObservations(
 
 type PersistPageCoverageOptions = {
 	persistence: RecoveryPersistenceConfig;
+	manifestSha256: string;
+	selectedPages: ReadonlySet<number>;
+	firstSelectedPage: number;
 	page: number;
 	checkpoint: CoverageCheckpoint;
 	inventory: SourceInventoryInput;
@@ -1321,9 +1329,12 @@ type PersistPageCoverageOptions = {
 	priorPrintedLabelsByPage: ReadonlyMap<number, string>;
 };
 
-function persistPageCoverage(options: PersistPageCoverageOptions): void {
+function buildPageCoverage(options: PersistPageCoverageOptions): CoveragePage {
 	const {
 		persistence,
+		manifestSha256,
+		selectedPages,
+		firstSelectedPage,
 		page,
 		checkpoint,
 		inventory,
@@ -1335,10 +1346,6 @@ function persistPageCoverage(options: PersistPageCoverageOptions): void {
 		priorPrintedLabelsByPage,
 	} = options;
 
-	const manifestSha256 = manifestFingerprint(persistence.manifest);
-	const sortedSelected = [...persistence.manifest.selectedPages].sort((a, b) => a - b);
-	const selectedPages = new Set(sortedSelected);
-	const firstSelectedPage = sortedSelected[0] ?? page;
 	const pageRegions = verified.regions
 		.filter(r => r.page === page)
 		.sort((a, b) => a.order - b.order);
@@ -1364,7 +1371,7 @@ function persistPageCoverage(options: PersistPageCoverageOptions): void {
 	);
 	const outputFindings = persistedOutputFindings(verified, page, firstSelectedPage, selectedPages);
 
-	const coveragePage: CoveragePage = {
+	return {
 		version: 1,
 		manifestSha256,
 		page,
@@ -1376,8 +1383,6 @@ function persistPageCoverage(options: PersistPageCoverageOptions): void {
 		regions,
 		outputFindings,
 	};
-
-	writeCoveragePage(persistence.bookDir, persistence.manifest, coveragePage);
 }
 
 type PersistedRelationship = { relation: string; page: number; regionId: string };
@@ -1640,7 +1645,6 @@ class LocalRecoveryCoordinator {
 	private readonly protectedItemDigests = new Map<string, string>();
 	private readonly regionReports: RegionRecoveryReport[] = [];
 	private readonly processedPages: number[] = [];
-	private readonly pagesNeedingRePersist = new Set<number>();
 	private collectedObservationsByRegion = new Map<string, OutputObservationInput[]>();
 	private currentInput!: CheckpointInput;
 	private currentVerified!: VerifiedCheckpointResult;
@@ -1666,18 +1670,16 @@ class LocalRecoveryCoordinator {
 
 		this.initializeCurrentState();
 		this.collectedObservationsByRegion = new Map(this.priorObservationsByRegion);
-		for (const [pageIndex, page] of this.pages.entries()) {
-			if (await this.processPage(page)) {
-				return this.stoppedResult(this.pages.slice(pageIndex), this.systemicError);
-			}
-			if (this.persistPage(page)) {
-				return this.stoppedResult(this.pages.slice(pageIndex), this.systemicError);
-			}
+		for (const page of this.pages) {
+			if (await this.processPage(page)) break;
 			this.processedPages.push(page);
 		}
 
-		const repersistStop = this.repersistEarlierPages();
-		if (repersistStop) return repersistStop;
+		// Commit completed pages together, including changes to earlier, linked pages.
+		this.persistCompletedPages();
+		if (this.systemicError) {
+			return this.stoppedResult(this.pages.slice(this.processedPages.length), this.systemicError);
+		}
 		return {
 			status: 'completed',
 			checkpoint: this.checkpoint,
@@ -1698,10 +1700,30 @@ class LocalRecoveryCoordinator {
 	}
 
 	private hydratePersistedPages(): RecoveryCoordinationResult | null {
-		if (!this.persistence) return null;
-		for (const [pageIndex, page] of this.pages.entries()) {
-			const systemic = this.hydratePersistedPage(page);
-			if (!systemic) continue;
+		const persistence = this.persistence;
+		if (!persistence) return null;
+		let pageIndex = 0;
+		try {
+			const readPage = openCoveragePages(
+				persistence.bookDir,
+				persistence.manifest,
+				persistence.pageDigests,
+			);
+			for (const page of this.pages) {
+				const stored = readPage(page);
+				if (stored.status === 'current') {
+					for (const region of stored.data.regions) this.hydrateStoredRegion(region);
+					if (stored.data.printedLabel) {
+						this.priorPrintedLabelsByPage.set(page, stored.data.printedLabel);
+					}
+				}
+				pageIndex++;
+			}
+			return null;
+		} catch (error) {
+			const systemic = classifySystemicError(error);
+			const page = this.pages[pageIndex];
+			if (!systemic || page === undefined) throw error;
 			const initialInput = cloneCheckpointInput(this.input);
 			return {
 				status: 'stopped-systemic',
@@ -1723,31 +1745,6 @@ class LocalRecoveryCoordinator {
 					checkpoint: this.checkpoint,
 				},
 			};
-		}
-		return null;
-	}
-
-	private hydratePersistedPage(page: number): ReturnType<typeof classifySystemicError> {
-		const persistence = this.persistence;
-		if (!persistence) return null;
-		try {
-			const stored = readCoveragePage(
-				persistence.bookDir,
-				persistence.manifest,
-				page,
-				persistence.pageDigests,
-			);
-			if (stored.status === 'current') {
-				for (const region of stored.data.regions) this.hydrateStoredRegion(region);
-				if (stored.data.printedLabel) {
-					this.priorPrintedLabelsByPage.set(page, stored.data.printedLabel);
-				}
-			}
-			return null;
-		} catch (error) {
-			const systemic = classifySystemicError(error);
-			if (systemic) return systemic;
-			throw error;
 		}
 	}
 
@@ -2008,7 +2005,7 @@ class LocalRecoveryCoordinator {
 			return { status: 'continue' };
 		}
 
-		this.acceptVerifiedCandidate(context, spliced.candidate, check.candidateVerified);
+		this.acceptVerifiedCandidate(spliced.candidate, check.candidateVerified);
 		attempts.push(
 			this.attempt(context, strategy, area, validObservations, {
 				outcome: 'verified',
@@ -2101,14 +2098,12 @@ class LocalRecoveryCoordinator {
 	}
 
 	private acceptVerifiedCandidate(
-		context: RegionRecoveryContext,
 		candidate: CheckpointInput,
 		verified: VerifiedCheckpointResult,
 	): void {
 		this.currentInput = candidate;
 		this.currentVerified = verified;
 		this.synchronizeRegionReports();
-		this.markEarlierRelatedPages(context);
 	}
 
 	private synchronizeRegionReports(): void {
@@ -2303,7 +2298,7 @@ class LocalRecoveryCoordinator {
 		);
 		if (!check.ok) return { status: 'rejected-invalid', reason: check.reason };
 
-		this.acceptVerifiedCandidate(context, spliced.candidate, check.candidateVerified);
+		this.acceptVerifiedCandidate(spliced.candidate, check.candidateVerified);
 		for (const [regionId, meta] of candidateFallbacks) {
 			this.preservedFallbacks.set(regionId, meta);
 		}
@@ -2313,13 +2308,6 @@ class LocalRecoveryCoordinator {
 			bbox: replacement.bbox,
 			evidence: cropCheck.evidence,
 		};
-	}
-
-	private markEarlierRelatedPages(context: RegionRecoveryContext): void {
-		for (const regionId of context.affectedIds) {
-			const region = this.inventory.regions.find(candidate => candidate.id === regionId);
-			if (region && region.page < context.page) this.pagesNeedingRePersist.add(region.page);
-		}
 	}
 
 	private addRegionReport(
@@ -2349,56 +2337,36 @@ class LocalRecoveryCoordinator {
 		});
 	}
 
-	private persistPage(page: number): boolean {
-		if (!this.persistence) return false;
+	private persistCompletedPages(): void {
+		const persistence = this.persistence;
+		const firstPage = this.processedPages[0];
+		if (!persistence || firstPage === undefined) return;
 		try {
-			this.writePageCoverage(page);
-			return false;
+			const manifestSha256 = manifestFingerprint(persistence.manifest);
+			const selectedPages = new Set(persistence.manifest.selectedPages);
+			const firstSelectedPage = Math.min(...selectedPages);
+			const records = this.processedPages.map(page =>
+				buildPageCoverage({
+					persistence,
+					manifestSha256,
+					selectedPages,
+					firstSelectedPage,
+					page,
+					checkpoint: this.checkpoint,
+					inventory: this.inventory,
+					verified: this.currentVerified,
+					persistedAttemptsByRegion: this.persistedAttemptsByRegion,
+					collectedObservationsByRegion: this.collectedObservationsByRegion,
+					userModifiedRegionIds: this.userModifiedRegionIds,
+					preservedFallbacks: this.preservedFallbacks,
+					priorPrintedLabelsByPage: this.priorPrintedLabelsByPage,
+				}),
+			);
+			writeCoveragePages(persistence.bookDir, persistence.manifest, records);
 		} catch (error) {
-			return this.recordSystemicOrThrow(error, page);
+			if (!this.recordSystemicError(error, firstPage, null)) throw error;
+			this.processedPages.length = 0;
 		}
-	}
-
-	private repersistEarlierPages(): RecoveryCoordinationResult | null {
-		if (!this.persistence) return null;
-		for (const earlierPage of [...this.pagesNeedingRePersist].sort((a, b) => a - b)) {
-			try {
-				this.writePageCoverage(earlierPage);
-			} catch (error) {
-				if (this.recordSystemicOrThrow(error, earlierPage)) {
-					return this.stoppedResult([], this.systemicError);
-				}
-			}
-		}
-		return null;
-	}
-
-	private writePageCoverage(page: number): void {
-		if (!this.persistence) return;
-		persistPageCoverage({
-			persistence: this.persistence,
-			page,
-			checkpoint: this.checkpoint,
-			inventory: this.inventory,
-			verified: this.currentVerified,
-			persistedAttemptsByRegion: this.persistedAttemptsByRegion,
-			collectedObservationsByRegion: this.collectedObservationsByRegion,
-			userModifiedRegionIds: this.userModifiedRegionIds,
-			preservedFallbacks: this.preservedFallbacks,
-			priorPrintedLabelsByPage: this.priorPrintedLabelsByPage,
-		});
-	}
-
-	private recordSystemicOrThrow(error: unknown, page: number): boolean {
-		const systemic = classifySystemicError(error);
-		if (!systemic) throw error;
-		this.systemicError = {
-			...systemic,
-			page,
-			regionId: null,
-			checkpoint: this.checkpoint,
-		};
-		return true;
 	}
 
 	private recordSystemicError(error: unknown, page: number, regionId: string | null): boolean {

@@ -34,7 +34,6 @@ import {
 	type CoverageManifest,
 	CoverageManifestSchema,
 	type CoveragePage,
-	CoveragePageSchema,
 	type CoverageRegion,
 	type SourceInventoryInput,
 } from './model.ts';
@@ -43,10 +42,12 @@ import {
 	fingerprintPdf,
 	initializeCoverage,
 	manifestFingerprint,
+	openCoveragePages,
 	readCoverageManifest,
 	readCoveragePage,
 	readSourceInventory,
 	writeCoveragePage,
+	writeCoveragePages,
 } from './store.ts';
 
 export { isValidMeasuredBBox } from '../geometry.ts';
@@ -432,6 +433,8 @@ function computeBlockAssetSha256(bookDir: string, blockText: string): string | n
 export function computePageContentDigest(bookDir: string, page: number): string {
 	const mdPath = resolveWorkspacePath(bookDir, 'pages', formatPageFilename(page));
 	const rawMarkdown = readFileSync(mdPath, 'utf8');
+	// Both the book cover and every recognized figure use literal image Markdown.
+	if (!rawMarkdown.includes('![')) return fingerprint(rawMarkdown);
 	let assetPaths: string[] = [];
 	try {
 		const doc = parsePageDocument(rawMarkdown);
@@ -554,10 +557,11 @@ export async function persistOcrProvenance(
 						options.bookDir,
 						manifestFingerprint(parsedExisting.data),
 					);
+					const readPage = openCoveragePages(options.bookDir, parsedExisting.data, 'reconcile');
 					for (const page of parsedExisting.data.selectedPages) {
 						if (incomingPages.has(page)) continue;
-						const existingPage = readRawCoveragePage(options.bookDir, page);
-						if (existingPage.ok) {
+						const existingPage = readPage(page);
+						if (existingPage.status === 'current') {
 							const cloned = structuredClone(existingPage.data);
 							if (verifierChanged) {
 								// A verifier change invalidates affected checks, not usable recognition data.
@@ -847,7 +851,7 @@ export async function persistOcrProvenance(
 		}
 	}
 
-	// Write each coverage page atomically with full contributor fingerprints.
+	// Prepare the complete selection with full contributor fingerprints.
 	const writtenPages: CoveragePage[] = [];
 	for (const page of sortedPages) {
 		const regions = pageRegions.get(page) ?? [];
@@ -867,7 +871,7 @@ export async function persistOcrProvenance(
 				contentSha256: contentDigests.get(p) ?? fingerprint(''),
 			}));
 
-		const coveragePage: CoveragePage = CoveragePageSchema.parse({
+		writtenPages.push({
 			version: 1,
 			manifestSha256: manifestSha,
 			page,
@@ -877,15 +881,14 @@ export async function persistOcrProvenance(
 			regions,
 			outputFindings: findings,
 		});
-		writeCoveragePage(options.bookDir, manifest, coveragePage);
-		writtenPages.push(coveragePage);
 	}
 
+	const pages = writeCoveragePages(options.bookDir, manifest, writtenPages);
 	writeWorkspaceState(options.bookDir, nextState);
 
 	return {
 		manifest,
-		pages: writtenPages,
+		pages,
 		capabilities,
 		rejectedPlaceholderCount,
 	};
@@ -962,28 +965,6 @@ function kindsCompatible(regionKind: CoverageRegion['kind'], block: TextBlock): 
 	return false;
 }
 
-function readRawCoveragePage(
-	bookDir: string,
-	page: number,
-): { ok: true; data: CoveragePage } | { ok: false; reason: 'missing' | 'invalid' } {
-	const path = resolveWorkspacePath(
-		bookDir,
-		'coverage',
-		`page-${String(page).padStart(4, '0')}.json`,
-	);
-	if (!existsSync(path)) return { ok: false, reason: 'missing' };
-	try {
-		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
-		const parsed = CoveragePageSchema.safeParse(raw);
-		if (!parsed.success || parsed.data.page !== page) {
-			return { ok: false, reason: 'invalid' };
-		}
-		return { ok: true, data: parsed.data };
-	} catch {
-		return { ok: false, reason: 'invalid' };
-	}
-}
-
 export interface ReconcileWorkspaceEditsResult {
 	status: 'reconciled' | 'unchanged' | 'legacy' | 'damaged' | 'manifest-stale';
 	invalidatedRegions: { page: number; regionId: string; reason: string }[];
@@ -1040,14 +1021,12 @@ export function reconcileWorkspaceEdits(
 
 	// Load raw stored pages and verify integrity before mutating anything.
 	const storedPages = new Map<number, CoveragePage>();
+	const readPage = openCoveragePages(bookDir, expectedManifest, 'reconcile');
 	for (const page of selectedPages) {
-		const raw = readRawCoveragePage(bookDir, page);
-		if (!raw.ok) {
-			return { status: 'damaged', invalidatedRegions: [], insertedOutputs: [], updatedPages: [] };
-		}
-		if (raw.data.manifestSha256 !== expectedManifestSha) {
+		const raw = readPage(page);
+		if (raw.status !== 'current') {
 			return {
-				status: 'manifest-stale',
+				status: raw.reason === 'stale' ? 'manifest-stale' : 'damaged',
 				invalidatedRegions: [],
 				insertedOutputs: [],
 				updatedPages: [],
@@ -1407,6 +1386,7 @@ export function reconcileWorkspaceEdits(
 	]);
 	const updatedPages = [...pagesToWrite].sort((a, b) => a - b);
 
+	const updates: CoveragePage[] = [];
 	for (const page of updatedPages) {
 		const record = updatedPageMap.get(page);
 		if (!record) continue;
@@ -1414,9 +1394,10 @@ export function reconcileWorkspaceEdits(
 			page: contrib.page,
 			contentSha256: currentDigests.get(contrib.page) ?? contrib.contentSha256,
 		}));
-		writeCoveragePage(bookDir, expectedManifest, record);
+		updates.push(record);
 	}
 
+	writeCoveragePages(bookDir, expectedManifest, updates);
 	writeWorkspaceState(bookDir, nextState);
 
 	const invalidatedRegions = [...invalidatedKeyReasons.entries()]
@@ -1688,18 +1669,9 @@ export function inspectWorkspaceCoverage(
 	const stalePages: number[] = [];
 	const currentPages: CoveragePage[] = [];
 
+	const readPage = openCoveragePages(bookDir, storedManifest, storedDigests);
 	for (const page of storedManifest.selectedPages) {
-		const rawPage = readRawCoveragePage(bookDir, page);
-		if (!rawPage.ok) {
-			return {
-				status: 'damaged',
-				isLegacy: false,
-				unverified: true,
-				reason: rawPage.reason,
-				details: `Coverage record for page ${page} is ${rawPage.reason}.`,
-			};
-		}
-		const checked = readCoveragePage(bookDir, storedManifest, page, storedDigests);
+		const checked = readPage(page);
 		if (checked.status === 'current') {
 			currentPages.push(checked.data);
 		} else if (checked.reason === 'stale') {
@@ -2055,7 +2027,7 @@ export async function verifyLegacyWorkspaceFromSource(
 			}));
 
 		const printedLabel = printedByPage.get(page);
-		const coveragePage: CoveragePage = CoveragePageSchema.parse({
+		writtenPages.push({
 			version: 1,
 			manifestSha256: manifestSha,
 			page,
@@ -2065,16 +2037,15 @@ export async function verifyLegacyWorkspaceFromSource(
 			regions,
 			outputFindings: [],
 		});
-		writeCoveragePage(bookDir, manifest, coveragePage);
-		writtenPages.push(coveragePage);
 	}
 
+	const pages = writeCoveragePages(bookDir, manifest, writtenPages);
 	writeWorkspaceState(bookDir, state);
 
 	return {
 		ok: true,
 		manifest,
-		pages: writtenPages,
+		pages,
 		capabilities,
 	};
 }

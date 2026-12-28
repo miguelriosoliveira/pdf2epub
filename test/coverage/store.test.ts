@@ -81,6 +81,20 @@ const record: CoveragePage = {
 	outputFindings: [],
 };
 
+const page3: CoveragePage = {
+	...record,
+	page: 3,
+	contributors: [{ page: 3, contentSha256: fingerprint('= 1)') }],
+	regions: [],
+};
+const page4: CoveragePage = {
+	...record,
+	page: 4,
+	contributors: [{ page: 4, contentSha256: fingerprint('') }],
+	regions: [],
+};
+const updated = { ...record, printedLabel: 'ii' };
+
 function workspace(): string {
 	const dir = createTempDir();
 	initializeCoverage(dir, manifest);
@@ -91,28 +105,10 @@ function workspace(): string {
 describe('coverage evidence', () => {
 	it('validates a batch before writing any page and round-trips the records', () => {
 		const dir = workspace();
-		const page3Digest = content.get(3);
-		const page4Digest = content.get(4);
-		if (page3Digest === undefined || page4Digest === undefined) {
-			throw new Error('Missing fixture content digest');
-		}
-		const page3: CoveragePage = {
-			...record,
-			page: 3,
-			contributors: [{ page: 3, contentSha256: page3Digest }],
-			regions: [],
-		};
-		const page4: CoveragePage = {
-			...record,
-			page: 4,
-			contributors: [{ page: 4, contentSha256: page4Digest }],
-			regions: [],
-		};
-
 		expect(() =>
 			writeCoveragePages(dir, manifest, [
 				page3,
-				{ ...page4, page: 9, contributors: [{ page: 9, contentSha256: page4Digest }] },
+				{ ...page4, page: 9, contributors: [{ page: 9, contentSha256: fingerprint('') }] },
 			]),
 		).toThrow(/unselected page/);
 		expect(readCoveragePage(dir, manifest, 3, content)).toEqual({
@@ -123,6 +119,107 @@ describe('coverage evidence', () => {
 		writeCoveragePages(dir, manifest, [page3, page4]);
 		expect(readCoveragePage(dir, manifest, 3, content)).toEqual({ status: 'current', data: page3 });
 		expect(readCoveragePage(dir, manifest, 4, content)).toEqual({ status: 'current', data: page4 });
+	});
+
+	it('atomically writes a complete snapshot before switching the manifest to the new format', () => {
+		const dir = workspace();
+		const coverage = join(dir, 'coverage');
+		expect(readdirSync(coverage).sort()).toEqual(['manifest.json', 'page-0002.json']);
+		expect(readCoveragePage(dir, manifest, 2, content)).toEqual({
+			status: 'current',
+			data: record,
+		});
+
+		vi.mocked(renameSync).mockClear();
+		writeCoveragePages(dir, manifest, [updated, page3, page4]);
+		expect(vi.mocked(renameSync).mock.calls.map(([, target]) => target)).toEqual([
+			join(coverage, 'pages.json'),
+			join(coverage, 'manifest.json'),
+		]);
+		const stored: unknown = JSON.parse(readFileSync(join(coverage, 'manifest.json'), 'utf8'));
+		expect(stored).toMatchObject({ pageStorage: 'snapshot-v1' });
+		for (const data of [updated, page3, page4]) {
+			expect(readCoveragePage(dir, manifest, data.page, content)).toEqual({
+				status: 'current',
+				data,
+			});
+		}
+	});
+
+	it('keeps every previous record if replacing a snapshot fails', () => {
+		const dir = workspace();
+		writeCoveragePages(dir, manifest, [record, page3, page4]);
+		const path = join(dir, 'coverage', 'pages.json');
+		const previous = readFileSync(path);
+		vi.mocked(renameSync).mockImplementationOnce(() => {
+			throw new Error('rename failed');
+		});
+		expect(() => writeCoveragePages(dir, manifest, [updated, page3, page4])).toThrow(
+			'rename failed',
+		);
+		expect(readFileSync(path)).toEqual(previous);
+		for (const data of [record, page3, page4]) {
+			expect(readCoveragePage(dir, manifest, data.page, content)).toEqual({
+				status: 'current',
+				data,
+			});
+		}
+	});
+
+	it('does not revive individual records when returning to an earlier selection after migration', () => {
+		const dir = workspace();
+		const narrowed = { ...manifest, selectedPages: [3, 4] };
+		const manifestSha256 = manifestFingerprint(narrowed);
+		initializeCoverage(dir, narrowed);
+		writeCoveragePages(dir, narrowed, [
+			{ ...page3, manifestSha256 },
+			{ ...page4, manifestSha256 },
+		]);
+		initializeCoverage(dir, manifest);
+		expect(readCoveragePage(dir, manifest, 2, content).status).toBe('unverified');
+	});
+
+	it('preserves the rest of the snapshot when editing one page', () => {
+		const dir = workspace();
+		writeCoveragePages(dir, manifest, [record, page3, page4]);
+		vi.mocked(renameSync).mockClear();
+		writeCoveragePage(dir, manifest, updated);
+		expect(vi.mocked(renameSync).mock.calls.map(([, target]) => target)).toEqual([
+			join(dir, 'coverage', 'pages.json'),
+		]);
+		for (const data of [updated, page3, page4]) {
+			expect(readCoveragePage(dir, manifest, data.page, content)).toEqual({
+				status: 'current',
+				data,
+			});
+		}
+	});
+
+	it('never revives individual records when the snapshot is stale, corrupt or missing', () => {
+		const dir = workspace();
+		const path = join(dir, 'coverage', 'pages.json');
+		const contributors = [{ page: 2, contentSha256: fingerprint('changed') }];
+		writeCoveragePages(dir, manifest, [{ ...updated, contributors, regions: [] }, page3, page4]);
+		const read = () => readCoveragePage(dir, manifest, 2, content);
+		expect(read()).toEqual({ status: 'unverified', reason: 'stale' });
+		writeFileSync(path, '{');
+		expect(read()).toEqual({ status: 'unverified', reason: 'invalid' });
+		rmSync(path);
+		expect(read()).toEqual({ status: 'unverified', reason: 'missing' });
+	});
+
+	it('rejects duplicate and mismatched records before replacing the snapshot', () => {
+		const dir = workspace();
+		writeCoveragePages(dir, manifest, [record, page3, page4]);
+		vi.mocked(renameSync).mockClear();
+		for (const invalid of [page3, { ...page4, manifestSha256: fingerprint('other') }]) {
+			expect(() => writeCoveragePages(dir, manifest, [updated, page3, invalid])).toThrow();
+		}
+		expect(renameSync).not.toHaveBeenCalled();
+		expect(readCoveragePage(dir, manifest, 2, content)).toEqual({
+			status: 'current',
+			data: record,
+		});
 	});
 
 	it('round-trips original readings, links, recovery and all eight dispositions independently of review', () => {

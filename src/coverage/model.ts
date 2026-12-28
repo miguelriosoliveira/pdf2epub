@@ -25,6 +25,7 @@ export const CoverageManifestSchema = z.strictObject({
 	engineVersion: Label,
 	configSha256: Sha256,
 	verifierVersion: Label,
+	pageStorage: z.literal('snapshot-v1').optional(),
 });
 export type CoverageManifest = z.infer<typeof CoverageManifestSchema>;
 
@@ -131,6 +132,13 @@ export const CoveragePageSchema = z
 		);
 	}, 'Expected one fingerprint per contributing page, including linked pages');
 export type CoveragePage = z.infer<typeof CoveragePageSchema>;
+
+export const CoverageSnapshotSchema = z.strictObject({
+	version: Version,
+	manifestSha256: Sha256,
+	pages: z.array(CoveragePageSchema).min(1),
+});
+export type CoverageSnapshot = z.infer<typeof CoverageSnapshotSchema>;
 
 export const TableCellSpanSchema = z.strictObject({
 	row: z.number().int().nonnegative(),

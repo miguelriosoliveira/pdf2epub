@@ -12,16 +12,15 @@ import type { NormalizedBBox, TextBlock } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
 import { decodeHtmlEntities, stripMarkupTags } from './html-entities.ts';
 import type { BookLayoutResult } from './layout-context.ts';
-import {
-	type CoverageDisposition,
-	type CoverageManifest,
-	type CoveragePage,
-	CoveragePageSchema,
-	type CoverageRegion,
-	type SourceInventoryInput,
-	type SourceRegionInput,
-	type SourceRelationship,
-	type TableCellSpan,
+import type {
+	CoverageDisposition,
+	CoverageManifest,
+	CoveragePage,
+	CoverageRegion,
+	SourceInventoryInput,
+	SourceRegionInput,
+	SourceRelationship,
+	TableCellSpan,
 } from './model.ts';
 import {
 	computePageContentDigest,
@@ -455,6 +454,24 @@ function alignTokens(
 			sourceCoverage: n === 0 ? 1 : 0,
 			outputCoverage: m === 0 ? 1 : 0,
 		};
+	}
+
+	if (n === m) {
+		let exactMatch = true;
+		for (let i = 0; i < n; i++) {
+			if (sourceTokens[i]?.token !== outputTokens[outputStartIndex + i]?.token) {
+				exactMatch = false;
+				break;
+			}
+		}
+		if (exactMatch) {
+			return {
+				matchedSourceIndices: Array.from({ length: n }, (_, index) => index),
+				matchedOutputIndices: Array.from({ length: n }, (_, index) => outputStartIndex + index),
+				sourceCoverage: 1,
+				outputCoverage: 1,
+			};
+		}
 	}
 
 	if (n * m > 120_000) {
@@ -2321,6 +2338,7 @@ export function reconcileCheckpoint(
 			if (!kindsCompatible(src.kind, item.kind)) continue;
 
 			let score = 0;
+			let perfectSameKindTextMatch = false;
 			const preservedSourceImage =
 				item.asset?.present === true &&
 				Boolean(item.asset.fallbackReason?.trim()) &&
@@ -2344,7 +2362,10 @@ export function reconcileCheckpoint(
 				const aligned = alignTokens(srcTokens, outTokens);
 				if (aligned.sourceCoverage < 0.72 || aligned.outputCoverage < 0.72) continue;
 				score = aligned.sourceCoverage * 0.55 + aligned.outputCoverage * 0.45;
-				if (src.kind === item.kind) score += 0.04;
+				if (src.kind === item.kind) {
+					score += 0.04;
+					perfectSameKindTextMatch = aligned.sourceCoverage === 1 && aligned.outputCoverage === 1;
+				}
 			} else {
 				if (item.page === src.page && item.kind === src.kind) {
 					score = 0.5;
@@ -2357,6 +2378,7 @@ export function reconcileCheckpoint(
 				bestScore = score;
 				bestItem = item;
 			}
+			if (perfectSameKindTextMatch) break;
 		}
 
 		if (bestItem && bestScore >= 0.5) {
@@ -3778,7 +3800,7 @@ function reconciliationPagesFromResult(options: PersistReconciliationPagesOption
 
 		const printedLabel = options.printedLabels?.[page] ?? priorPrintedLabels.get(page);
 		const freshFindings = outputFindingsByPage.get(page) ?? [];
-		const record: CoveragePage = CoveragePageSchema.parse({
+		const record: CoveragePage = {
 			version: 1,
 			manifestSha256: computedManifestSha,
 			page,
@@ -3787,7 +3809,7 @@ function reconciliationPagesFromResult(options: PersistReconciliationPagesOption
 			contributors,
 			regions,
 			outputFindings: freshFindings,
-		});
+		};
 
 		written.push(record);
 	}
@@ -3798,8 +3820,7 @@ export function persistReconciliationPages(
 	options: PersistReconciliationPagesOptions,
 ): CoveragePage[] {
 	const written = reconciliationPagesFromResult(options);
-	writeCoveragePages(options.bookDir, options.manifest, written);
-	return written;
+	return writeCoveragePages(options.bookDir, options.manifest, written);
 }
 
 function persistedPriorDisposition(

@@ -8,6 +8,39 @@ import {
 } from '../../src/coverage/matcher.ts';
 
 describe('reconciliation tokenization diagnostics', () => {
+	it('skips later prose when a heading matches perfectly and still reports extra output', () => {
+		const heading = 'Field observations';
+		const prose = 'Three swallows crossed the river at dawn.';
+		const extra = 'An invented paragraph.';
+		const inventory: SourceInventoryInput = {
+			selectedPages: [1],
+			regions: (['heading', 'prose'] as const).map((kind, order) => ({
+				id: kind,
+				page: 1,
+				order,
+				kind,
+				bbox: { x: 0.1, y: 0.1 + order * 0.3, width: 0.8, height: 0.2 },
+				lines: [{ nativeText: kind === 'heading' ? heading : prose }],
+				relationships: [],
+			})),
+		};
+		const input = parseTransformationMarkdown(`# ${heading}\n\n${prose}\n\n${extra}`);
+		const headingTexts: string[] = [];
+		const result = reconcileCheckpoint('transformation', inventory, input, {
+			onTokenization(kind, text) {
+				if (kind === 'heading') headingTexts.push(text);
+			},
+		});
+
+		expect(result.regions.map(region => region.disposition.state)).toEqual([
+			'verified',
+			'verified',
+		]);
+		expect(result.findings).toMatchObject([{ category: 'unsupported', outputText: extra }]);
+		expect(headingTexts).toContain(heading);
+		expect(headingTexts).not.toContain(prose);
+	});
+
 	it('tokenizes each unique text and kind at most once within one checkpoint', () => {
 		const repeatedText = 'A repeated note carries measured evidence to the next page.';
 		const inventory: SourceInventoryInput = {
