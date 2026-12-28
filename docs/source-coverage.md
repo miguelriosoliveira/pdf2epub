@@ -342,6 +342,19 @@ timing comparisons. Reproduce the profile separately with
   the PDF fingerprint matches. A changed or unreadable source forces a
   refresh. Every enabled build still verifies the actual archive.
 
+On `2f0168c`, the upper confidence bounds from three 20-pair runs were
+65.3%, 49.6% and 60.4%. A follow-up 65-pair CPU profile on the same revision
+again identified reconciliation and token alignment among the most frequent
+project functions. Most rename samples came from writing the same 50 Markdown
+pages on both sides. The follow-up optimization leaves those writes untouched.
+It limits extraction geometry proposals to measured output boxes, skips
+already claimed prefixes in reading order, and avoids alignment when the
+shorter token sequence cannot cover 72% of the longer sequence. The later
+checks still reconcile splits and joins and report unmatched output.
+
+The qualification command uses the system Git at `/usr/bin/git` on the macOS
+and Linux qualification hosts to record the source revision.
+
 ### Warm-model qualification
 
 Before release, warm each applicable local OCR engine and any secondary

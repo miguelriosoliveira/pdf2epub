@@ -83,6 +83,22 @@ describe('representative deterministic coverage benchmark workload', () => {
 		});
 	});
 
+	it.each([
+		{ input: 'missing', args: ['--iterations'] },
+		{ input: 'fractional', args: ['--iterations', '1.5'] },
+		{ input: 'exponent notation', args: ['--iterations=1e1'] },
+	])('rejects a $input iteration count before qualification', ({ args }) => {
+		const result = spawnSync(
+			process.execPath,
+			[join(process.cwd(), 'scripts/eval-coverage.ts'), '--json', ...args],
+			{ cwd: process.cwd(), encoding: 'utf8' },
+		);
+
+		expect(result.status).toBe(1);
+		expect(result.stdout).toBe('');
+		expect(result.stderr).toContain('--iterations must be a positive integer');
+	});
+
 	it('uses the 50-page fixture and reports its real inventory and mandatory package phases', async () => {
 		const report = await runOfflineQualification({ iterations: 2, warmupIterations: 0 });
 

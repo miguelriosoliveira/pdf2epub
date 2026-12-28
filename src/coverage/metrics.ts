@@ -1290,7 +1290,7 @@ function deterministicRandom(seed: number): () => number {
 	let state = seed >>> 0;
 	return () => {
 		state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
-		return state / 0x1_0000_0000;
+		return state / 2 ** 32;
 	};
 }
 
@@ -1304,7 +1304,7 @@ function pairedBootstrapConfidenceInterval(
 	const bootstrapMedians: number[] = [];
 	for (let sampleIndex = 0; sampleIndex < resamples; sampleIndex++) {
 		const sample: number[] = [];
-		for (let pairIndex = 0; pairIndex < sortedRatios.length; pairIndex++) {
+		for (const _ of sortedRatios) {
 			const value = sortedRatios[Math.floor(random() * sortedRatios.length)];
 			if (value === undefined) throw new Error('Could not sample a paired overhead ratio');
 			sample.push(value);
@@ -1358,7 +1358,7 @@ export function analyzePairedOverhead(
 			),
 			p90Ratio: percentile(sortedRatios, 0.9),
 			minRatio: sortedRatios[0] ?? 0,
-			maxRatio: sortedRatios[sortedRatios.length - 1] ?? 0,
+			maxRatio: sortedRatios.at(-1) ?? 0,
 			samples: ratios,
 			confidenceInterval95,
 		},
@@ -1395,22 +1395,21 @@ async function sampleBenchmarkOperation<Result>(
 
 function benchmarkUnmetTargets(
 	options: OverheadBenchmarkOptions,
-	wallTimeTargetMet: boolean,
-	addedWallRatio: number | null,
-	pairedAddedWallRatio: PairedOverheadRatioSummary,
+	overhead: PairedOverheadAnalysis,
 	renderBuffersBounded: boolean | null,
 	peakRenderBufferBytes: number | null,
 	maxRenderBufferBytes: number,
-	targetAddedWallRatio: number,
 ): string[] {
 	const unmetTargets: string[] = [];
-	if (!wallTimeTargetMet) {
-		const interval = pairedAddedWallRatio.confidenceInterval95;
+	if (!overhead.wallTimeTargetMet) {
+		const { confidenceInterval95: interval, sampleCount, medianRatio } = overhead.ratio;
 		const intervalText = interval
 			? `${(interval.lower * 100).toFixed(1)}–${(interval.upper * 100).toFixed(1)}%`
 			: 'unavailable (at least two paired samples are required)';
+		const target = (overhead.targetAddedWallRatio * 100).toFixed(0);
+		const estimate = (medianRatio * 100).toFixed(1);
 		unmetTargets.push(
-			`Paired added wall-time ratio 95% CI ${intervalText} did not establish the ${(targetAddedWallRatio * 100).toFixed(0)}% target on workload "${options.workloadName}" (${pairedAddedWallRatio.sampleCount} pair(s); reported honestly without relaxing fidelity checks; point estimate=${addedWallRatio === null ? 'N/A' : `${(addedWallRatio * 100).toFixed(1)}%`}).`,
+			`Paired added wall-time ratio 95% CI ${intervalText} did not establish the ${target}% target on workload "${options.workloadName}" (${sampleCount} pair(s), point estimate ${estimate}%, reported without relaxing fidelity checks).`,
 		);
 	}
 	if (renderBuffersBounded === false) {
@@ -1491,13 +1490,10 @@ export async function benchmarkCoverageOverhead(
 			: totals.peakRenderBufferBytes <= maxRenderBufferBytes;
 	const unmetTargets = benchmarkUnmetTargets(
 		options,
-		wallTimeTargetMet,
-		addedWallRatio,
-		pairedOverhead.ratio,
+		pairedOverhead,
 		renderBuffersBounded,
 		totals.peakRenderBufferBytes,
 		maxRenderBufferBytes,
-		targetAddedWallRatio,
 	);
 
 	return {

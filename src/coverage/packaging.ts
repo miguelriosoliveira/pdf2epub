@@ -1173,7 +1173,9 @@ export async function parsePackagedEpub(
 				message: `Navigation document "${navManifestItem.archivePath}" is missing from archive`,
 			});
 		} else {
-			const navXhtml = await readZipString(navEntry, navManifestItem.archivePath);
+			const navXhtml =
+				xhtmlContentByPath.get(navManifestItem.archivePath) ??
+				(await readZipString(navEntry, navManifestItem.archivePath));
 			if (navXhtml !== null) {
 				scanProvenanceOnce(navManifestItem.archivePath, navXhtml);
 				if (
