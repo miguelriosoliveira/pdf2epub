@@ -176,3 +176,49 @@ export const relationships = [
 	['path', 'precedes', 'diagram'],
 	['diagram', 'caption', 'caption'],
 ] as const satisfies readonly [RegionId, Relation, RegionId][];
+
+/** Independent reference for the repeated notes workload, including its section headings. */
+export function notesBenchmarkReference(pageCount: number): Record<string, Source> {
+	if (!Number.isInteger(pageCount) || pageCount < 1) {
+		throw new Error('pageCount must be a positive integer');
+	}
+	const templates = Object.entries(reference()).filter(([, source]) => source.book === 'notes');
+	const result: Record<string, Source> = {};
+	for (let page = 1; page <= pageCount; page++) {
+		const templatePage = ((page - 1) % 5) + 1;
+		result[`p${page}-section`] = {
+			book: 'notes',
+			page,
+			kind: 'heading',
+			bbox: box(19, 8, 90, 16),
+			lines: [`Section ${String(page).padStart(3, '0')}`],
+		};
+		for (const [id, source] of templates) {
+			if (source.page === templatePage) {
+				result[`p${page}-${id}`] = { ...structuredClone(source), page };
+			}
+		}
+	}
+	return result;
+}
+
+export function notesBenchmarkRelationships(pageCount: number): Array<{
+	from: string;
+	to: string;
+	relation: Relation;
+}> {
+	const refs = notesBenchmarkReference(pageCount);
+	const templates = reference();
+	const result: Array<{ from: string; to: string; relation: Relation }> = [];
+	for (let cycle = 0; cycle * 5 < pageCount; cycle++) {
+		for (const [from, relation, to] of relationships) {
+			const start = templates[from];
+			const end = templates[to];
+			if (start.book !== 'notes' || end.book !== 'notes') continue;
+			const source = `p${cycle * 5 + start.page}-${from}`;
+			const target = `p${cycle * 5 + end.page}-${to}`;
+			if (refs[source] && refs[target]) result.push({ from: source, to: target, relation });
+		}
+	}
+	return result;
+}
