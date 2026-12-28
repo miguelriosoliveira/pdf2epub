@@ -4,6 +4,7 @@ import {
 	analyzeBookLayout,
 	selectRepresentativeContextPages,
 } from '../../src/coverage/layout-context.ts';
+import { generateNotesPdf } from '../fixtures/coverage/generate.ts';
 
 const FIXTURES_DIR = resolve(import.meta.dirname, '../fixtures/coverage');
 
@@ -218,6 +219,38 @@ function summarizePage(result: Awaited<ReturnType<typeof analyzeBookLayout>>, pa
 }
 
 describe('book-wide layout context and exclusions (01.04)', () => {
+	it('documents the incorrect exclusion of a repeated notice without terminal punctuation', async () => {
+		const bytes = generateNotesPdf(50);
+		const input = Buffer.from(
+			bytes.toString('latin1').replaceAll('Permit valid until dusk.', 'Permit valid until dusk '),
+			'latin1',
+		);
+		const result = await analyzeBookLayout(input);
+		for (let pageNumber = 1; pageNumber <= 50; pageNumber += 5) {
+			const page = result.pages.find(entry => entry.page === pageNumber);
+			expect(page?.status).toBe('ok');
+			if (page?.status !== 'ok') throw new Error('Expected inspected page');
+			expect(
+				page.excludedRegions.some(({ region }) =>
+					region.lines.some(line => line.nativeText?.trim() === 'Permit valid until dusk'),
+				),
+			).toBe(true);
+		}
+	});
+
+	it('documents the incorrect exclusion of the repeated permit notice in the notes benchmark', async () => {
+		const result = await analyzeBookLayout(generateNotesPdf(50));
+		for (let pageNumber = 1; pageNumber <= 50; pageNumber += 5) {
+			const page = result.pages.find(entry => entry.page === pageNumber);
+			expect(page?.status).toBe('ok');
+			if (page?.status !== 'ok') throw new Error('Expected inspected page');
+			expect(
+				page.excludedRegions.some(({ region }) =>
+					region.lines.some(line => line.nativeText === 'Permit valid until dusk.'),
+				),
+			).toBe(true);
+		}
+	});
 	it('recognizes embedded edge folios while rejecting ordinary prose separators', async () => {
 		const book = makeBookPdf([
 			{
