@@ -142,15 +142,19 @@ function hasCompleteCanonicalRegionCoverage(coverage: WorkspaceCoverageInspectio
 	if (!hasSameUniqueValues(selectedPages, coverage.inventory.selectedPages)) return false;
 	if (coverage.pages.length !== selectedPages.length) return false;
 	const selectedSet = new Set(selectedPages);
-	if (!coverage.inventory.regions.every(region => selectedSet.has(region.page))) return false;
+	const regionIdsByPage = new Map<number, string[]>();
+	for (const region of coverage.inventory.regions) {
+		if (!selectedSet.has(region.page)) return false;
+		const ids = regionIdsByPage.get(region.page) ?? [];
+		ids.push(region.id);
+		regionIdsByPage.set(region.page, ids);
+	}
 	const coveragePages = new Map(coverage.pages.map(page => [page.page, page]));
 	if (coveragePages.size !== selectedPages.length) return false;
 	for (const page of selectedPages) {
 		const stored = coveragePages.get(page);
 		if (!stored) return false;
-		const canonicalRegionIds = coverage.inventory.regions
-			.filter(region => region.page === page)
-			.map(region => region.id);
+		const canonicalRegionIds = regionIdsByPage.get(page) ?? [];
 		if (
 			!hasSameUniqueValues(
 				canonicalRegionIds,
@@ -208,10 +212,12 @@ async function evaluateArtifact(
 						workspacePages: pages,
 						fallbackTitle: manifest.title,
 					});
-		verifiedPageCount = countCleanVerifiedPages(
-			packagedVerification,
-			verificationInventory.selectedPages,
-		);
+		if (options.onPhaseTiming) {
+			verifiedPageCount = countCleanVerifiedPages(
+				packagedVerification,
+				verificationInventory.selectedPages,
+			);
+		}
 	} finally {
 		options.onPhaseTiming?.(
 			'packagedEpubVerification',

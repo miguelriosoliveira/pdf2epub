@@ -92,6 +92,18 @@ function readJson<T>(path: string, schema: z.ZodType<T>): Evidence<T> {
 // Outside coverage/ so deleting all evidence cannot restore the legacy exemption.
 const MARKER = '.coverage-enabled';
 
+function retainSnapshotSelection(
+	manifest: CoverageManifest,
+	existing: Evidence<CoverageManifest>,
+	marker: string,
+): void {
+	if (existing.status === 'current') {
+		if (existing.data.pageStorage) manifest.pageStorage = existing.data.pageStorage;
+	} else if (existsSync(marker)) {
+		manifest.pageStorage = 'snapshot-v1';
+	}
+}
+
 export function initializeCoverage(
 	bookDir: string,
 	manifest: CoverageManifest,
@@ -106,11 +118,7 @@ export function initializeCoverage(
 	}
 	// Never switch a migrated workspace back to superseded individual records.
 	const marker = resolveWorkspacePath(bookDir, MARKER);
-	if (existing.status === 'current') {
-		if (existing.data.pageStorage) parsed.pageStorage = existing.data.pageStorage;
-	} else if (existsSync(marker)) {
-		parsed.pageStorage = 'snapshot-v1';
-	}
+	retainSnapshotSelection(parsed, existing, marker);
 	mkdirSync(directory, { recursive: true });
 	writeFileSync(marker, '', { flag: 'a' });
 	if (!pages) {
@@ -127,8 +135,9 @@ export function initializeCoverage(
 	const records = validatedCoveragePages(pages, manifestSha256, selected);
 	if (records.size !== selected.size) throw new Error('Incomplete coverage selection');
 	const validated = [...records.values()];
-	if (existing.status !== 'current' && !parsed.pageStorage && selected.size === 1) {
-		for (const page of validated) writeJson(pagePath(bookDir, page.page), page);
+	const singlePage = validated.length === 1 ? validated[0] : undefined;
+	if (existing.status !== 'current' && !parsed.pageStorage && singlePage) {
+		writeJson(pagePath(bookDir, singlePage.page), singlePage);
 	} else {
 		// A changed selection must not replace the active snapshot until its manifest commits.
 		parsed.pageStorage = parsed.pageStorage === 'snapshot-v1' ? 'snapshot-v1-alt' : 'snapshot-v1';
@@ -262,6 +271,22 @@ export function writeCoveragePage(
 	writeCoveragePages(bookDir, manifest, [page]);
 }
 
+function mergeSnapshotPages(
+	path: string,
+	manifestSha256: string,
+	selected: ReadonlySet<number>,
+	updates: Map<number, CoveragePage>,
+): CoveragePage[] {
+	const prior = readSnapshot(path, manifestSha256, selected);
+	if (prior.status !== 'current') {
+		throw new Error(`Cannot update ${prior.reason} coverage snapshot`);
+	}
+	for (const [page, record] of prior.data) {
+		if (!updates.has(page)) updates.set(page, record);
+	}
+	return [...updates.values()];
+}
+
 /** A complete multi-page batch migrates the workspace. Publish the selector last. */
 export function writeCoveragePages(
 	bookDir: string,
@@ -283,16 +308,10 @@ export function writeCoveragePages(
 		return parsed;
 	}
 	const path = snapshotPath(bookDir, stored.data.pageStorage);
-	if (!complete) {
-		const prior = readSnapshot(path, manifestSha256, selected);
-		if (prior.status !== 'current') {
-			throw new Error(`Cannot update ${prior.reason} coverage snapshot`);
-		}
-		for (const [page, record] of prior.data) {
-			if (!records.has(page)) records.set(page, record);
-		}
-	}
-	writeSnapshot(path, manifestSha256, complete ? parsed : [...records.values()]);
+	const snapshotPages = complete
+		? parsed
+		: mergeSnapshotPages(path, manifestSha256, selected, records);
+	writeSnapshot(path, manifestSha256, snapshotPages);
 	if (!stored.data.pageStorage) {
 		writeJson(resolveWorkspacePath(bookDir, 'coverage', 'manifest.json'), {
 			...stored.data,

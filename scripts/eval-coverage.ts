@@ -67,7 +67,7 @@ function readPackageVersion(): string {
 }
 
 export function collectSourceRevision(root = ROOT): QualificationSourceRevision {
-	const runGit = (...args: string[]) => execFileSync('git', args, { cwd: root });
+	const runGit = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: root });
 	const headSha = runGit('rev-parse', 'HEAD').toString('utf8').trim();
 	const status = runGit('status', '--porcelain', '--untracked-files=all').toString('utf8');
 	const trackedDiff = runGit('diff', '--binary', 'HEAD', '--');
@@ -75,7 +75,10 @@ export function collectSourceRevision(root = ROOT): QualificationSourceRevision 
 		.toString('utf8')
 		.split('\0')
 		.filter(Boolean)
-		.sort();
+		.sort(
+			(left, right) =>
+				left.localeCompare(right, 'en') || (left < right ? -1 : Number(left > right)),
+		);
 	const hash = createHash('sha256').update(trackedDiff);
 	for (const path of untrackedPaths) {
 		hash
@@ -624,6 +627,7 @@ export async function runOfflineQualification(options?: {
 
 				// Run the ACTUAL coverage-enabled build (enforces policy, validates archive, writes coverage/report.json)
 				const builtEpubPath = join(onDir, 'out.epub');
+				packageVerifiedPagesPerRun = 0;
 				phaseStart = performance.now();
 				await buildEpubFromWorkspace({
 					bookDir: onDir,
@@ -638,6 +642,15 @@ export async function runOfflineQualification(options?: {
 					},
 				});
 				phaseTimingsMs.publicationBuild = performance.now() - phaseStart;
+				if (
+					inventoryPagesPerRun !== benchPages.length ||
+					persistedCoveragePagesPerRun !== benchPages.length ||
+					packageVerifiedPagesPerRun !== benchPages.length
+				) {
+					throw new Error(
+						'Every benchmark sample must inventory, persist, and verify all fixture pages',
+					);
+				}
 				finalBenchmarkEpubPath = builtEpubPath;
 
 				return {
@@ -696,7 +709,11 @@ export async function runOfflineQualification(options?: {
 			epub: finalBenchmarkEpubPath,
 			inventory: finalBenchmarkInventory,
 		});
-		if (pkgVerify.packageStatus !== 'valid' || (pkgVerify.verified?.findings.length ?? 0) > 0) {
+		if (
+			pkgVerify.packageStatus !== 'valid' ||
+			!pkgVerify.verified ||
+			pkgVerify.verified.findings.length > 0
+		) {
 			throw new Error(
 				`Benchmark EPUB failed packaged verification: status=${pkgVerify.packageStatus}, findings=${JSON.stringify(pkgVerify.verified?.findings ?? [])}`,
 			);
@@ -756,7 +773,7 @@ if (isDirectMain) {
 		outputIndex >= 0 &&
 		(!outputPath ||
 			outputPath.startsWith('--') ||
-			process.argv.indexOf('--output', outputIndex + 1) >= 0)
+			process.argv.includes('--output', outputIndex + 1))
 	) {
 		throw new Error('--output requires exactly one file path');
 	}
@@ -769,8 +786,14 @@ if (isDirectMain) {
 	const iterationsIndex = process.argv.indexOf('--iterations');
 	const iterationsText =
 		iterationsArg ?? (iterationsIndex >= 0 ? process.argv[iterationsIndex + 1] : undefined);
-	const iterations = iterationsText === undefined ? undefined : Number.parseInt(iterationsText, 10);
-	if (iterations !== undefined && (!Number.isInteger(iterations) || iterations < 1)) {
+	const iterations = iterationsText === undefined ? undefined : Number(iterationsText);
+	if (
+		(iterationsIndex >= 0 || iterationsArg !== undefined) &&
+		(!iterationsText ||
+			!/^\d+$/.test(iterationsText) ||
+			!Number.isSafeInteger(iterations) ||
+			Number(iterations) < 1)
+	) {
 		throw new Error('--iterations must be a positive integer');
 	}
 	const report = await runOfflineQualification(

@@ -2017,7 +2017,13 @@ export function reconcileCheckpoint(
 	}
 
 	// ── Step 1: Geometry-proposed matching at extraction (handles 1-to-1, 1-to-many, and many-to-1!) ──
-	if (checkpoint === 'extraction') {
+	const measuredItems =
+		checkpoint === 'extraction'
+			? contentItems.filter(
+					item => item.bbox && item.bboxMeasured !== false && isValidMeasuredBBox(item.bbox),
+				)
+			: [];
+	if (measuredItems.length > 0) {
 		type GeoProposal = {
 			src: SourceRegionInput;
 			item: CheckpointOutputItem;
@@ -2031,12 +2037,10 @@ export function reconcileCheckpoint(
 		for (const src of meaningfulSources) {
 			const srcText = sourceExpectedText(src);
 			const srcTokens = srcText ? tokensForComparison(srcText, src.kind, tokenize) : [];
-			for (const item of contentItems) {
+			for (const item of measuredItems) {
 				if (item.page !== undefined && item.page !== src.page) continue;
 				if (!kindsCompatible(src.kind, item.kind)) continue;
-				const hasGeo =
-					item.bbox !== undefined && item.bboxMeasured !== false && isValidMeasuredBBox(item.bbox);
-				const geoScore = hasGeo && item.bbox ? geometryProposesMatch(src.bbox, item.bbox) : 0;
+				const geoScore = item.bbox ? geometryProposesMatch(src.bbox, item.bbox) : 0;
 				if (geoScore <= 0) continue;
 
 				let textScore = 0;
@@ -2323,6 +2327,9 @@ export function reconcileCheckpoint(
 	// ── Step 3: High-confidence 1-to-1 matching in reading order ──
 	// Consumes identical passages (`Listen again.` x2) bijectively in reading order while
 	// deferring split/merged/many-to-many blocks (coverage < 0.72) to Step 4!
+	let firstAvailable = 0;
+	const isClaimed = (item: CheckpointOutputItem) =>
+		itemFullyMatched.has(item.location) || (itemSpans.get(item.location)?.length ?? 0) > 0;
 	for (const src of meaningfulSources) {
 		if (assignedSourceIds.has(src.id)) continue;
 		const srcText = sourceExpectedText(src);
@@ -2331,9 +2338,14 @@ export function reconcileCheckpoint(
 		let bestItem: CheckpointOutputItem | null = null;
 		let bestScore = -1;
 
-		for (const item of contentItems) {
-			if (itemFullyMatched.has(item.location)) continue;
-			if ((itemSpans.get(item.location)?.length ?? 0) > 0) continue;
+		while (firstAvailable < contentItems.length) {
+			const item = contentItems[firstAvailable];
+			if (item && !isClaimed(item)) break;
+			firstAvailable++;
+		}
+		for (let index = firstAvailable; index < contentItems.length; index++) {
+			const item = contentItems[index];
+			if (!item || isClaimed(item)) continue;
 			if (item.page !== undefined && item.page !== src.page) continue;
 			if (!kindsCompatible(src.kind, item.kind)) continue;
 
@@ -2359,6 +2371,10 @@ export function reconcileCheckpoint(
 				}
 			} else if (srcTokens.length > 0) {
 				const outTokens = tokensForComparison(itemText(item), src.kind, tokenize);
+				// Even a full match of the shorter side cannot reach both coverage thresholds.
+				const shorter = Math.min(srcTokens.length, outTokens.length);
+				const longer = Math.max(srcTokens.length, outTokens.length);
+				if (shorter / longer < 0.72) continue;
 				const aligned = alignTokens(srcTokens, outTokens);
 				if (aligned.sourceCoverage < 0.72 || aligned.outputCoverage < 0.72) continue;
 				score = aligned.sourceCoverage * 0.55 + aligned.outputCoverage * 0.45;
