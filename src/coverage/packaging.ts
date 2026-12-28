@@ -329,8 +329,9 @@ function containsPrivateReference(content: string, pattern: RegExp, markupOnly?:
 	if (!pattern.test(content)) return false;
 	if (!markupOnly) return true;
 	// Visible prose can name a file. Tags and comments can disclose private workspace references.
-	const markup = content.match(/<!--[\s\S]*?-->|<[a-zA-Z](?:[^<>"']|"[^"]*"|'[^']*')*>/g) ?? [];
-	return markup.some(tag => pattern.test(tag));
+	const comments = content.match(/<!--[\s\S]*?-->/g) ?? [];
+	const tags = content.match(/<[a-zA-Z](?:[^<>"']|"[^"]*"|'[^']*')*>/g) ?? [];
+	return comments.some(comment => pattern.test(comment)) || tags.some(tag => pattern.test(tag));
 }
 
 function checkPrivateProvenanceLeak(archivePath: string, content: string): PackageIntegrityIssue[] {
