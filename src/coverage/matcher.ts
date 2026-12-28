@@ -1891,6 +1891,14 @@ export function reconcileCheckpoint(
 	diagnostics?: ReconciliationDiagnostics,
 ): CheckpointReconciliationResult {
 	const tokenize = createCachedTokenize(diagnostics);
+	const tokenizeTransient: CachedTokenize = (
+		kind,
+		text,
+		compute = () => tokenizeWithSpans(text),
+	) => {
+		diagnostics?.onTokenization?.(kind, text);
+		return compute();
+	};
 	const generatedLocations: Array<{ location: string; role: GeneratedRole }> = [];
 	const contentItems: CheckpointOutputItem[] = [];
 	for (const item of [...input.items].sort((a, b) => a.order - b.order)) {
@@ -2513,7 +2521,9 @@ export function reconcileCheckpoint(
 
 			const fullText = itemText(item);
 			const existingSpans = itemSpans.get(item.location) ?? [];
-			const freeGaps = computeUncoveredTextSpans(fullText, existingSpans, undefined, tokenize);
+			// Partial matches generate shrinking substrings. Retaining them would grow the cache quadratically.
+			const tokenizeGap = existingSpans.length > 0 ? tokenizeTransient : tokenize;
+			const freeGaps = computeUncoveredTextSpans(fullText, existingSpans, undefined, tokenizeGap);
 			if (freeGaps.length === 0) continue;
 
 			const remainingSrcTokens = srcTokens.slice(srcCursor);
@@ -2521,7 +2531,7 @@ export function reconcileCheckpoint(
 
 			for (const gap of freeGaps) {
 				const gapText = fullText.slice(gap.start, gap.end);
-				const gapTokens = tokensForComparison(gapText, src.kind, tokenize);
+				const gapTokens = tokensForComparison(gapText, src.kind, tokenizeGap);
 				if (gapTokens.length === 0) continue;
 
 				// Case A: Most of `remainingSrcTokens` fits inside a window of `gapTokens` (many-to-one or block+tail).

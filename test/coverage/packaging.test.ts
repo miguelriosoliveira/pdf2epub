@@ -847,6 +847,47 @@ describe('verifyPackagedEpub — converter chrome, image validators, and Markdow
 });
 
 describe('verifyPackagedEpub — hardening edge cases', () => {
+	it('accepts a coverage store path in chapter prose while rejecting a link to it', async () => {
+		const fixture = createSampleWorkspace();
+		try {
+			const coveragePath = 'coverage/pages.json';
+			await buildEpubFromWorkspace({ bookDir: fixture.dir, outputPath: fixture.epubPath });
+			const chapterPath = 'OEBPS/chapter-001.xhtml';
+			const linkedEpub = await mutateZip(readFileSync(fixture.epubPath), async zip => {
+				const chapter = await zip.file(chapterPath)?.async('string');
+				if (!chapter) throw new Error('missing chapter');
+				zip.file(
+					chapterPath,
+					chapter.replace('</section>', `<p><a href="${coveragePath}">Report</a></p></section>`),
+				);
+			});
+			const linked = await parsePackagedEpub(linkedEpub);
+			expect(linked.packageStatus).toBe('invalid');
+			expect(linked.packageErrors).toContainEqual(
+				expect.objectContaining({ code: 'PRIVATE_PROVENANCE_LEAK', location: chapterPath }),
+			);
+
+			const prose = `The coverage report is written to ${coveragePath} after each run.`;
+			const page = readPageFile(fixture.dir, 3);
+			writePageFile(fixture.dir, {
+				...page,
+				blocks: [...page.blocks, makeBlock('p3-coverage-prose', 'paragraph', prose)],
+			});
+			await buildEpubFromWorkspace({ bookDir: fixture.dir, outputPath: fixture.epubPath });
+			const parsed = await parsePackagedEpub(fixture.epubPath);
+			expect(parsed).toMatchObject({
+				packageStatus: 'valid',
+				packageErrors: [],
+				canPublishDraft: true,
+			});
+			expect(parsed.checkpointInput?.items).toContainEqual(
+				expect.objectContaining({ text: prose }),
+			);
+		} finally {
+			fixture.cleanup();
+		}
+	});
+
 	it('does not treat an unrelated rasterized equation asset as verified fidelity', async () => {
 		const fixture = createSampleWorkspace();
 		try {
