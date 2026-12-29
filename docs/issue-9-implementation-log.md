@@ -335,7 +335,100 @@ not measured. The local reports are `vision-e90a369-{1,2,3}.json` and
 `issue-9-e90a369-offline-{1,2,3}.json` under `.cache/issue-71/`; the Vision
 reports identify workspaces with the independent region and EPUB audits.
 
-The 49 review-required recovered headings and ten pre-existing equation flags
-still need separate assessment before claiming that the real-model workflow
-can publish without unnecessary review. Keep issue #9 open until that question
-is resolved against its acceptance criteria.
+## Final qualification on `4736ccc`
+
+The final code head uses coverage verifier 0.4.0. Three independent offline
+processes each used two warmup pairs and 20 measured pairs. Each found all
+36/36 injected failures, with zero observed critical misses. Per-kind false
+investigations and incorrectly unresolved controls were zero:
+
+| Kind     | Correct controls | False investigations | Incorrectly unresolved |
+| -------- | ---------------: | -------------------: | ---------------------: |
+| Prose    |               11 |                 0/11 |                   0/11 |
+| Heading  |                3 |                  0/3 |                    0/3 |
+| Code     |                6 |                  0/6 |                    0/6 |
+| Table    |                2 |                  0/2 |                    0/2 |
+| Equation |                2 |                  0/2 |                    0/2 |
+| Figure   |                1 |                  0/1 |                    0/1 |
+| Caption  |                1 |                  0/1 |                    0/1 |
+| Footnote |                2 |                  0/2 |                    0/2 |
+
+Annotation, running-matter, folio, decoration, noise and unknown had no
+controls in this fixture. The measured median paired overhead and 95% paired
+bootstrap intervals were:
+
+| Offline run | Median paired overhead | 95% paired CI |
+| ----------- | ---------------------: | ------------: |
+| 1           |                  36.0% |    32.4–40.3% |
+| 2           |                  32.3% |    30.6–35.9% |
+| 3           |                  40.8% |    33.9–44.5% |
+
+All three upper confidence bounds meet the 50% ceiling. Peak Node RSS was
+249.4, 220.5 and 242.7 MB; peak heap was 85.3, 75.6 and 84.4 MB. Sampled
+scratch disk was zero bytes and the persistent coverage store was 229,662
+bytes.
+
+Three fresh Apple Vision processes then ran the same generated 50-page
+`notes-50.pdf`, with 220 dpi, batches of ten, an untimed five-page warmup and
+the second pair in reversed order. Each run independently accounted for all
+170 unique reference regions in the checked draft EPUB. No checkpoint records
+were counted as separate regions. All 50 assets had valid bytes; every region
+ended `verified` or `preserved`, with zero unresolved regions, unsupported
+output findings or package errors.
+
+| Vision pair |     Off |      On | Added wall time | Pair Node RSS | Peak heap |
+| ----------- | ------: | ------: | --------------: | ------------: | --------: |
+| 1           | 3.104 s | 3.603 s |           16.1% |      251.4 MB |   93.1 MB |
+| 2           | 3.005 s | 3.702 s |           23.2% |      261.6 MB |  101.0 MB |
+| 3           | 3.095 s | 3.590 s |           16.0% |      253.0 MB |   93.6 MB |
+
+Each pair sampled zero scratch disk and 474,029 bytes of coverage storage. The
+three runs used one measured pair each; OS cache and Vision model residency
+were uncontrolled. Swift subprocess memory and OS temporary files were not
+measured.
+
+The region-level audit used 170 source regions per run, with these per-kind
+results. The control denominators count regions whose initial OCR content was
+correct against the independent fixture reference. The same zero false-alarm
+counts were reproduced in all three pairs.
+
+| Kind     | Source regions | Correct controls | False investigations | Incorrectly unresolved | Packaged text | Packaged image |
+| -------- | -------------: | ---------------: | -------------------: | ---------------------: | ------------: | -------------: |
+| Prose    |             50 |               32 |                 0/32 |                   0/32 |             9 |             41 |
+| Heading  |             60 |               11 |                 0/11 |                   0/11 |            58 |              2 |
+| Code     |             30 |                0 |                  n/a |                    n/a |             0 |             30 |
+| Table    |             10 |                0 |                  n/a |                    n/a |             0 |             10 |
+| Equation |             10 |               10 |                 0/10 |                   0/10 |            10 |              0 |
+| Footnote |             10 |                1 |                  0/1 |                    0/1 |             0 |             10 |
+
+The other eight content kinds had no regions in this generated workload. The
+93 image regions are source-backed preservation fallbacks; the remaining 77
+are verified text. Eighteen intact prose controls were rasterized, so passing
+coverage does not imply reflow. The 49 headings missing from initial OCR were
+recovered as source-matched text. All 30 code regions had formatting loss and
+all ten tables had structure or cell loss, so each was preserved as a source
+image. Nine footnotes lost their separator rule and were also preserved as
+images. The per-region audit dispositioned all 116 initial findings: 49
+missing headings, 18 altered or merged prose regions, 30 code-formatting
+losses, ten table-structure or cell losses and nine missing footnote marks.
+All 116 ended verified or preserved. There were 89 recovery records (49
+native-text and 40 geometric-reconstruction attempts); repeated checkpoint
+records were not included in the region totals.
+
+The 30 initial OCR block flags consisted of 20 code fragments with lost
+formatting and ten equations. The code fragments were replaced by verified
+source-image fallbacks. The ten remaining flags, on pages 2, 7, 12, 17, 22,
+27, 32, 37, 42 and 47, each map to one equation region. Each matches the
+independent fixture equation after whitespace normalization. All ten remain
+flagged by conservative OCR confidence/OOV/garble scoring; five carry an OCR
+score of 0.50. Against this generated reference they are reference-correct
+OCR-quality alerts, not false coverage investigations. They remain in the
+output because the confidence evidence cannot safely be generalized away from
+this known fixture. The product therefore emits a checked draft only, with ten
+pages still marked `needs-review`; it does not claim that coverage proves
+character accuracy.
+
+The offline reports are `issue-9-4736ccc-offline-{1,2,3}.json`. The real-model
+reports are `vision-4736ccc-{1,2,3}.json`; each names the workspace containing
+its independent region and packaged-EPUB audit. All artifacts are local under
+`.cache/issue-71/`.
