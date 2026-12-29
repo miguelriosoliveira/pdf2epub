@@ -377,6 +377,9 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			'equation-1',
 			'figure-1',
 		]);
+		expect(result.updatedInput.items[0]?.asset?.sha256).toBe(
+			fingerprint(new Uint8Array([137, 80, 78, 71])),
+		);
 	});
 
 	it('simulates immediate success on 1st strategy, needs no human approval, skips fallback, and persists history', async () => {

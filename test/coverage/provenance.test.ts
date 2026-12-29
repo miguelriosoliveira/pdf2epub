@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
@@ -21,9 +29,11 @@ import {
 	getUnacknowledgedEditLocations,
 	inspectWorkspaceCoverage,
 	MARKDOWN_PLACEHOLDER_BBOX,
+	migrateWorkspaceStateManifestFingerprint,
 	persistOcrProvenance,
 	reconcileWorkspaceEdits,
 	recordRegionRetry,
+	resumeWorkspaceStateManifestMigration,
 	verifyLegacyWorkspaceFromSource,
 } from '../../src/coverage/provenance.ts';
 import type { ImageFallbackHandler, LocalStrategyExecutor } from '../../src/coverage/recovery.ts';
@@ -496,6 +506,72 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 		expect(result).toMatchObject({ ok: false, reason: 'source-unavailable' });
 		expect(readFileSync(join(bookDir, 'coverage', 'manifest.json'), 'utf8')).toBe(manifestBefore);
 		expect(inspectWorkspaceCoverage(bookDir).status).toBe('stale');
+	});
+	it('retains the migration record while workspace state cannot be read', async () => {
+		const bookDir = createTempDir();
+		makeBookManifest(bookDir, NOTES_PDF, [1], 'mineru');
+		const page: PageDocument = {
+			frontmatter: {
+				page: 1,
+				status: 'reviewed',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'heading',
+					kind: 'heading',
+					text: 'Field notes',
+					bbox: { x: 0.06, y: 0.067, width: 0.34, height: 0.045 },
+					confidence: {
+						composite: 1,
+						ocr: 1,
+						dictionary: 1,
+						garble: 1,
+						flagged: false,
+						reasons: [],
+					},
+				},
+			],
+		};
+		writePageFile(bookDir, page);
+		const old = await verifyLegacyWorkspaceFromSource(bookDir, { verifierVersion: '0.2.0' });
+		if (!old.ok) throw new Error(old.details);
+		const block = page.blocks[0];
+		if (!block) throw new Error('Expected editable heading');
+		block.text = 'Field note';
+		writePageFile(bookDir, page);
+		reconcileWorkspaceEdits(bookDir, old.manifest);
+		const current = readCoveragePage(
+			bookDir,
+			old.manifest,
+			1,
+			new Map([[1, computePageContentDigest(bookDir, 1)]]),
+		);
+		if (current.status !== 'current') throw new Error('Expected reconciled coverage');
+		const updatedManifest = { ...old.manifest, verifierVersion: COVERAGE_VERIFIER_VERSION };
+		beginWorkspaceStateManifestMigration(bookDir, old.manifest, updatedManifest);
+		initializeCoverage(bookDir, updatedManifest, [
+			{ ...current.data, manifestSha256: manifestFingerprint(updatedManifest) },
+		]);
+
+		const statePath = join(bookDir, 'coverage', 'workspace-state.json');
+		const savedStatePath = join(bookDir, 'coverage', 'workspace-state.saved.json');
+		const migrationPath = join(bookDir, 'coverage', 'workspace-state-migration.json');
+		renameSync(statePath, savedStatePath);
+		mkdirSync(statePath);
+		migrateWorkspaceStateManifestFingerprint(bookDir, old.manifest, updatedManifest);
+		expect(existsSync(migrationPath)).toBe(true);
+		resumeWorkspaceStateManifestMigration(bookDir, updatedManifest);
+		expect(existsSync(migrationPath)).toBe(true);
+		rmSync(statePath, { recursive: true, force: true });
+		renameSync(savedStatePath, statePath);
+
+		resumeWorkspaceStateManifestMigration(bookDir, updatedManifest);
+		expect(existsSync(migrationPath)).toBe(false);
+		expect(getUnacknowledgedEditLocations(bookDir, updatedManifest).size).toBeGreaterThan(0);
 	});
 	it.each(['before', 'after'] as const)(
 		'preserves a user edit when migration resumes %s the manifest switch',
