@@ -471,65 +471,114 @@ type RecoveryRefreshOptions = {
 	trustedOcrMarginReadings?: ReturnType<typeof getTrustedOcrMarginReadings>;
 };
 
-function attestedRecoveredHeadingConfidences(options: {
+type VerifiedCoverageRegion = Awaited<
+	ReturnType<typeof coordinateLocalRecovery>
+>['verified']['regions'][number];
+
+type AttestedHeadingConfidenceOptions = {
 	inventory: SourceInventoryInput;
 	verified: Awaited<ReturnType<typeof coordinateLocalRecovery>>['verified'];
 	input: CheckpointInput;
 	originalInput: CheckpointInput;
 	marginReadings: ReadonlyMap<number, readonly OcrLine[]>;
 	threshold: number;
-}): Map<string, TextBlock['confidence']> {
-	const confidenceByLocation = new Map<string, TextBlock['confidence']>();
-	const originalLocations = new Set(options.originalInput.items.map(item => item.location));
+};
+
+function indexCheckpointItemsByLocation(
+	items: readonly CheckpointOutputItem[],
+): Map<string, CheckpointOutputItem[]> {
 	const itemsByLocation = new Map<string, CheckpointOutputItem[]>();
-	for (const item of options.input.items) {
-		const items = itemsByLocation.get(item.location) ?? [];
-		items.push(item);
-		itemsByLocation.set(item.location, items);
+	for (const item of items) {
+		const itemsAtLocation = itemsByLocation.get(item.location) ?? [];
+		itemsAtLocation.push(item);
+		itemsByLocation.set(item.location, itemsAtLocation);
 	}
-	const regionsByLocation = new Map<
-		string,
-		Awaited<ReturnType<typeof coordinateLocalRecovery>>['verified']['regions'][number][]
-	>();
-	for (const region of options.verified.regions) {
+	return itemsByLocation;
+}
+
+function indexVerifiedRegionsByLocation(
+	regions: readonly VerifiedCoverageRegion[],
+): Map<string, VerifiedCoverageRegion[]> {
+	const regionsByLocation = new Map<string, VerifiedCoverageRegion[]>();
+	for (const region of regions) {
 		for (const output of region.outputs) {
-			const regions = regionsByLocation.get(output.location) ?? [];
-			regions.push(region);
-			regionsByLocation.set(output.location, regions);
+			const regionsAtLocation = regionsByLocation.get(output.location) ?? [];
+			regionsAtLocation.push(region);
+			regionsByLocation.set(output.location, regionsAtLocation);
 		}
 	}
+	return regionsByLocation;
+}
+
+function verifiedNativeHeadingText(
+	region: VerifiedCoverageRegion,
+	inventoryById: ReadonlyMap<string, SourceInventoryInput['regions'][number]>,
+): string | undefined {
+	if (region.kind !== 'heading' || region.disposition.state !== 'verified') return;
+	const source = inventoryById.get(region.id);
+	if (source?.page !== region.page || source?.kind !== 'heading') return;
+	if (source.lines.length === 0 || source.lines.some(line => line.nativeText === undefined)) return;
+	const nativeLines = source.lines.map(line => line.nativeText?.trim() ?? '');
+	if (nativeLines.some(line => line.length === 0)) return;
+	return nativeLines.join('\n');
+}
+
+function recoveredHeadingBBox(
+	location: string,
+	region: VerifiedCoverageRegion,
+	nativeText: string,
+	itemsByLocation: ReadonlyMap<string, readonly CheckpointOutputItem[]>,
+): NormalizedBBox | undefined {
+	const itemsAtLocation = itemsByLocation.get(location);
+	if (itemsAtLocation?.length !== 1) return;
+	const item = itemsAtLocation[0];
+	if (
+		item?.kind !== 'heading' ||
+		(item.page !== undefined && item.page !== region.page) ||
+		item.bboxMeasured !== true ||
+		!item.bbox ||
+		(item.text ?? item.lines.join('\n')).trim() !== nativeText ||
+		!isValidMeasuredBBox(item.bbox)
+	)
+		return;
+	return item.bbox;
+}
+
+function uniqueMatchingMarginReading(
+	page: number,
+	nativeText: string,
+	bbox: NormalizedBBox,
+	marginReadings: ReadonlyMap<number, readonly OcrLine[]>,
+): OcrLine | undefined {
+	const matchingReadings = (marginReadings.get(page) ?? []).filter(
+		reading => reading.text.trim() === nativeText && bboxIoU(reading.bbox, bbox) >= 0.5,
+	);
+	return matchingReadings.length === 1 ? matchingReadings[0] : undefined;
+}
+
+function attestedRecoveredHeadingConfidences(
+	options: AttestedHeadingConfidenceOptions,
+): Map<string, TextBlock['confidence']> {
+	const confidenceByLocation = new Map<string, TextBlock['confidence']>();
+	const originalLocations = new Set(options.originalInput.items.map(item => item.location));
+	const itemsByLocation = indexCheckpointItemsByLocation(options.input.items);
+	const regionsByLocation = indexVerifiedRegionsByLocation(options.verified.regions);
 	const inventoryById = new Map(options.inventory.regions.map(region => [region.id, region]));
 
 	for (const [location, regions] of regionsByLocation) {
 		if (originalLocations.has(location) || regions.length !== 1) continue;
 		const region = regions[0];
-		if (region?.kind !== 'heading' || region.disposition.state !== 'verified') continue;
-		const source = inventoryById.get(region.id);
-		if (!source || source.page !== region.page || source.kind !== 'heading') continue;
-		if (source.lines.length === 0 || source.lines.some(line => line.nativeText === undefined))
-			continue;
-		const nativeLines = source.lines.map(line => line.nativeText?.trim() ?? '');
-		if (nativeLines.some(line => line.length === 0)) continue;
-		const nativeText = nativeLines.join('\n');
-		const items = itemsByLocation.get(location);
-		if (items?.length !== 1) continue;
-		const item = items[0];
-		if (
-			item?.kind !== 'heading' ||
-			(item.page !== undefined && item.page !== region.page) ||
-			item.bboxMeasured !== true ||
-			!item.bbox ||
-			(item.text ?? item.lines.join('\n')).trim() !== nativeText
-		)
-			continue;
-		const itemBBox = item.bbox;
-		if (!isValidMeasuredBBox(itemBBox)) continue;
-
-		const matchingReadings = (options.marginReadings.get(region.page) ?? []).filter(
-			reading => reading.text.trim() === nativeText && bboxIoU(reading.bbox, itemBBox) >= 0.5,
+		if (!region) continue;
+		const nativeText = verifiedNativeHeadingText(region, inventoryById);
+		if (nativeText === undefined) continue;
+		const itemBBox = recoveredHeadingBBox(location, region, nativeText, itemsByLocation);
+		if (!itemBBox) continue;
+		const reading = uniqueMatchingMarginReading(
+			region.page,
+			nativeText,
+			itemBBox,
+			options.marginReadings,
 		);
-		if (matchingReadings.length !== 1) continue;
-		const reading = matchingReadings[0];
 		if (!reading) continue;
 		confidenceByLocation.set(
 			location,
