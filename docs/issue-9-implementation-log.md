@@ -335,10 +335,12 @@ not measured. The local reports are `vision-e90a369-{1,2,3}.json` and
 `issue-9-e90a369-offline-{1,2,3}.json` under `.cache/issue-71/`; the Vision
 reports identify workspaces with the independent region and EPUB audits.
 
-## Final qualification on `4736ccc`
+## Final qualification on `36007ec`
 
-The final code head uses coverage verifier 0.4.0. Three independent offline
-processes each used two warmup pairs and 20 measured pairs. Each found all
+The final code head uses coverage verifier 0.4.0. The final Sonar-driven
+refactor splits recovered-heading confidence checks into helpers and keeps
+their eligibility conditions unchanged. Three independent offline processes
+each used two warmup pairs and 20 measured pairs. Each found all
 36/36 injected failures, with zero observed critical misses. Per-kind false
 investigations and incorrectly unresolved controls were zero:
 
@@ -359,12 +361,12 @@ bootstrap intervals were:
 
 | Offline run | Median paired overhead | 95% paired CI |
 | ----------- | ---------------------: | ------------: |
-| 1           |                  36.0% |    32.4–40.3% |
-| 2           |                  32.3% |    30.6–35.9% |
-| 3           |                  40.8% |    33.9–44.5% |
+| 1           |                  37.1% |    34.9–40.2% |
+| 2           |                  38.4% |    36.1–46.7% |
+| 3           |                  39.3% |    34.6–41.5% |
 
 All three upper confidence bounds meet the 50% ceiling. Peak Node RSS was
-249.4, 220.5 and 242.7 MB; peak heap was 85.3, 75.6 and 84.4 MB. Sampled
+220.6, 231.9 and 228.6 MB; peak heap was 68.8, 80.8 and 81.2 MB. Sampled
 scratch disk was zero bytes and the persistent coverage store was 229,662
 bytes.
 
@@ -378,9 +380,9 @@ output findings or package errors.
 
 | Vision pair |     Off |      On | Added wall time | Pair Node RSS | Peak heap |
 | ----------- | ------: | ------: | --------------: | ------------: | --------: |
-| 1           | 3.104 s | 3.603 s |           16.1% |      251.4 MB |   93.1 MB |
-| 2           | 3.005 s | 3.702 s |           23.2% |      261.6 MB |  101.0 MB |
-| 3           | 3.095 s | 3.590 s |           16.0% |      253.0 MB |   93.6 MB |
+| 1           | 3.080 s | 3.582 s |           16.3% |      255.5 MB |   93.1 MB |
+| 2           | 2.996 s | 3.653 s |           21.9% |      261.3 MB |  101.9 MB |
+| 3           | 3.085 s | 3.604 s |           16.8% |      253.7 MB |   93.0 MB |
 
 Each pair sampled zero scratch disk and 474,029 bytes of coverage storage. The
 three runs used one measured pair each; OS cache and Vision model residency
@@ -428,7 +430,15 @@ this known fixture. The product therefore emits a checked draft only, with ten
 pages still marked `needs-review`; it does not claim that coverage proves
 character accuracy.
 
-The offline reports are `issue-9-4736ccc-offline-{1,2,3}.json`. The real-model
-reports are `vision-4736ccc-{1,2,3}.json`; each names the workspace containing
+The offline reports are `issue-9-36007ec-offline-{1,2,3}.json`. The real-model
+reports are `vision-36007ec-{1,2,3}.json`; each names the workspace containing
 its independent region and packaged-EPUB audit. All artifacts are local under
-`.cache/issue-71/`.
+`.cache/issue-71/`. The `pnpm test:vision` integration passed all eight selected
+tests (three skipped). `pnpm test:cov` passed 501 TypeScript tests and three
+Python tests. `pnpm lint:check` and `pnpm typecheck` passed. The product
+verifier passed all four flows at this implementation head.
+
+SonarCloud reported quality gate `OK` and zero open issues in the new-code
+period for `feat/9-qualification` at `36007ec`. The first scan identified a
+complexity issue and an optional-chain style issue in the recovered-heading
+helper; both were fixed and the final scan is clean.
