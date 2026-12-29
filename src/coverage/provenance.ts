@@ -412,16 +412,34 @@ function workspaceStateMigrationPath(bookDir: string): string {
 	return resolveWorkspacePath(bookDir, 'coverage', 'workspace-state-migration.json');
 }
 
-function readWorkspaceStateValue(bookDir: string): WorkspaceState | undefined {
+type WorkspaceStateReadResult =
+	| { status: 'missing' }
+	| { status: 'valid'; state: WorkspaceState }
+	| { status: 'invalid' | 'unavailable' };
+
+function readWorkspaceStateResult(bookDir: string): WorkspaceStateReadResult {
 	const path = workspaceStatePath(bookDir);
-	if (!existsSync(path)) return undefined;
+	let contents: string;
 	try {
-		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
-		const parsed = WorkspaceStateSchema.safeParse(raw);
-		return parsed.success ? parsed.data : undefined;
-	} catch {
-		return undefined;
+		contents = readFileSync(path, 'utf8');
+	} catch (error) {
+		const code =
+			typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+		return code === 'ENOENT' ? { status: 'missing' } : { status: 'unavailable' };
 	}
+	let raw: unknown;
+	try {
+		raw = JSON.parse(contents);
+	} catch {
+		return { status: 'invalid' };
+	}
+	const parsed = WorkspaceStateSchema.safeParse(raw);
+	return parsed.success ? { status: 'valid', state: parsed.data } : { status: 'invalid' };
+}
+
+function readWorkspaceStateValue(bookDir: string): WorkspaceState | undefined {
+	const result = readWorkspaceStateResult(bookDir);
+	return result.status === 'valid' ? result.state : undefined;
 }
 
 function readWorkspaceState(
@@ -451,7 +469,9 @@ export function migrateWorkspaceStateManifestFingerprint(
 ): void {
 	const previousManifestSha256 = manifestFingerprint(previousManifest);
 	const updatedManifestSha256 = manifestFingerprint(updatedManifest);
-	const state = readWorkspaceStateValue(bookDir);
+	const stateResult = readWorkspaceStateResult(bookDir);
+	if (stateResult.status === 'invalid' || stateResult.status === 'unavailable') return;
+	const state = stateResult.status === 'valid' ? stateResult.state : undefined;
 	if (state?.manifestSha256 === previousManifestSha256) {
 		writeWorkspaceState(bookDir, { ...state, manifestSha256: updatedManifestSha256 });
 	}
@@ -510,7 +530,9 @@ export function resumeWorkspaceStateManifestMigration(
 	if (!migration.success) return;
 	const currentManifestSha256 = manifestFingerprint(currentManifest);
 	if (currentManifestSha256 !== migration.data.updatedManifestSha256) return;
-	const state = readWorkspaceStateValue(bookDir);
+	const stateResult = readWorkspaceStateResult(bookDir);
+	if (stateResult.status === 'invalid' || stateResult.status === 'unavailable') return;
+	const state = stateResult.status === 'valid' ? stateResult.state : undefined;
 	if (state?.manifestSha256 === migration.data.previousManifestSha256) {
 		writeWorkspaceState(bookDir, {
 			...state,
