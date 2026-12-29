@@ -284,3 +284,58 @@ The profile and pairs are in `.cache/issue-71/profile-a5def2f.json` and
 `.cache/issue-71/vision-a5def2f-baseline{,-2}.json`. These local results do
 not establish the Vision overhead target; further implementation and final
 real-model qualification remain necessary.
+
+## Recovery performance qualification on `e90a369`
+
+The recovery coordinator now avoids single-region OCR retries when its
+existing ownership check would reject every replacement because the output is
+shared with another region. It attempts the existing grouped fallback, which
+continues to protect user edits and verify neighboring content. Apple Vision
+source-image crops now reuse a local renderer during one recovery pass. The
+renderer reopens the source for every request and terminates after the pass;
+its crops match the existing renderer in the integration test.
+
+The same Apple M6, Node v26.15.1, 50-page generated PDF and Vision settings
+were used for three fresh processes. Each ran an untimed five-page warmup;
+pair 2 reversed the run order. Snapshot copying and draft export were excluded
+from timing. OS caches and Vision model residency remained uncontrolled.
+
+| Vision pair |    Off |     On | Added wall time |
+| ----------- | -----: | -----: | --------------: |
+| 1           | 3.08 s | 3.59 s |           16.4% |
+| 2           | 3.16 s | 3.72 s |           17.6% |
+| 3           | 3.12 s | 3.68 s |           18.2% |
+
+Each pair accounted for all 170 reference regions with no unresolved regions,
+unsupported output findings or package errors. Independent audits of each
+draft matched the reference regions and verified all 50 image assets. Among
+correctly converted controls, unnecessary coverage investigations and
+incorrectly unresolved regions were 0/32 prose, 0/11 headings, 0/10 equations
+and 0/1 footnote; code and table had no correctly converted controls. Figure,
+caption, annotation, running-matter, folio, decoration, noise and unknown were
+absent from this fixture. As before, 18 intact prose regions were rasterized.
+Each run retained 59 OCR review flags across 49 pages and could only publish a
+draft. Coverage verification is not a character-accuracy claim.
+
+Three independent offline processes, with two warmup and 20 measured pairs
+each, detected 36/36 injected failures and met the 50% overhead ceiling:
+
+| Offline run | Median off | Median on | Median added | 95% paired CI |
+| ----------- | ---------: | --------: | -----------: | ------------: |
+| 1           |   34.10 ms |  46.51 ms |        30.7% |    27.2–42.7% |
+| 2           |   32.53 ms |  42.44 ms |        28.7% |    25.1–34.8% |
+| 3           |   35.07 ms |  46.51 ms |        32.0% |    25.5–35.6% |
+
+The offline controls had no unnecessary coverage investigations, incorrectly
+unresolved regions or unnecessary mandatory interventions among 28 correctly
+converted regions. For the Vision pairs, peak sampled Node RSS was 270.3 MB,
+peak heap was 105.7 MB, sampled workspace scratch was zero bytes, and coverage
+storage was 479,791 bytes. Swift subprocess memory and OS temporary files were
+not measured. The local reports are `vision-e90a369-{1,2,3}.json` and
+`issue-9-e90a369-offline-{1,2,3}.json` under `.cache/issue-71/`; the Vision
+reports identify workspaces with the independent region and EPUB audits.
+
+The 49 review-required recovered headings and ten pre-existing equation flags
+still need separate assessment before claiming that the real-model workflow
+can publish without unnecessary review. Keep issue #9 open until that question
+is resolved against its acceptance criteria.

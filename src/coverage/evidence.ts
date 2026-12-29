@@ -6,11 +6,13 @@ import {
 	syncManifestStats,
 	writePageFile,
 } from '../markdown/page-serializer.ts';
+import { scoreBlockConfidence } from '../nlp/confidence-scorer.ts';
 import { BOOK_COVER_ASSET_PATH, BOOK_COVER_MARKDOWN } from '../nlp/figure-detector.ts';
 import { createOcrProvider } from '../ocr/index.ts';
-import type { NormalizedBBox, PageDocument, TextBlock } from '../types/domain.ts';
+import type { NormalizedBBox, OcrLine, PageDocument, TextBlock } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
 import { SourceImageFallbackHandler } from './image-fallback.ts';
+import { bboxIoU } from './inventory.ts';
 import { analyzeBookLayout } from './layout-context.ts';
 import { LocalOcrRecoveryExecutor } from './local-ocr-recovery.ts';
 import {
@@ -33,6 +35,7 @@ import {
 	COVERAGE_VERIFIER_VERSION,
 	computeWorkspaceContentDigests,
 	getTrustedOcrBounds,
+	getTrustedOcrMarginReadings,
 	getUnacknowledgedEditLocations,
 	getUnchangedLegacySourceImageFallbackLocations,
 	inspectWorkspaceCoverage,
@@ -165,6 +168,7 @@ function recoveredHeadingLevel(
 function recoveredConfidence(
 	sourceImage: TextBlock['sourceImage'],
 	existing: TextBlock | undefined,
+	attestedConfidence: TextBlock['confidence'] | undefined,
 ): TextBlock['confidence'] {
 	if (sourceImage) {
 		return {
@@ -176,16 +180,16 @@ function recoveredConfidence(
 			reasons: [],
 		};
 	}
-	return (
-		existing?.confidence ?? {
-			composite: 0,
-			ocr: 0,
-			dictionary: 0,
-			garble: 0,
-			flagged: true,
-			reasons: ['local-ocr-recovery:review-required'],
-		}
-	);
+	if (existing) return existing.confidence;
+	if (attestedConfidence) return attestedConfidence;
+	return {
+		composite: 0,
+		ocr: 0,
+		dictionary: 0,
+		garble: 0,
+		flagged: true,
+		reasons: ['local-ocr-recovery:review-required'],
+	};
 }
 
 function recoveredImageMarkdown(text: string, assetPath: string): string {
@@ -220,6 +224,7 @@ function recoveredBlock(
 	existing: TextBlock | undefined,
 	page: number,
 	index: number,
+	attestedConfidence: TextBlock['confidence'] | undefined,
 ): TextBlock {
 	const itemText = item.text ?? item.lines.join('\n');
 	const sourceImage = recoveredSourceImage(bookDir, item);
@@ -234,7 +239,7 @@ function recoveredBlock(
 		text,
 		bbox,
 		...(kind === 'heading' ? { headingLevel: recoveredHeadingLevel(item, existing) } : {}),
-		confidence: recoveredConfidence(sourceImage, existing),
+		confidence: recoveredConfidence(sourceImage, existing, attestedConfidence),
 		...(sourceImage ? { sourceImage } : {}),
 		...(existing?.repairedByLlm !== undefined ? { repairedByLlm: existing.repairedByLlm } : {}),
 		...(existing?.glmOcrSuggestion !== undefined
@@ -261,6 +266,7 @@ function applyRecoveredPage(
 	bookDir: string,
 	page: PageDocument,
 	items: readonly CheckpointOutputItem[],
+	attestedConfidenceByLocation: ReadonlyMap<string, TextBlock['confidence']>,
 ): boolean {
 	if (items.length === 0) return false;
 	const pageNumber = page.frontmatter.page;
@@ -273,7 +279,14 @@ function applyRecoveredPage(
 	const blocks = [...items]
 		.sort((a, b) => a.order - b.order)
 		.map((item, index) =>
-			recoveredBlock(bookDir, item, byLocation.get(item.location), pageNumber, index),
+			recoveredBlock(
+				bookDir,
+				item,
+				byLocation.get(item.location),
+				pageNumber,
+				index,
+				attestedConfidenceByLocation.get(item.location),
+			),
 		);
 	if (JSON.stringify(blocks) === JSON.stringify(page.blocks)) return false;
 	const flaggedBlocks = blocks.filter(block => block.confidence.flagged).length;
@@ -297,6 +310,7 @@ export function applyRecoveredCheckpointToWorkspace(
 	input: CheckpointInput,
 	expectedInput: CheckpointInput,
 	selectedPages: readonly number[],
+	attestedConfidenceByLocation: ReadonlyMap<string, TextBlock['confidence']> = new Map(),
 ): number[] {
 	const currentInput = transformationInputFromWorkspace(bookDir, selectedPages);
 	if (JSON.stringify(currentInput) !== JSON.stringify(expectedInput)) {
@@ -309,7 +323,14 @@ export function applyRecoveredCheckpointToWorkspace(
 
 	const changedPages: number[] = [];
 	for (const page of docs) {
-		if (applyRecoveredPage(bookDir, page, itemsByPage.get(page.frontmatter.page) ?? [])) {
+		if (
+			applyRecoveredPage(
+				bookDir,
+				page,
+				itemsByPage.get(page.frontmatter.page) ?? [],
+				attestedConfidenceByLocation,
+			)
+		) {
 			changedPages.push(page.frontmatter.page);
 		}
 	}
@@ -441,12 +462,91 @@ type RecoveryRefreshOptions = {
 	selectedPages: readonly number[];
 	sourcePdf: string;
 	bookLanguage: string;
+	bookThreshold: number;
 	ocrEngine: Parameters<typeof createOcrProvider>[0];
 	options: RefreshWorkspaceEvidenceOptions;
 	protectedLocations?: ReadonlySet<string>;
 	deferInventory?: boolean;
 	trustedOcrBounds?: ReturnType<typeof getTrustedOcrBounds>;
+	trustedOcrMarginReadings?: ReturnType<typeof getTrustedOcrMarginReadings>;
 };
+
+function attestedRecoveredHeadingConfidences(options: {
+	inventory: SourceInventoryInput;
+	verified: Awaited<ReturnType<typeof coordinateLocalRecovery>>['verified'];
+	input: CheckpointInput;
+	originalInput: CheckpointInput;
+	marginReadings: ReadonlyMap<number, readonly OcrLine[]>;
+	threshold: number;
+}): Map<string, TextBlock['confidence']> {
+	const confidenceByLocation = new Map<string, TextBlock['confidence']>();
+	const originalLocations = new Set(options.originalInput.items.map(item => item.location));
+	const itemsByLocation = new Map<string, CheckpointOutputItem[]>();
+	for (const item of options.input.items) {
+		const items = itemsByLocation.get(item.location) ?? [];
+		items.push(item);
+		itemsByLocation.set(item.location, items);
+	}
+	const regionsByLocation = new Map<
+		string,
+		Awaited<ReturnType<typeof coordinateLocalRecovery>>['verified']['regions'][number][]
+	>();
+	for (const region of options.verified.regions) {
+		for (const output of region.outputs) {
+			const regions = regionsByLocation.get(output.location) ?? [];
+			regions.push(region);
+			regionsByLocation.set(output.location, regions);
+		}
+	}
+	const inventoryById = new Map(options.inventory.regions.map(region => [region.id, region]));
+
+	for (const [location, regions] of regionsByLocation) {
+		if (originalLocations.has(location) || regions.length !== 1) continue;
+		const region = regions[0];
+		if (region?.kind !== 'heading' || region.disposition.state !== 'verified') continue;
+		const source = inventoryById.get(region.id);
+		if (!source || source.page !== region.page || source.kind !== 'heading') continue;
+		if (source.lines.length === 0 || source.lines.some(line => line.nativeText === undefined))
+			continue;
+		const nativeLines = source.lines.map(line => line.nativeText?.trim() ?? '');
+		if (nativeLines.some(line => line.length === 0)) continue;
+		const nativeText = nativeLines.join('\n');
+		const items = itemsByLocation.get(location);
+		if (items?.length !== 1) continue;
+		const item = items[0];
+		if (
+			item?.kind !== 'heading' ||
+			(item.page !== undefined && item.page !== region.page) ||
+			item.bboxMeasured !== true ||
+			!item.bbox ||
+			(item.text ?? item.lines.join('\n')).trim() !== nativeText
+		)
+			continue;
+		const itemBBox = item.bbox;
+		if (!isValidMeasuredBBox(itemBBox)) continue;
+
+		const matchingReadings = (options.marginReadings.get(region.page) ?? []).filter(
+			reading => reading.text.trim() === nativeText && bboxIoU(reading.bbox, itemBBox) >= 0.5,
+		);
+		if (matchingReadings.length !== 1) continue;
+		const reading = matchingReadings[0];
+		if (!reading) continue;
+		confidenceByLocation.set(
+			location,
+			scoreBlockConfidence(
+				{
+					id: `p${region.page}-attested-${region.id}`,
+					kind: 'heading',
+					text: nativeText,
+					bbox: itemBBox,
+					lines: [reading],
+				},
+				{ threshold: options.threshold, verifyTechnicalContent: true },
+			),
+		);
+	}
+	return confidenceByLocation;
+}
 
 function persistBaselineReconciliation(options: RecoveryRefreshOptions): Map<number, string> {
 	persistReconciliationPages({
@@ -581,11 +681,20 @@ async function runRecoveryRefresh(
 	const pages = readCurrentCoveragePages(options.bookDir, options.manifest, currentDigests);
 	if (JSON.stringify(recovery.updatedInput) !== JSON.stringify(options.originalTransformation)) {
 		try {
+			const attestedConfidenceByLocation = attestedRecoveredHeadingConfidences({
+				inventory: options.inventory,
+				verified: recovery.verified,
+				input: recovery.updatedInput,
+				originalInput: options.originalTransformation,
+				marginReadings: options.trustedOcrMarginReadings ?? new Map(),
+				threshold: options.bookThreshold,
+			});
 			applyRecoveredCheckpointToWorkspace(
 				options.bookDir,
 				recovery.updatedInput,
 				options.originalTransformation,
 				options.selectedPages,
+				attestedConfidenceByLocation,
 			);
 		} catch (error) {
 			restoreBaselineReconciliation(options, pageDigests);
@@ -671,6 +780,7 @@ export async function refreshWorkspaceEvidenceFromSource(
 	if (!loadedInventory.ok) return loadedInventory;
 	const { inventory } = loadedInventory;
 	const trustedOcrBounds = getTrustedOcrBounds(bookDir, manifest);
+	const trustedOcrMarginReadings = getTrustedOcrMarginReadings(bookDir, manifest);
 	const unchangedLegacyFallbacks = getUnchangedLegacySourceImageFallbackLocations(
 		bookDir,
 		manifest,
@@ -777,11 +887,13 @@ export async function refreshWorkspaceEvidenceFromSource(
 		selectedPages,
 		sourcePdf,
 		bookLanguage: bookManifest.language,
+		bookThreshold: bookManifest.threshold,
 		ocrEngine: bookManifest.ocrEngine,
 		options,
 		protectedLocations,
 		deferInventory,
 		trustedOcrBounds,
+		trustedOcrMarginReadings,
 	});
 	if (!recovery.ok) return recovery;
 
