@@ -10,6 +10,7 @@ import {
 	type OcrPageResult,
 } from '../types/domain.ts';
 import type { OcrProvider, OcrRecognizeOptions, RenderPageImageOptions } from './provider.ts';
+import { VisionRenderSession } from './vision-render-session.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -54,6 +55,10 @@ export function resolveOcrBatchSize(
 
 export class VisionOcrProvider implements OcrProvider {
 	readonly engine = 'macos-vision' as const;
+
+	async openRenderSession(pdfPath: string): Promise<VisionRenderSession> {
+		return new VisionRenderSession(await this.ensureBinary(), pdfPath);
+	}
 
 	private async ensureBinary(): Promise<string> {
 		if (!existsSync(SWIFT_SOURCE_PATH)) {

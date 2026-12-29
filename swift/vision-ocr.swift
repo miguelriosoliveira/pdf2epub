@@ -688,6 +688,51 @@ func trimWhitespaceAndPad(_ image: CGImage) -> CGImage {
 	return image.cropping(to: rect) ?? image
 }
 
+struct RenderSessionRequest: Decodable {
+	let page: Int
+	let dpi: Double
+	let outputPath: String
+	let crop: String?
+	let cropPadding: Bool
+	let trimWhitespace: Bool
+}
+
+struct RenderSessionResponse: Encodable {
+	let error: String?
+}
+
+func runRenderSession(pdfUrl: URL) {
+	while let line = readLine() {
+		autoreleasepool {
+			var message: String?
+			do {
+				let request = try JSONDecoder().decode(RenderSessionRequest.self, from: Data(line.utf8))
+				guard let doc = PDFDocument(url: pdfUrl) else {
+					throw HelperError.message("Could not open PDF at path: \(pdfUrl.path)")
+				}
+				guard request.page >= 1 && request.page <= doc.pageCount,
+					let page = doc.page(at: request.page - 1) else {
+					throw HelperError.message("Page \(request.page) out of bounds (1..\(doc.pageCount))")
+				}
+				let image = try renderPdfPageToCGImage(page: page, dpi: request.dpi)
+				let cropped = try request.crop.map {
+					try cropCGImage(image, cropSpec: $0, addPadding: request.cropPadding && !request.trimWhitespace)
+				} ?? image
+				let finalImage = request.trimWhitespace ? trimWhitespaceAndPad(cropped) : cropped
+				try writePng(cgImage: finalImage, to: request.outputPath)
+			} catch {
+				message = String(describing: error)
+			}
+			guard let data = try? JSONEncoder().encode(RenderSessionResponse(error: message)) else {
+				fputs("vision-ocr error: could not encode render response\n", stderr)
+				exit(1)
+			}
+			FileHandle.standardOutput.write(data)
+			FileHandle.standardOutput.write(Data("\n".utf8))
+		}
+	}
+}
+
 func run() throws {
 	let args = Array(CommandLine.arguments.dropFirst())
 	guard let mode = args.first else {
@@ -744,6 +789,10 @@ func run() throws {
 	}
 
 	let pdfUrl = URL(fileURLWithPath: pdfPath)
+	if mode == "render-session" {
+		runRenderSession(pdfUrl: pdfUrl)
+		return
+	}
 	guard let doc = PDFDocument(url: pdfUrl) else {
 		throw HelperError.message("Could not open PDF at path: \(pdfPath)")
 	}
