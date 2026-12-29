@@ -186,3 +186,83 @@
   asset digests before applying changes. The regression replaces the PNG
   during another page's recovery and checks that the new image stays in place
   without being certified as the original source render.
+
+## Qualification on `0a807f8`
+
+Apple M6, Node v26.15.1, the generated 50-page `notes-50.pdf`, and Apple Vision
+at 220 dpi with batches of ten. Each pair ran in a fresh Node process after
+an untimed five-page Vision warmup. Pair 2 reversed the run order. The timed
+comparison excluded snapshot copies and checked draft exports.
+
+| Vision pair | Verification off | Verification on | Added wall time |
+| ----------- | ---------------: | --------------: | --------------: |
+| 1           |           3.35 s |          8.01 s |          139.4% |
+| 2           |           4.23 s |          7.87 s |           86.2% |
+| 3           |           3.99 s |          8.13 s |          103.5% |
+
+Inventory, reconciliation and recovery together took 4.71–4.86 s with
+verification enabled. The adapter reports the Apple Vision model version as
+unknown. OS caches and model residency were uncontrolled. The largest timed
+Node process RSS was 261.1 MB, and the largest sampled heap with verification
+enabled was 95.8 MB. These measurements exclude Swift subprocess memory and
+OS temporary files. No extra workspace scratch outside standard page and
+coverage outputs was observed at the 10 ms sampling interval. Coverage
+storage totaled 500,091 bytes, and the drafts were approximately 786 KB each.
+
+Each pair accounted for the same 170 distinct reference regions. The following
+counts are per fixture across the three repeated runs. A correctly converted
+control had matching content and required structure before recovery. The
+original full-page source render contributes eight controls. Whitespace was
+normalized for the simple equation. The investigation count includes a direct
+coverage finding or recovery attempt for a correctly converted reference
+region. The unresolved count checks its final coverage disposition.
+
+| Kind     | Reference regions | Unnecessary coverage investigations | Incorrectly unresolved | Final source image | Final text |
+| -------- | ----------------: | ----------------------------------: | ---------------------: | -----------------: | ---------: |
+| Heading  |                60 |                                0/11 |                   0/11 |                  2 |         58 |
+| Prose    |                50 |                                0/32 |                   0/32 |                 41 |          9 |
+| Footnote |                10 |                                 0/1 |                    0/1 |                 10 |          0 |
+| Equation |                10 |                                0/10 |                   0/10 |                  0 |         10 |
+| Table    |                10 |                    n/a (0 controls) |       n/a (0 controls) |                 10 |          0 |
+| Code     |                30 |                    n/a (0 controls) |       n/a (0 controls) |                 30 |          0 |
+
+The fixture has no figure, caption, annotation, running-matter, folio,
+decoration, noise or unknown reference regions. Vision initially omitted
+49 section labels from body text, merged or altered 18 column regions, lost
+nine footnote separator rules, and failed to preserve the structure of ten
+tables and 30 code regions. The combined column and footnote crops also
+rasterized 18 of the 32 correctly converted prose regions. Their words are
+preserved inside the crop, with a corresponding loss of selectability.
+
+Before recovery, 20 OCR flags mapped to improperly formatted code fragments
+and ten mapped to equations matching the reference after whitespace
+normalization. Recovery removed the 20 fragments and retained the ten equation
+flags. It added 49 review-required flags for recovered headings. All 49
+heading texts matched the reference in the finished draft. These 59 OCR review
+flags across 49 pages still block normal publication. Each draft passed package
+verification with zero unresolved regions, zero unsupported output findings,
+and byte checks for the original cover and 49 source crops.
+
+The independent offline qualification used three fresh processes with two
+warmup pairs and 20 measured pairs each. Every run detected 36/36 injected
+failures, with zero observed critical misses. Both false-alarm metrics were
+zero for all 28 intact controls. The denominators were 11 prose, three
+heading, six code, two table, two equation, one figure, one caption and two
+footnote regions. The other six kinds had no intact controls.
+
+| Offline run | Median off | Median on | Median paired overhead | 95% paired CI |
+| ----------- | ---------: | --------: | ---------------------: | ------------: |
+| 1           |   29.14 ms |  42.03 ms |                  43.4% |    39.1–49.9% |
+| 2           |   34.81 ms |  49.08 ms |                  45.5% |    35.6–59.7% |
+| 3           |   33.46 ms |  44.56 ms |                  38.3% |    25.7–45.8% |
+
+Offline peak RSS was 220.7 MB, peak heap 76.7 MB, and sampled scratch disk
+zero bytes. The offline coverage store occupied 229,662 bytes. The offline
+ceiling requires all three upper confidence bounds at or below 50%. Run 2
+crossed it, and every Vision pair exceeded 50%. Keep issue #9 open.
+
+The local evidence is under `.cache/issue-71/`. The timing reports are
+`vision-0a807f8-{1,2,3}.json` and `issue-9-0a807f8-offline-{1,2,3}.json`.
+Each Vision report names a workspace containing the same-run pre-recovery
+snapshot, the checked draft EPUB and `independent-draft-audit.json` with
+individual reference regions and OCR flags.
