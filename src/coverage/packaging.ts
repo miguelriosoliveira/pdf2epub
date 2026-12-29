@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { posix as posixPath } from 'node:path';
 import JSZip from 'jszip';
 import { stitchPagesAndGroupChapters } from '../epub/builder.ts';
-import { figureAssetPathFromMarkdown } from '../nlp/figure-detector.ts';
+import { figureAssetPathFromMarkdown, isBookCoverMarkdown } from '../nlp/figure-detector.ts';
 import type { PageDocument } from '../types/domain.ts';
 import { decodeHtmlEntities, stripMarkupTags, stripMarkupTagsExcept } from './html-entities.ts';
 import {
@@ -1916,7 +1916,10 @@ function hydratePackagedFallbackMetadata(
 	for (const page of pages ?? []) {
 		for (const block of page.blocks) {
 			if (!block.sourceImage) continue;
-			const assetPath = figureAssetPathFromMarkdown(block.text);
+			const assetPath =
+				page.frontmatter.page === 1 && isBookCoverMarkdown(block.text)
+					? 'images/cover.png'
+					: figureAssetPathFromMarkdown(block.text);
 			if (!assetPath) continue;
 			fallbackByAsset.set(assetPath, {
 				bbox: block.bbox,

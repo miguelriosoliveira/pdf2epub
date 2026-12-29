@@ -127,3 +127,62 @@
   regions by page, kind and overlapping bounds after preserving recurring text.
   This audits source-region classification; it does not prove packaged output
   fidelity or classify the Vision findings.
+- OCR fragments left beside table and code image crops were traced to measured
+  blocks in the original, same-run Vision capture. Recovery now removes only
+  original blocks whose full page and referenced assets still match the
+  captured digest, whose text and kind still match, and whose measured bounds
+  lie inside the target region without overlapping an unrelated region. User
+  edits, shared outputs and unattested fragments remain protected. A grouped
+  crop for OCR blocks shared by source columns avoids replacing an entire page
+  and losing its heading. Regression tests cover the original duplicate and
+  the order and protection of neighboring content.
+- The first Vision page is initially only a source-rendered book-cover image;
+  recovery used to rebuild its content beside that same image. When the original
+  full-page cover, its asset and the source fingerprint are still valid, the
+  cover now carries the page's independent region IDs through both workspace
+  and EPUB verification. Other engines, altered images and pages with other
+  blocks do not receive that assumption. Repeated verification and packaged
+  output are covered by tests. This retains the already-rasterized first page;
+  it does not turn previously selectable page content into an image.
+- The working-tree Vision diagnostic at `.cache/issue-71/pair-5cCAaN` reports
+  170/170 regions accounted for, no exclusions, zero unresolved region or
+  output findings, and no package errors. It reports 59 OCR flags over 49 pages
+  and remains draft-only, so it is not evidence of an unqualified normal
+  publication. The ordered one-pair run measured 3.48 s off and 9.11 s on;
+  it is not the independent, repeated offline overhead qualification and has
+  uncontrolled OS/model caches. Its source diff hash and detailed metrics are
+  in `.cache/issue-71/vision-cover-candidate.json`. Per-kind classification
+  and a final-revision run remain outstanding.
+- The 50-page diagnostic was compared region by region with the independent
+  reference and the same-run pre-recovery workspace. Preliminary correctly
+  converted controls comprised 11 headings, 32 prose regions, one footnote and
+  ten equations (the latter compared ignoring whitespace). None had an initial
+  transformation finding, a recovery attempt or an unresolved final region.
+  Thus the observed numerator/denominator for both metrics is 0/11, 0/32, 0/1
+  and 0/10 respectively. Table and code had no correctly converted controls:
+  the original table output lost its structure and a cell, and code lost its
+  code formatting. Nine footnotes had the right text but lost their separator
+  rule, so their investigations were necessary. The other 49 section labels
+  were absent from the Markdown body, and 18 column regions were merged or
+  altered. These are exploratory classifications for one dirty-tree Vision run,
+  not final qualification; OCR flags are a separate measurement.
+- Profiling a second ordered Vision diagnostic attributed approximately 3.17 s
+  to 67 source-image fallback requests and 2.02 s to nine higher-resolution
+  OCR requests. The whole verified run took 9.40 s versus 3.75 s without
+  coverage. Sampling and native subprocess work limit the interpretation of
+  these timings. This real-model overhead is above 50%; the previously qualified
+  deterministic overhead must not be presented as a real-model result.
+- The PR's Linux CI failed two migration tests while macOS passed. Those tests
+  inadvertently invoked the platform-selected OCR adapter during unrelated
+  retries. The migration test now uses the real native-text strategy and an
+  explicit no-result stub for OCR strategies, including on the repeat refresh;
+  CI still needs to confirm the diagnosis and the correction.
+- The grouped-column regression found two rejected crop requests before the
+  combined crop. Recovery now uses shared output locations when planning the
+  first request. The regression checks that there is one request, that both
+  column regions are covered and that the heading stays selectable.
+- A cover replacement during recovery used to pass the final workspace check
+  if it kept the same PNG path. Recovery now compares Markdown and referenced
+  asset digests before applying changes. The regression replaces the PNG
+  during another page's recovery and checks that the new image stays in place
+  without being certified as the original source render.

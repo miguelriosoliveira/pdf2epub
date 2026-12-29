@@ -11,7 +11,7 @@ import {
 	type SourceRegionInput,
 } from './matcher.ts';
 import type { CoverageManifest, CoveragePage, CoverageRegion } from './model.ts';
-import { isValidMeasuredBBox } from './provenance.ts';
+import { isValidMeasuredBBox, type TrustedOcrOutput } from './provenance.ts';
 import {
 	fingerprint,
 	manifestFingerprint,
@@ -184,6 +184,8 @@ export type RecoveryCoordinatorOptions = {
 	 */
 	userModifiedRegionIds?: ReadonlySet<string>;
 	userModifiedLocations?: ReadonlySet<string>;
+	/** OCR bounds bound to an unchanged original workspace page. */
+	trustedOcrBounds?: ReadonlyMap<string, TrustedOcrOutput>;
 	/** Optional prior persisted attempts per region (merged with persisted coverage pages if configured). */
 	priorAttemptsByRegion?: ReadonlyMap<string, CoverageRegion['recovery']>;
 	/** Optional coverage store persistence to read prior attempt counts and persist updated history. */
@@ -305,6 +307,7 @@ function bboxEquals(left: NormalizedBBox, right: NormalizedBBox): boolean {
 function planFallbackCrop(
 	source: SourceRegionInput,
 	inventory: SourceInventoryInput,
+	sharedOutputLocations: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): PlannedFallbackCrop {
 	const samePage = inventory.regions.filter(
 		region => region.page === source.page && region.excluded === undefined,
@@ -331,7 +334,13 @@ function planFallbackCrop(
 				);
 			});
 			const overlapping = bboxOverlapArea(sourceBoundsForFallback(region), bbox) > 1e-8;
-			if (!related && !overlapping) continue;
+			const shared = [...covered].some(id => {
+				const locations = sharedOutputLocations.get(id);
+				return [...(sharedOutputLocations.get(region.id) ?? [])].some(location =>
+					locations?.has(location),
+				);
+			});
+			if (!related && !overlapping && !shared) continue;
 			covered.add(region.id);
 			bbox = unionBBoxes(
 				[...covered].flatMap(id => {
@@ -368,8 +377,14 @@ function fullPageFallbackCrop(
 function fallbackCropPlans(
 	source: SourceRegionInput,
 	inventory: SourceInventoryInput,
+	verified: VerifiedCheckpointResult,
 ): PlannedFallbackCrop[] {
-	const primary = planFallbackCrop(source, inventory);
+	const locations = new Map(
+		verified.regions
+			.filter(region => region.page === source.page)
+			.map(region => [region.id, new Set(region.outputs.map(output => output.location))]),
+	);
+	const primary = planFallbackCrop(source, inventory, locations);
 	const plans = [primary];
 	if (primary.cropScope === 'region' && !bboxEquals(primary.contextBBox, primary.bbox)) {
 		plans.push({
@@ -740,6 +755,8 @@ function spliceFallbackReplacement(options: {
 	replacementItem: CheckpointOutputItem;
 	protectedLocations: ReadonlySet<string>;
 	protectedItemDigests: ReadonlyMap<string, string>;
+	trustedOcrBounds: ReadonlyMap<string, TrustedOcrOutput>;
+	inventory: SourceInventoryInput;
 }): SpliceReplacementResult {
 	const targetIds = new Set(options.targetRegions.map(region => region.id));
 	const targetRecs = options.currentVerified.regions.filter(region => targetIds.has(region.id));
@@ -755,6 +772,29 @@ function spliceFallbackReplacement(options: {
 				)
 			: new Set<string>();
 	const removedLocations = new Set([...ownedLocations, ...pageLocations]);
+	for (const item of options.currentInput.items) {
+		const trusted = options.trustedOcrBounds.get(item.location);
+		if (!trusted || !isValidMeasuredBBox(trusted.bbox) || item.asset || item.generatedRole)
+			continue;
+		if ((item.text ?? item.lines.join('\n')) !== trusted.text || item.kind !== trusted.kind)
+			continue;
+		const bounds = trusted.bbox;
+		const owner = options.targetRegions.find(
+			region =>
+				region.page === item.page &&
+				(region.kind === 'table' || region.kind === 'code') &&
+				bboxContainment(bounds, region.bbox) >= 0.99,
+		);
+		if (!owner) continue;
+		const overlapsNeighbor = options.inventory.regions.some(
+			region =>
+				region.page === item.page &&
+				!targetIds.has(region.id) &&
+				region.excluded === undefined &&
+				bboxOverlapArea(bounds, region.bbox) > 0,
+		);
+		if (!overlapsNeighbor) removedLocations.add(item.location);
+	}
 	const locationsUsedByOthers = outputLocationsUsedByOtherRegions(
 		options.currentVerified,
 		targetIds,
@@ -790,14 +830,21 @@ function spliceFallbackReplacement(options: {
 	const firstTarget = [...options.targetRegions].sort((a, b) =>
 		a.page !== b.page ? a.page - b.page : a.order - b.order,
 	)[0];
-	const insertIndex = fallbackInsertionIndex({
-		items: candidate.items,
-		removedLocations,
-		firstRemovedIndex,
-		firstTarget,
-		currentVerified: options.currentVerified,
-	});
 	const kept = candidate.items.filter(item => !removedLocations.has(item.location));
+	const insertIndex =
+		ownedLocations.size === 0 && !options.replaceWholePage && firstTarget
+			? insertionIndexForMissingRegion(
+					kept,
+					sourcePositionsByLocation(options.currentVerified),
+					firstTarget,
+				)
+			: fallbackInsertionIndex({
+					items: candidate.items,
+					removedLocations,
+					firstRemovedIndex,
+					firstTarget,
+					currentVerified: options.currentVerified,
+				});
 	const before = kept.slice(0, Math.min(insertIndex, kept.length));
 	const after = kept.slice(Math.min(insertIndex, kept.length));
 	candidate.items = [...before, { ...options.replacementItem }, ...after].map((item, index) => ({
@@ -1649,6 +1696,7 @@ class LocalRecoveryCoordinator {
 	private readonly pages: number[];
 	private readonly userModifiedRegionIds: Set<string>;
 	private readonly userModifiedLocations: Set<string>;
+	private readonly trustedOcrBounds: ReadonlyMap<string, TrustedOcrOutput>;
 	private readonly persistedAttemptsByRegion = new Map<string, CoverageRegion['recovery']>();
 	private readonly priorPrintedLabelsByPage = new Map<number, string>();
 	private readonly priorObservationsByRegion = new Map<string, OutputObservationInput[]>();
@@ -1675,6 +1723,7 @@ class LocalRecoveryCoordinator {
 		this.pages = [...new Set(options.inventory.selectedPages)].sort((a, b) => a - b);
 		this.userModifiedRegionIds = new Set(options.userModifiedRegionIds ?? []);
 		this.userModifiedLocations = new Set(options.userModifiedLocations ?? []);
+		this.trustedOcrBounds = options.trustedOcrBounds ?? new Map();
 		this.seedPriorAttempts(options.priorAttemptsByRegion);
 	}
 
@@ -2227,7 +2276,7 @@ class LocalRecoveryCoordinator {
 					: 'Local retries exhausted; no image fallback handler configured',
 			};
 		}
-		const plans = fallbackCropPlans(context.source, this.inventory);
+		const plans = fallbackCropPlans(context.source, this.inventory, this.currentVerified);
 		let lastFailure = 'Fallback handler returned no replacement crop';
 		for (const plan of plans) {
 			const requested = await this.requestFallback(context, attempts, plan);
@@ -2312,6 +2361,8 @@ class LocalRecoveryCoordinator {
 			),
 			protectedLocations: this.userModifiedLocations,
 			protectedItemDigests: this.protectedItemDigests,
+			trustedOcrBounds: this.trustedOcrBounds,
+			inventory: this.inventory,
 		});
 		if (!spliced.ok) return { status: 'rejected-invalid', reason: spliced.reason };
 
