@@ -6,10 +6,12 @@ import {
 	applyRecoveredCheckpointToWorkspace,
 	refreshWorkspaceEvidenceFromSource,
 } from '../../src/coverage/evidence.ts';
+import { LocalOcrRecoveryExecutor } from '../../src/coverage/local-ocr-recovery.ts';
 import { transformationInputFromWorkspace } from '../../src/coverage/matcher.ts';
 import { CoverageManifestSchema } from '../../src/coverage/model.ts';
 import {
 	acknowledgeUserModification,
+	COVERAGE_VERIFIER_VERSION,
 	captureOcrBatchProvenance,
 	computePageContentDigest,
 	computeRecognitionConfigSha256,
@@ -23,6 +25,7 @@ import {
 } from '../../src/coverage/provenance.ts';
 import {
 	fingerprint,
+	initializeCoverage,
 	manifestFingerprint,
 	readCoveragePage,
 	writeCoveragePage,
@@ -69,6 +72,270 @@ function makeBookManifest(
 }
 
 describe('OCR provenance, workspace edits and reloads (01.05)', () => {
+	it('refuses verifier migration if the original source PDF is unavailable', async () => {
+		const bookDir = createTempDir();
+		const pdfPath = join(bookDir, 'source.pdf');
+		writeFileSync(pdfPath, readFileSync(NOTES_PDF));
+		makeBookManifest(bookDir, pdfPath, [1], 'mineru');
+		writePageFile(bookDir, {
+			frontmatter: {
+				page: 1,
+				status: 'clean',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [],
+		});
+		const old = await verifyLegacyWorkspaceFromSource(bookDir, { verifierVersion: '0.2.0' });
+		if (!old.ok) throw new Error(old.details);
+		const manifestBefore = readFileSync(join(bookDir, 'coverage', 'manifest.json'), 'utf8');
+		rmSync(pdfPath);
+		const result = await refreshWorkspaceEvidenceFromSource(bookDir);
+		expect(result).toMatchObject({ ok: false, reason: 'source-unavailable' });
+		expect(readFileSync(join(bookDir, 'coverage', 'manifest.json'), 'utf8')).toBe(manifestBefore);
+		expect(inspectWorkspaceCoverage(bookDir).status).toBe('stale');
+	});
+	it.each(['before', 'after'] as const)(
+		'preserves a user edit when migration resumes %s the manifest switch',
+		async interrupted => {
+			const bookDir = createTempDir();
+			makeBookManifest(bookDir, NOTES_PDF, [1], 'mineru');
+			const page: PageDocument = {
+				frontmatter: {
+					page: 1,
+					status: 'reviewed',
+					confidence: 1,
+					flaggedBlocks: 0,
+					continuesFromPrev: false,
+					continuesToNext: false,
+				},
+				blocks: [
+					{
+						id: 'heading',
+						kind: 'heading',
+						text: 'Field notes',
+						bbox: { x: 0.06, y: 0.067, width: 0.34, height: 0.045 },
+						confidence: {
+							composite: 1,
+							ocr: 1,
+							dictionary: 1,
+							garble: 1,
+							flagged: false,
+							reasons: [],
+						},
+					},
+				],
+			};
+			writePageFile(bookDir, page);
+			const old = await verifyLegacyWorkspaceFromSource(bookDir, { verifierVersion: '0.2.0' });
+			if (!old.ok) throw new Error(old.details);
+			const block = page.blocks[0];
+			if (!block) throw new Error('Expected editable heading');
+			block.text = 'Field note';
+			writePageFile(bookDir, page);
+			expect(reconcileWorkspaceEdits(bookDir, old.manifest).status).toBe('reconciled');
+			if (interrupted === 'after') {
+				const current = readCoveragePage(
+					bookDir,
+					old.manifest,
+					1,
+					new Map([[1, computePageContentDigest(bookDir, 1)]]),
+				);
+				if (current.status !== 'current') throw new Error('Expected reconciled coverage');
+				const updatedManifest = { ...old.manifest, verifierVersion: COVERAGE_VERIFIER_VERSION };
+				initializeCoverage(bookDir, updatedManifest, [
+					{ ...current.data, manifestSha256: manifestFingerprint(updatedManifest) },
+				]);
+				expect(inspectWorkspaceCoverage(bookDir).status).toBe('damaged');
+			}
+
+			const executor = new LocalOcrRecoveryExecutor({ sourcePdf: NOTES_PDF });
+			let headingTargeted = false;
+			const result = await refreshWorkspaceEvidenceFromSource(bookDir, {
+				fallback: false,
+				recoveryExecutor: {
+					async runStrategy(request) {
+						if (request.region.lines.some(line => line.nativeText === 'Field notes')) {
+							headingTargeted = true;
+						}
+						return executor.runStrategy(request);
+					},
+				},
+			});
+			expect(result.ok).toBe(true);
+			expect(readPageFile(bookDir, 1).blocks.some(item => item.text === block.text)).toBe(true);
+			expect(headingTargeted).toBe(true);
+			const retried = await refreshWorkspaceEvidenceFromSource(bookDir, { fallback: false });
+			expect(retried.ok).toBe(true);
+			expect(readPageFile(bookDir, 1).blocks.some(item => item.text === block.text)).toBe(true);
+		},
+	);
+	it('does not carry an earlier acknowledgement across a later edit and verifier migration', async () => {
+		const bookDir = createTempDir();
+		makeBookManifest(bookDir, NOTES_PDF, [1], 'mineru');
+		const page: PageDocument = {
+			frontmatter: {
+				page: 1,
+				status: 'reviewed',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'heading',
+					kind: 'heading',
+					text: 'Field notes',
+					bbox: { x: 0.06, y: 0.067, width: 0.34, height: 0.045 },
+					confidence: {
+						composite: 1,
+						ocr: 1,
+						dictionary: 1,
+						garble: 1,
+						flagged: false,
+						reasons: [],
+					},
+				},
+			],
+		};
+		writePageFile(bookDir, page);
+		const old = await verifyLegacyWorkspaceFromSource(bookDir, { verifierVersion: '0.2.0' });
+		if (!old.ok) throw new Error(old.details);
+		const firstPage = old.pages[0];
+		if (!firstPage) throw new Error('Expected coverage page');
+		const heading = firstPage.regions.find(region =>
+			region.observations.some(observation => observation.text === 'Field notes'),
+		);
+		if (!heading) throw new Error('Expected heading evidence');
+		writeCoveragePage(bookDir, old.manifest, {
+			...firstPage,
+			regions: firstPage.regions.map(region =>
+				region.id === heading.id
+					? {
+							...region,
+							disposition: { state: 'user-modified', acknowledged: true, reason: 'Earlier edit' },
+						}
+					: region,
+			),
+		});
+		const block = page.blocks[0];
+		if (!block) throw new Error('Expected editable block');
+		block.text = 'Another user edit';
+		writePageFile(bookDir, page);
+		const before = readFileSync(join(bookDir, 'pages', 'page-0001.md'), 'utf8');
+		const result = await refreshWorkspaceEvidenceFromSource(bookDir, {
+			fallback: false,
+			recoveryExecutor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+		});
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error(result.details);
+		expect(readFileSync(join(bookDir, 'pages', 'page-0001.md'), 'utf8')).toBe(before);
+		const updated = result.pages
+			.flatMap(record => record.regions)
+			.find(region => region.id === heading.id);
+		expect(updated?.disposition.state).not.toBe('user-modified');
+		expect(inspectWorkspaceCoverage(bookDir).unverified).toBe(true);
+	});
+	it('recovers a verifier migration interrupted before writing its new inventory', async () => {
+		const bookDir = createTempDir();
+		makeBookManifest(bookDir, NOTES_PDF, [1], 'mineru');
+		writePageFile(bookDir, {
+			frontmatter: {
+				page: 1,
+				status: 'reviewed',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [],
+		});
+		const old = await verifyLegacyWorkspaceFromSource(bookDir, { verifierVersion: '0.2.0' });
+		expect(old.ok).toBe(true);
+		if (!old.ok) throw new Error(old.details);
+		writeSourceInventory(bookDir, old.manifest, { selectedPages: [1], regions: [] });
+		const updated = { ...old.manifest, verifierVersion: COVERAGE_VERIFIER_VERSION };
+		initializeCoverage(
+			bookDir,
+			updated,
+			old.pages.map(page => ({
+				...page,
+				manifestSha256: manifestFingerprint(updated),
+			})),
+		);
+		expect(inspectWorkspaceCoverage(bookDir).status).toBe('damaged');
+		const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir, {
+			fallback: false,
+			recoveryExecutor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+		});
+		expect(refreshed.ok).toBe(true);
+		expect(inspectWorkspaceCoverage(bookDir).status).toBe('current');
+	});
+
+	it('upgrades a stale verifier when refreshing evidence without overwriting user edits', async () => {
+		const bookDir = createTempDir();
+		makeBookManifest(bookDir, NOTES_PDF, [1], 'mineru');
+		const page: PageDocument = {
+			frontmatter: {
+				page: 1,
+				status: 'reviewed',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'user-edit',
+					kind: 'paragraph',
+					text: 'A user edit must survive revalidation.',
+					bbox: MARKDOWN_PLACEHOLDER_BBOX,
+					confidence: {
+						composite: 1,
+						ocr: 1,
+						dictionary: 1,
+						garble: 1,
+						flagged: false,
+						reasons: [],
+					},
+				},
+			],
+		};
+		writePageFile(bookDir, page);
+		const created = await verifyLegacyWorkspaceFromSource(bookDir, { verifierVersion: '0.2.0' });
+		expect(created.ok).toBe(true);
+		expect(inspectWorkspaceCoverage(bookDir).status).toBe('stale');
+		const editedBlock = page.blocks[0];
+		if (!editedBlock) throw new Error('Expected the user edit block');
+		editedBlock.text = 'An edit made after the old evidence was recorded.';
+		writePageFile(bookDir, page);
+		const before = readFileSync(join(bookDir, 'pages', 'page-0001.md'), 'utf8');
+		const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir, {
+			fallback: false,
+			recoveryExecutor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+		});
+		expect(refreshed.ok).toBe(true);
+		if (!refreshed.ok) throw new Error(refreshed.details);
+		expect(refreshed.manifest.verifierVersion).toBe(COVERAGE_VERIFIER_VERSION);
+		expect(inspectWorkspaceCoverage(bookDir).status).toBe('current');
+		expect(readFileSync(join(bookDir, 'pages', 'page-0001.md'), 'utf8')).toBe(before);
+	});
+
 	it('reports usable, damaged and stale snapshot pages while keeping publication fail-closed', async () => {
 		const bookDir = createTempDir();
 		const selectedPages = [1, 2, 3];
@@ -2210,6 +2477,37 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 
 		// 3) Incremental scan with changed verifierVersion preserves recognition data but invalidates verified checks!
 		markPage2Verified();
+		const beforeVerifierChange = readCoveragePage(
+			bookDir,
+			saved.manifest,
+			2,
+			new Map([[2, computePageContentDigest(bookDir, 2)]]),
+		);
+		if (beforeVerifierChange.status !== 'current') throw new Error('expected current page 2');
+		const firstRegion = beforeVerifierChange.data.regions[0];
+		if (!firstRegion) throw new Error('expected a region to have an old exclusion');
+		const editedRegion = beforeVerifierChange.data.regions[1];
+		if (!editedRegion) throw new Error('expected a second region to be user modified');
+		writeCoveragePage(bookDir, saved.manifest, {
+			...beforeVerifierChange.data,
+			regions: beforeVerifierChange.data.regions.map(region =>
+				region.id === firstRegion.id
+					? {
+							...region,
+							disposition: { state: 'excluded', reason: 'Previously deemed running matter' },
+						}
+					: region.id === editedRegion.id
+						? {
+								...region,
+								disposition: {
+									state: 'user-modified',
+									acknowledged: true,
+									reason: 'Reviewed edit',
+								},
+							}
+						: region,
+			),
+		});
 		const doc3: PageDocument = {
 			frontmatter: {
 				page: 3,
@@ -2273,7 +2571,19 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 		});
 		const p2AfterBump = incVerifierBump.pages.find(p => p.page === 2);
 		expect(p2AfterBump?.regions.length).toBe(4);
-		expect(p2AfterBump?.regions.every(r => r.disposition.state === 'unverified')).toBe(true);
+		expect(p2AfterBump?.regions.find(r => r.id === firstRegion.id)?.disposition.state).toBe(
+			'unverified',
+		);
+		expect(p2AfterBump?.regions.find(r => r.id === editedRegion.id)?.disposition).toEqual({
+			state: 'user-modified',
+			acknowledged: true,
+			reason: 'Reviewed edit',
+		});
+		expect(
+			p2AfterBump?.regions
+				.filter(r => r.id !== editedRegion.id)
+				.every(r => r.disposition.state === 'unverified'),
+		).toBe(true);
 		expect(p2AfterBump?.regions[0]?.observations.length).toBe(1);
 
 		// 4) MinerU exercise heading demoted to paragraph updates provenance kind from 'heading' -> 'prose'!

@@ -29,6 +29,8 @@ Neither a `clean` page nor a valid ZIP proves that the book is complete.
   running matter only when supported by evidence. Printed folios may leave
   the reading flow; retain the mapping to PDF pages and printed labels.
   Record each exclusion and its reason. Repetition alone is insufficient.
+  Until stronger evidence establishes that recurrent margin text is disposable,
+  preserve it as an ambiguous source region rather than excluding it.
 - Fonts, wrapping and placement may change. Preserve meaningful indentation,
   blank lines, color, shading, underlines, strikeouts, alignment, rules and
   spatial relationships. When unsure whether a mark matters, keep it.
@@ -142,6 +144,10 @@ record retains its regions, observations, contributors, links, findings and
 recovery history. Storage changes alone leave evidence fingerprints intact.
 A complete rescan with a changed manifest can also switch to a snapshot,
 including for a one-page workspace after recognition settings change.
+
+Workspaces using an older coverage verifier remain unverified until their source
+evidence is refreshed. Run `pnpm start verify <bookDir>` with the original PDF
+available to rebuild the inventory and migrate the verifier version.
 
 An incremental scan that changes the selection writes the complete replacement
 to the inactive file, alternating between `pages.json` and `pages-alt.json`,

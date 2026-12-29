@@ -1,10 +1,12 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { bboxIoU } from '../../src/coverage/inventory.ts';
 import {
 	analyzeBookLayout,
 	selectRepresentativeContextPages,
 } from '../../src/coverage/layout-context.ts';
 import { generateNotesPdf } from '../fixtures/coverage/generate.ts';
+import { notesBenchmarkReference } from '../fixtures/coverage/reference.ts';
 
 const FIXTURES_DIR = resolve(import.meta.dirname, '../fixtures/coverage');
 
@@ -219,7 +221,40 @@ function summarizePage(result: Awaited<ReturnType<typeof analyzeBookLayout>>, pa
 }
 
 describe('book-wide layout context and exclusions (01.04)', () => {
-	it('documents the incorrect exclusion of a repeated notice without terminal punctuation', async () => {
+	it('matches every annotated region by kind and location after book-wide layout analysis', async () => {
+		const result = await analyzeBookLayout(generateNotesPdf(50));
+		const used = new Set<string>();
+		const missing: string[] = [];
+		for (const [id, source] of Object.entries(notesBenchmarkReference(50))) {
+			const page = result.pages.find(entry => entry.page === source.page);
+			const match =
+				page?.status === 'ok'
+					? page.meaningfulRegions.find(
+							region =>
+								!used.has(region.id) &&
+								region.kind === source.kind &&
+								bboxIoU(region.bbox, source.bbox) >= 0.5,
+						)
+					: undefined;
+			if (match) used.add(match.id);
+			else missing.push(id);
+		}
+		expect(missing).toEqual([]);
+		expect(used.size).toBe(170);
+	});
+	it('promotes each section label using book-wide typography in the notes benchmark', async () => {
+		const result = await analyzeBookLayout(generateNotesPdf(50));
+		for (const page of result.pages) {
+			expect(page.status).toBe('ok');
+			if (page.status !== 'ok') throw new Error('Expected inspected page');
+			const label = `Section ${String(page.page).padStart(3, '0')}`;
+			expect(
+				page.meaningfulRegions.find(region => region.lines.some(line => line.nativeText === label))
+					?.kind,
+			).toBe('heading');
+		}
+	});
+	it('preserves a repeated meaningful notice without terminal punctuation', async () => {
 		const bytes = generateNotesPdf(50);
 		const input = Buffer.from(
 			bytes.toString('latin1').replaceAll('Permit valid until dusk.', 'Permit valid until dusk '),
@@ -231,24 +266,41 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 			expect(page?.status).toBe('ok');
 			if (page?.status !== 'ok') throw new Error('Expected inspected page');
 			expect(
-				page.excludedRegions.some(({ region }) =>
+				page.meaningfulRegions.some(region =>
 					region.lines.some(line => line.nativeText?.trim() === 'Permit valid until dusk'),
 				),
 			).toBe(true);
 		}
 	});
 
-	it('documents the incorrect exclusion of the repeated permit notice in the notes benchmark', async () => {
+	it('preserves the repeated meaningful permit notice in the notes benchmark', async () => {
 		const result = await analyzeBookLayout(generateNotesPdf(50));
 		for (let pageNumber = 1; pageNumber <= 50; pageNumber += 5) {
 			const page = result.pages.find(entry => entry.page === pageNumber);
 			expect(page?.status).toBe('ok');
 			if (page?.status !== 'ok') throw new Error('Expected inspected page');
 			expect(
-				page.excludedRegions.some(({ region }) =>
+				page.meaningfulRegions.some(region =>
 					region.lines.some(line => line.nativeText === 'Permit valid until dusk.'),
 				),
 			).toBe(true);
+		}
+	});
+
+	it('retains independently established sequential printed folios', async () => {
+		const pdf = makeBookPdf(
+			[1, 2, 3].map(page => ({
+				commands: [
+					text(20, 300, `Ordinary content for page ${page}.`, 10),
+					text(155, 18, String(page), 9),
+				],
+			})),
+		);
+		const result = await analyzeBookLayout(pdf);
+		expect(result.profile.printedPages.map(entry => entry.printedLabel)).toEqual(['1', '2', '3']);
+		for (const page of result.pages) {
+			if (page.status !== 'ok') throw new Error('Expected inspected page');
+			expect(page.excludedRegions.some(entry => entry.decision.category === 'folio')).toBe(true);
 		}
 	});
 	it('recognizes embedded edge folios while rejecting ordinary prose separators', async () => {
@@ -319,9 +371,7 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		).toBe(true);
 
 		const p5 = summarizePage(full, 5);
-		expect(
-			p5.excluded.some(e => e.category === 'running-header' && e.text === 'Tides and Locks'),
-		).toBe(true);
+		expect(p5.meaningful).toContainEqual({ kind: 'prose', text: 'Tides and Locks' });
 		expect(p5.meaningful).toContainEqual({ kind: 'prose', text: 'Example: open valve A.' });
 		expect(p5.meaningful).toContainEqual({ kind: 'prose', text: 'See Appendix 1' });
 		expect(summarizePage(full, 6).meaningful).toContainEqual({
@@ -329,11 +379,10 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 			text: 'See Appendix 2',
 		});
 
-		expect(
-			summarizePage(full, 7).excluded.some(
-				e => e.category === 'running-footer' && e.text === 'Harbor Authority',
-			),
-		).toBe(true);
+		expect(summarizePage(full, 7).meaningful).toContainEqual({
+			kind: 'prose',
+			text: 'Harbor Authority',
+		});
 
 		expect(summarizePage(full, 2).printedLabel).toBe('i');
 		expect(summarizePage(full, 3).printedLabel).toBe('ii');
@@ -349,10 +398,12 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		const p15 = full.pages.find(p => p.page === 15);
 		expect(p14?.status === 'ok' && p15?.status === 'ok').toBe(true);
 		if (p14?.status === 'ok' && p15?.status === 'ok') {
-			expect(p14.meaningfulRegions[0]?.relationships).toContainEqual({
+			expect(
+				p14.meaningfulRegions.find(region => region.kind === 'code')?.relationships,
+			).not.toContainEqual({
 				relation: 'continues',
 				targetPage: 15,
-				targetRegionId: p15.meaningfulRegions[0]?.id,
+				targetRegionId: p15.meaningfulRegions.find(region => region.kind === 'code')?.id,
 			});
 		}
 
@@ -374,7 +425,7 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		expect(sampled.some(p => Math.abs(p - 45) <= 2)).toBe(true);
 	});
 
-	it('excludes recurring headers and folios on furniture-only blank pages and heading+code pages', async () => {
+	it('preserves recurring headers and excludes folios on furniture-only and heading+code pages', async () => {
 		const pdf = makeBookPdf([
 			// Page 1: regular prose page with recurring header + folio
 			{
@@ -415,22 +466,18 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		const p3 = result.pages[2];
 		expect(p3?.status).toBe('ok');
 		if (p3?.status === 'ok') {
-			expect(p3.excludedRegions.map(e => e.decision.category).sort()).toEqual([
-				'folio',
-				'running-header',
-			]);
-			expect(p3.meaningfulRegions.map(r => r.kind)).toEqual(['heading', 'code']);
+			expect(p3.excludedRegions.map(e => e.decision.category)).toEqual(['folio']);
+			expect(p3.meaningfulRegions.map(r => r.kind)).toEqual(['prose', 'heading', 'code']);
 		}
 
 		const p4 = result.pages[3];
 		expect(p4?.status).toBe('ok');
 		if (p4?.status === 'ok') {
-			expect(p4.meaningfulRegions).toEqual([]);
-			expect(p4.excludedRegions.map(e => e.decision.category).sort()).toEqual([
-				'folio',
-				'running-header',
+			expect(p4.meaningfulRegions.map(r => r.lines[0]?.nativeText)).toEqual([
+				'Technical Reference',
 			]);
-			expect(p4.blankPageExclusion?.category).toBe('blank-paper');
+			expect(p4.excludedRegions.map(e => e.decision.category)).toEqual(['folio']);
+			expect(p4.blankPageExclusion).toBeUndefined();
 		}
 	});
 

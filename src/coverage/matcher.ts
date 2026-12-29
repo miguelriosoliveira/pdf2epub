@@ -3859,7 +3859,9 @@ function coverageRegionsForPage(
 	});
 }
 
-function reconciliationPagesFromResult(options: PersistReconciliationPagesOptions): CoveragePage[] {
+export function reconciliationPagesFromResult(
+	options: PersistReconciliationPagesOptions,
+): CoveragePage[] {
 	const { regionsByPage, clonedRegionById } = cloneReconciledRegions(
 		options.manifest.selectedPages,
 		options.result.regions,

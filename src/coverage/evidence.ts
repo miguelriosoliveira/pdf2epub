@@ -17,6 +17,7 @@ import {
 	type CheckpointOutputItem,
 	persistReconciliationPages,
 	reconcileCheckpoint,
+	reconciliationPagesFromResult,
 	sourceInventoryFromBookLayout,
 	transformationInputFromWorkspace,
 } from './matcher.ts';
@@ -27,9 +28,11 @@ import {
 	type SourceInventoryInput,
 } from './model.ts';
 import {
+	COVERAGE_VERIFIER_VERSION,
 	computeWorkspaceContentDigests,
 	inspectWorkspaceCoverage,
 	isValidMeasuredBBox,
+	reconcileWorkspaceEdits,
 	verifyLegacyWorkspaceFromSource,
 	type WorkspaceCoverageInspection,
 } from './provenance.ts';
@@ -39,7 +42,12 @@ import {
 	type LocalStrategyExecutor,
 	selectDefaultStrategies,
 } from './recovery.ts';
-import { fingerprintPdf, openCoveragePages, writeSourceInventory } from './store.ts';
+import {
+	fingerprintPdf,
+	initializeCoverage,
+	openCoveragePages,
+	writeSourceInventory,
+} from './store.ts';
 
 const recoveredMarkdown = createBookMarkdown();
 
@@ -305,8 +313,8 @@ async function prepareEvidenceRefresh(
 	const initialInspection = inspectWorkspaceCoverage(bookDir);
 	const missingInventoryMigration =
 		initialInspection.status === 'damaged' &&
-		initialInspection.reason === 'missing' &&
-		initialInspection.details.startsWith('Canonical source inventory is ');
+		(initialInspection.details.startsWith('Canonical source inventory is missing;') ||
+			initialInspection.details.startsWith('Canonical source inventory is stale;'));
 	if (initialInspection.status === 'damaged' && !missingInventoryMigration) {
 		return {
 			ok: false,
@@ -404,6 +412,8 @@ type RecoveryRefreshOptions = {
 	bookLanguage: string;
 	ocrEngine: Parameters<typeof createOcrProvider>[0];
 	options: RefreshWorkspaceEvidenceOptions;
+	protectedLocations?: ReadonlySet<string>;
+	deferInventory?: boolean;
 };
 
 function persistBaselineReconciliation(options: RecoveryRefreshOptions): Map<number, string> {
@@ -414,7 +424,9 @@ function persistBaselineReconciliation(options: RecoveryRefreshOptions): Map<num
 		...(options.inventory.printedLabels ? { printedLabels: options.inventory.printedLabels } : {}),
 		...(options.initialPriorPages.length > 0 ? { priorPages: options.initialPriorPages } : {}),
 	});
-	writeSourceInventory(options.bookDir, options.manifest, options.inventory);
+	if (!options.deferInventory) {
+		writeSourceInventory(options.bookDir, options.manifest, options.inventory);
+	}
 	return computeWorkspaceContentDigests(options.bookDir, options.manifest.selectedPages);
 }
 
@@ -469,6 +481,7 @@ async function runRecoveryRefresh(
 		inventory: options.inventory,
 		input: options.transformation,
 		executor,
+		...(options.protectedLocations ? { userModifiedLocations: options.protectedLocations } : {}),
 		...(fallback ? { fallback } : {}),
 		persistence: {
 			bookDir: options.bookDir,
@@ -530,13 +543,43 @@ async function runRecoveryRefresh(
 	return { ok: true, pages };
 }
 
+function updateVerifierManifest(options: {
+	bookDir: string;
+	manifest: CoverageManifest;
+	targetVersion: string;
+	selectedPages: readonly number[];
+	priorPages: CoveragePage[];
+	reconciled: ReturnType<typeof reconcileCheckpoint>;
+	inventory: SourceInventoryInput;
+}): CoverageManifest | null {
+	const { manifest, targetVersion, selectedPages, priorPages } = options;
+	if (manifest.verifierVersion === targetVersion) return manifest;
+	if (
+		priorPages.length !== manifest.selectedPages.length ||
+		selectedPages.length !== manifest.selectedPages.length ||
+		selectedPages.some((page, index) => page !== manifest.selectedPages[index])
+	)
+		return null;
+	const updatedManifest = { ...manifest, verifierVersion: targetVersion };
+	const updatedPages = reconciliationPagesFromResult({
+		bookDir: options.bookDir,
+		manifest: updatedManifest,
+		result: options.reconciled,
+		...(options.inventory.printedLabels ? { printedLabels: options.inventory.printedLabels } : {}),
+		priorPages,
+	});
+	initializeCoverage(options.bookDir, updatedManifest, updatedPages);
+	return updatedManifest;
+}
+
 export async function refreshWorkspaceEvidenceFromSource(
 	bookDir: string,
 	options: RefreshWorkspaceEvidenceOptions = {},
 ): Promise<RefreshWorkspaceEvidenceResult> {
 	const prepared = await prepareEvidenceRefresh(bookDir, options);
 	if (!prepared.ok) return prepared;
-	const { inspection, manifest } = prepared;
+	const { inspection } = prepared;
+	let { manifest } = prepared;
 	const bookManifest = readBookManifest(bookDir);
 	const sourcePdf = options.sourcePdfOverride ?? bookManifest.sourcePdf;
 	const canReusePersistedInventory = Boolean(
@@ -569,12 +612,46 @@ export async function refreshWorkspaceEvidenceFromSource(
 	);
 	if (!loadedInventory.ok) return loadedInventory;
 	const { inventory } = loadedInventory;
+	const targetVerifierVersion = options.verifierVersion ?? COVERAGE_VERIFIER_VERSION;
+	const editReconciliation =
+		manifest.verifierVersion !== targetVerifierVersion
+			? reconcileWorkspaceEdits(bookDir, manifest)
+			: undefined;
+	if (editReconciliation && !['reconciled', 'unchanged'].includes(editReconciliation.status)) {
+		return {
+			ok: false,
+			reason: 'damaged',
+			details: 'Cannot update verifier evidence while workspace records are damaged.',
+		};
+	}
 	const transformation = transformationInputFromWorkspace(bookDir, selectedPages);
 	const reconciled = reconcileCheckpoint('transformation', inventory, transformation);
 	const initialPriorPages =
-		inspection.status === 'current'
+		inspection.status === 'current' && !editReconciliation
 			? inspection.pages
 			: readCurrentCoveragePages(bookDir, manifest);
+	const deferInventory =
+		manifest.verifierVersion !== targetVerifierVersion || inspection.status === 'damaged';
+	const protectedLocations = new Set(
+		deferInventory ? transformation.items.map(item => item.location) : [],
+	);
+	const updatedManifest = updateVerifierManifest({
+		bookDir,
+		manifest,
+		targetVersion: targetVerifierVersion,
+		selectedPages,
+		priorPages: initialPriorPages,
+		reconciled,
+		inventory,
+	});
+	if (!updatedManifest) {
+		return {
+			ok: false,
+			reason: 'damaged',
+			details: 'Cannot update verifier evidence without current records for every selected page.',
+		};
+	}
+	manifest = updatedManifest;
 	const recovery = await runRecoveryRefresh({
 		bookDir,
 		manifest,
@@ -587,6 +664,8 @@ export async function refreshWorkspaceEvidenceFromSource(
 		bookLanguage: bookManifest.language,
 		ocrEngine: bookManifest.ocrEngine,
 		options,
+		protectedLocations,
+		deferInventory,
 	});
 	if (!recovery.ok) return recovery;
 
@@ -603,6 +682,7 @@ export async function refreshWorkspaceEvidenceFromSource(
 		...(inventory.printedLabels ? { printedLabels: inventory.printedLabels } : {}),
 		priorPages: recovery.pages,
 	});
+	if (deferInventory) writeSourceInventory(bookDir, manifest, inventory);
 
 	return {
 		ok: true,
