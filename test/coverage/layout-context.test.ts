@@ -1,8 +1,13 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { bboxIoU } from '../../src/coverage/inventory.ts';
+import {
+	bboxIoU,
+	buildSourceInventory,
+	type InventoryRegion,
+} from '../../src/coverage/inventory.ts';
 import {
 	analyzeBookLayout,
+	classifyBookLayout,
 	selectRepresentativeContextPages,
 } from '../../src/coverage/layout-context.ts';
 import { generateNotesPdf } from '../fixtures/coverage/generate.ts';
@@ -173,14 +178,17 @@ function buildSixteenPageBook(): Buffer {
 			commands: [
 				text(20, 376, 'Field Manual', 9),
 				text(32, 80, 'def check(depth):', 10),
-				text(32, 66, '    return depth > 0', 10),
+				text(32, 66, '    limit = (depth +', 10),
+				text(100, 18, 'Harbor Authority', 9),
 				text(20, 18, '11', 9),
 			],
 		},
 		{
 			commands: [
 				text(200, 376, 'Tides and Locks', 9),
-				text(32, 330, '    log(depth)', 10),
+				text(32, 344, '        1)', 10),
+				text(32, 330, '    return depth > limit', 10),
+				text(100, 18, 'Harbor Authority', 9),
 				text(280, 18, '12', 9),
 			],
 		},
@@ -248,27 +256,33 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		expect(missing).toEqual([]);
 		expect(used.size).toBe(170);
 
-		const crossPageRelationships = notesBenchmarkRelationships(50).filter(
-			expected => matches.get(expected.from)?.page !== matches.get(expected.to)?.page,
+		const sectionBoundaryCodePairs = notesBenchmarkRelationships(50).filter(
+			pair => matches.get(pair.from)?.page !== matches.get(pair.to)?.page,
 		);
-		const missingRelationships = crossPageRelationships.filter(expected => {
-			const from = matches.get(expected.from);
-			const to = matches.get(expected.to);
-			if (!from || !to) return true;
-			const fromPage = result.pages.find(page => page.page === from.page);
-			const fromRegion =
-				fromPage?.status === 'ok'
-					? fromPage.meaningfulRegions.find(region => region.id === from.regionId)
-					: undefined;
-			return !fromRegion?.relationships.some(
-				relationship =>
-					relationship.relation === expected.relation &&
-					relationship.targetPage === to.page &&
-					relationship.targetRegionId === to.regionId,
-			);
-		});
-		expect(crossPageRelationships).toHaveLength(20);
-		expect(missingRelationships).toEqual([]);
+		expect(sectionBoundaryCodePairs).toHaveLength(20);
+		for (const pair of sectionBoundaryCodePairs) {
+			const from = matches.get(pair.from);
+			const to = matches.get(pair.to);
+			if (!from || !to) throw new Error('Expected every annotated code region to match');
+			const targetPage = result.pages.find(page => page.page === to.page);
+			const sourcePage = result.pages.find(page => page.page === from.page);
+			if (targetPage?.status !== 'ok' || sourcePage?.status !== 'ok') {
+				throw new Error('Expected every annotated page to be inspected');
+			}
+			const section = matches.get(`p${to.page}-section`);
+			const sectionRegion = section
+				? targetPage.meaningfulRegions.find(region => region.id === section.regionId)
+				: undefined;
+			const sourceRegion = sourcePage.meaningfulRegions.find(region => region.id === from.regionId);
+			const targetRegion = targetPage.meaningfulRegions.find(region => region.id === to.regionId);
+			expect(sectionRegion?.kind).toBe('heading');
+			expect(sectionRegion?.order).toBeLessThan(targetRegion?.order ?? -1);
+			expect(sourceRegion?.relationships).not.toContainEqual({
+				relation: pair.relation,
+				targetPage: to.page,
+				targetRegionId: to.regionId,
+			});
+		}
 	});
 	it('promotes each section label using book-wide typography in the notes benchmark', async () => {
 		const result = await analyzeBookLayout(generateNotesPdf(50));
@@ -427,6 +441,12 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		expect(p14?.status === 'ok' && p15?.status === 'ok').toBe(true);
 		if (p14?.status === 'ok' && p15?.status === 'ok') {
 			expect(
+				p14.meaningfulRegions.some(
+					region =>
+						region.ambiguous && region.lines.some(line => line.nativeText === 'Harbor Authority'),
+				),
+			).toBe(true);
+			expect(
 				p14.meaningfulRegions.find(region => region.kind === 'code')?.relationships,
 			).toContainEqual({
 				relation: 'continues',
@@ -514,7 +534,51 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		}
 	});
 
-	it('keeps independent code examples separate across opening section headings', async () => {
+	it.each([
+		{ finalLine: '    return 1' },
+		{ finalLine: '    print("done")' },
+		{ finalLine: '    enabled = True' },
+	])(
+		'keeps independent code examples separate after a completed suite ending with $finalLine',
+		async ({ finalLine }) => {
+			const pdf = makeBookPdf([
+				{
+					commands: [text(40, 100, 'def old():', 10), text(55, 86, finalLine, 10)],
+				},
+				{
+					commands: [
+						text(20, 360, 'Chapter Two', 16),
+						text(48, 100, '    console.log("second")', 10),
+						text(48, 86, '    const result = format(input)', 10),
+					],
+				},
+			]);
+			const result = await analyzeBookLayout(pdf);
+			const pageOne = result.pages.find(page => page.page === 1);
+			const pageTwo = result.pages.find(page => page.page === 2);
+			expect(pageOne?.status).toBe('ok');
+			expect(pageTwo?.status).toBe('ok');
+			if (pageOne?.status !== 'ok' || pageTwo?.status !== 'ok') {
+				throw new Error('Expected both section pages to be inspected');
+			}
+			const chapterTwo = pageTwo.meaningfulRegions.find(
+				region =>
+					region.kind === 'heading' && region.lines.some(line => line.nativeText === 'Chapter Two'),
+			);
+			const firstCode = pageOne.meaningfulRegions.find(region => region.kind === 'code');
+			const secondCode = pageTwo.meaningfulRegions.find(region => region.kind === 'code');
+			expect(chapterTwo).toBeDefined();
+			expect(firstCode).toBeDefined();
+			expect(secondCode).toBeDefined();
+			expect(firstCode?.relationships).not.toContainEqual({
+				relation: 'continues',
+				targetPage: 2,
+				targetRegionId: secondCode?.id,
+			});
+		},
+	);
+
+	it('keeps JavaScript examples separate across opening section headings', async () => {
 		const pdf = makeBookPdf([
 			{
 				commands: [
@@ -555,6 +619,98 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 			targetPage: 2,
 			targetRegionId: secondCode?.id,
 		});
+	});
+
+	it('keeps one-off footer text as a boundary for code continuation', async () => {
+		const pdf = makeBookPdf([
+			{
+				commands: [
+					text(32, 80, 'def check(depth):', 10),
+					text(32, 66, '    return depth > 0', 10),
+					text(100, 18, 'Notice', 8),
+				],
+			},
+			{
+				commands: [text(32, 330, '    log(depth)', 10)],
+			},
+		]);
+		const result = await analyzeBookLayout(pdf);
+		const pageOne = result.pages.find(page => page.page === 1);
+		const pageTwo = result.pages.find(page => page.page === 2);
+		expect(pageOne?.status).toBe('ok');
+		expect(pageTwo?.status).toBe('ok');
+		if (pageOne?.status !== 'ok' || pageTwo?.status !== 'ok') {
+			throw new Error('Expected both code pages to be inspected');
+		}
+		const oneOffNotice = pageOne.meaningfulRegions.find(region =>
+			region.lines.some(line => line.nativeText === 'Notice'),
+		);
+		const firstCode = pageOne.meaningfulRegions.find(region => region.kind === 'code');
+		const secondCode = pageTwo.meaningfulRegions.find(region => region.kind === 'code');
+		expect(oneOffNotice?.ambiguous).toBe(true);
+		expect(firstCode).toBeDefined();
+		expect(secondCode).toBeDefined();
+		expect(firstCode?.relationships).not.toContainEqual({
+			relation: 'continues',
+			targetPage: 2,
+			targetRegionId: secondCode?.id,
+		});
+	});
+
+	it('associates a caption across retained recurring margins', async () => {
+		const inventory = await buildSourceInventory(resolve(FIXTURES_DIR, 'signals.pdf'));
+		const pageTwo = inventory.pages.find(page => page.page === 2);
+		const pageThree = inventory.pages.find(page => page.page === 3);
+		const pageFour = inventory.pages.find(page => page.page === 4);
+		if (pageTwo?.status !== 'ok' || pageThree?.status !== 'ok' || pageFour?.status !== 'ok') {
+			throw new Error('Expected the signals fixture pages to be inspected');
+		}
+		const diagram = pageThree.regions.find(region => region.kind === 'figure');
+		const caption = pageFour.regions.find(region => region.kind === 'caption');
+		const sourceRegion = pageTwo.regions[0];
+		if (!diagram || !caption || !sourceRegion) {
+			throw new Error('Expected the figure, caption, and source region fixture');
+		}
+		diagram.relationships = diagram.relationships.filter(
+			relationship => relationship.relation !== 'caption',
+		);
+		const makeMarginRegion = (
+			id: string,
+			page: number,
+			textValue: string,
+			bbox: InventoryRegion['bbox'],
+		): InventoryRegion => ({
+			...structuredClone(sourceRegion),
+			id,
+			page,
+			order: 0,
+			kind: 'prose',
+			bbox,
+			ambiguous: false,
+			lines: [{ bbox, nativeText: textValue, fontSize: 9 }],
+			marks: [],
+			relationships: [],
+		});
+		const headerBox = { x: 0.62, y: 0.02, width: 0.28, height: 0.025 };
+		const footerBox = { x: 0.3, y: 0.94, width: 0.4, height: 0.025 };
+		pageTwo.regions.unshift(makeMarginRegion('test-header-p2', 2, 'Book Header', headerBox));
+		pageThree.regions.push(makeMarginRegion('test-footer-p3', 3, 'Harbor Authority', footerBox));
+		pageFour.regions.unshift(makeMarginRegion('test-header-p4', 4, 'Book Header', headerBox));
+		pageFour.regions.push(makeMarginRegion('test-footer-p4', 4, 'Harbor Authority', footerBox));
+
+		const layout = classifyBookLayout(inventory);
+		const classifiedFigure = layout.pages
+			.find(page => page.page === 3 && page.status === 'ok')
+			?.meaningfulRegions.find(region => region.id === diagram.id);
+		const classifiedCaption = layout.pages
+			.find(page => page.page === 4 && page.status === 'ok')
+			?.meaningfulRegions.find(region => region.id === caption.id);
+		expect(classifiedFigure?.relationships).toContainEqual({
+			relation: 'caption',
+			targetPage: 4,
+			targetRegionId: caption.id,
+		});
+		expect(classifiedCaption).toBeDefined();
 	});
 
 	it('matches single-page, range, and full-book results identically on notes.pdf and signals.pdf fixtures', async () => {

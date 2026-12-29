@@ -34,6 +34,7 @@ import {
 	computeWorkspaceContentDigests,
 	getTrustedOcrBounds,
 	getUnacknowledgedEditLocations,
+	getUnchangedLegacySourceImageFallbackLocations,
 	inspectWorkspaceCoverage,
 	isValidMeasuredBBox,
 	migrateWorkspaceStateManifestFingerprint,
@@ -662,9 +663,13 @@ export async function refreshWorkspaceEvidenceFromSource(
 	if (!loadedInventory.ok) return loadedInventory;
 	const { inventory } = loadedInventory;
 	const trustedOcrBounds = getTrustedOcrBounds(bookDir, manifest);
+	const unchangedLegacyFallbacks = getUnchangedLegacySourceImageFallbackLocations(
+		bookDir,
+		manifest,
+	);
 	const targetVerifierVersion = options.verifierVersion ?? COVERAGE_VERIFIER_VERSION;
 	const editReconciliation =
-		manifest.verifierVersion !== targetVerifierVersion
+		manifest.verifierVersion !== targetVerifierVersion || inspection.status === 'stale'
 			? reconcileWorkspaceEdits(bookDir, manifest)
 			: undefined;
 	if (editReconciliation && !['reconciled', 'unchanged'].includes(editReconciliation.status)) {
@@ -728,7 +733,10 @@ export async function refreshWorkspaceEvidenceFromSource(
 	const protectedLocations = new Set([
 		...(deferInventory
 			? transformation.items
-					.filter(item => !trustedOcrBounds.has(item.location))
+					.filter(
+						item =>
+							!trustedOcrBounds.has(item.location) && !unchangedLegacyFallbacks.has(item.location),
+					)
 					.map(item => item.location)
 			: []),
 		...getUnacknowledgedEditLocations(bookDir, manifest),
