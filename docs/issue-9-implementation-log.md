@@ -266,3 +266,21 @@ The local evidence is under `.cache/issue-71/`. The timing reports are
 Each Vision report names a workspace containing the same-run pre-recovery
 snapshot, the checked draft EPUB and `independent-draft-audit.json` with
 individual reference regions and OCR flags.
+
+## Merged-main baseline on `a5def2f`
+
+Three independent offline processes, each with two warmup and 20 measured
+pairs, detected all 36 injected failures and met the 50% overhead ceiling.
+Their median paired overheads were 32.2%, 28.7% and 34.7%; the respective
+95% confidence intervals were 30.3–42.3%, 22.2–32.0% and 20.5–37.9%.
+The reports are `.cache/issue-71/issue-9-a5def2f-offline-{1,2,3}.json`.
+
+Two Apple Vision diagnostic pairs on the same revision measured 150.9% and
+160.0% added wall time, with normal publication still blocked by review flags.
+In the first pair, verification off took 3.10 s and on took 7.79 s; recovery
+took 4.74 s. A separate profile measured 2.45 s across 49 source-image
+fallback requests and 1.90 s across nine higher-resolution OCR requests.
+The profile and pairs are in `.cache/issue-71/profile-a5def2f.json` and
+`.cache/issue-71/vision-a5def2f-baseline{,-2}.json`. These local results do
+not establish the Vision overhead target; further implementation and final
+real-model qualification remain necessary.

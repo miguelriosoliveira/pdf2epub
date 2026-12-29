@@ -22,9 +22,15 @@ export interface RenderPageImageOptions {
 	trimWhitespace?: boolean;
 }
 
+export interface RenderSession {
+	renderPageImage(options: RenderPageImageOptions): Promise<string>;
+	close(): Promise<void>;
+}
+
 export interface OcrProvider {
 	readonly engine: OcrEngine;
 	getPdfPageCount(pdfPath: string): Promise<number>;
 	recognizePages(options: OcrRecognizeOptions): Promise<OcrBatchOutput>;
 	renderPageImage(options: RenderPageImageOptions): Promise<string>;
+	openRenderSession?(pdfPath: string): Promise<RenderSession>;
 }

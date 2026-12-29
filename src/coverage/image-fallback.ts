@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { RenderPageImageOptions } from '../ocr/provider.ts';
+import type { RenderPageImageOptions, RenderSession } from '../ocr/provider.ts';
 import type { NormalizedBBox } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
 import { isValidMeasuredBBox } from './provenance.ts';
@@ -17,8 +17,10 @@ export type SourceImageFallbackOptions = {
 	bookDir: string;
 	sourcePdf: string;
 	dpi?: number;
+	useRenderSession?: boolean;
 	provider: {
 		renderPageImage(options: RenderPageImageOptions): Promise<string>;
+		openRenderSession?(pdfPath: string): Promise<RenderSession>;
 	};
 };
 
@@ -138,9 +140,35 @@ function renderCropBounds(request: FallbackHandoffRequest): NormalizedBBox {
 
 export class SourceImageFallbackHandler implements ImageFallbackHandler {
 	private readonly options: SourceImageFallbackOptions;
+	private session: Promise<RenderSession> | undefined;
+	private closePromise: Promise<void> | undefined;
 
 	constructor(options: SourceImageFallbackOptions) {
 		this.options = options;
+	}
+
+	close(): Promise<void> {
+		this.closePromise ??= this.closeSession();
+		return this.closePromise;
+	}
+
+	private async closeSession(): Promise<void> {
+		if (!this.session) return;
+		let session: RenderSession;
+		try {
+			session = await this.session;
+		} catch {
+			return;
+		}
+		await session.close();
+	}
+
+	private async renderer(): Promise<Pick<RenderSession, 'renderPageImage'>> {
+		if (this.closePromise) throw new Error('Source image fallback is closed');
+		const open = this.options.provider.openRenderSession;
+		if (!this.options.useRenderSession || !open) return this.options.provider;
+		this.session ??= open.call(this.options.provider, this.options.sourcePdf);
+		return this.session;
 	}
 
 	async requestFallback(request: FallbackHandoffRequest): Promise<FallbackReplacement | null> {
@@ -162,7 +190,8 @@ export class SourceImageFallbackHandler implements ImageFallbackHandler {
 			const filename = basename(outputPath);
 			const relativePath = `figures/${filename}`;
 			const crop = renderCropBounds(request);
-			const renderedPath = await this.options.provider.renderPageImage({
+			const renderer = await this.renderer();
+			const renderedPath = await renderer.renderPageImage({
 				pdfPath: this.options.sourcePdf,
 				page: request.page,
 				outputPath,

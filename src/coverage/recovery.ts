@@ -1930,7 +1930,17 @@ class LocalRecoveryCoordinator {
 		if (!needsRegionRecovery(rec, findings)) return false;
 
 		const context = this.createRegionContext(source, page, rec, findings);
-		const local = await this.runLocalStrategies(context);
+		// A single-region replacement cannot splice a shared output regardless of
+		// what an OCR retry returns. A grouped fallback can preserve both regions.
+		const otherLocations = outputLocationsUsedByOtherRegions(this.currentVerified, source.id);
+		const sharedOutput = rec.outputs.some(output => otherLocations.has(output.location));
+		if (this.fallback && sharedOutput) {
+			context.cause += ' (local replacement would overwrite a shared output)';
+		}
+		const local =
+			this.fallback && sharedOutput
+				? { resolved: false, stoppedForNoNewEvidence: false, attempts: [], systemic: false }
+				: await this.runLocalStrategies(context);
 		if (local.systemic) return true;
 		this.collectedObservationsByRegion.set(source.id, context.collectedObservations);
 		const updatedHistory = this.updateAttemptHistory(context, local.attempts);

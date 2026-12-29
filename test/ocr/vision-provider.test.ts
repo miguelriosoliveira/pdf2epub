@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
@@ -99,6 +99,77 @@ function readPngInkMargins(imagePath: string): number[] {
 const visionFixture = join(import.meta.dirname, '..', 'fixtures', 'vision-regressions.pdf');
 
 describe.skipIf(process.platform !== 'darwin')('Apple Vision with generated PDFs', () => {
+	it('does not render a cached PDF after the source disappears', async () => {
+		const dir = createTempDir();
+		const pdfPath = join(dir, 'source.pdf');
+		copyFileSync(visionFixture, pdfPath);
+		const session = await new VisionOcrProvider().openRenderSession(pdfPath);
+		const options = { pdfPath, page: 2, outputPath: join(dir, 'page.png'), dpi: 72 };
+		try {
+			await session.renderPageImage(options);
+			rmSync(pdfPath);
+			await expect(session.renderPageImage(options)).rejects.toThrow('Could not open PDF');
+			copyFileSync(visionFixture, pdfPath);
+			await expect(session.renderPageImage(options)).resolves.toBe(options.outputPath);
+		} finally {
+			await session.close();
+		}
+	}, 90_000);
+
+	it('renders identical crops in a reusable session and recovers after a bad page', async () => {
+		const dir = createTempDir();
+		const provider = new VisionOcrProvider();
+		const session = await provider.openRenderSession(visionFixture);
+		const crop = { x: 0.25, y: 0.3, width: 0.5, height: 0.35 };
+		try {
+			const single = join(dir, 'single.png');
+			const first = join(dir, 'first.png');
+			const second = join(dir, 'second.png');
+			await provider.renderPageImage({
+				pdfPath: visionFixture,
+				page: 2,
+				outputPath: single,
+				dpi: 72,
+				crop,
+				cropPadding: false,
+			});
+			await session.renderPageImage({
+				pdfPath: visionFixture,
+				page: 2,
+				outputPath: first,
+				dpi: 72,
+				crop,
+				cropPadding: false,
+			});
+			await expect(
+				session.renderPageImage({
+					pdfPath: visionFixture,
+					page: 999,
+					outputPath: join(dir, 'invalid.png'),
+				}),
+			).rejects.toThrow();
+			await session.renderPageImage({
+				pdfPath: visionFixture,
+				page: 2,
+				outputPath: second,
+				dpi: 72,
+				crop,
+				cropPadding: false,
+			});
+			expect(readFileSync(first)).toEqual(readFileSync(single));
+			expect(readFileSync(second)).toEqual(readFileSync(single));
+		} finally {
+			await session.close();
+		}
+		await expect(
+			session.renderPageImage({
+				pdfPath: visionFixture,
+				page: 2,
+				outputPath: join(dir, 'closed.png'),
+			}),
+		).rejects.toThrow();
+	}, 90_000);
+
 	it('recognizes text on multiple pages in separate batches', async () => {
 		const pdfPath = visionFixture;
 		const progress: number[] = [];

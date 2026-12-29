@@ -148,12 +148,14 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			],
 		};
 		const requests: FallbackHandoffRequest[] = [];
-		const result = await coordinateLocalRecovery({
+		const strategyRegions: string[] = [];
+		const options = {
 			checkpoint: 'transformation',
 			inventory,
 			input,
 			executor: {
-				async runStrategy() {
+				async runStrategy(request) {
+					strategyRegions.push(request.region.id);
 					return { observations: [] };
 				},
 			},
@@ -172,14 +174,35 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 					};
 				},
 			},
-		});
+		} satisfies Parameters<typeof coordinateLocalRecovery>[0];
+		const result = await coordinateLocalRecovery(options);
 		const accepted = result.regionReports.find(report => report.regionId === 'right');
 		expect(accepted?.fallback.status).toBe('accepted-preserved');
 		expect(requests).toHaveLength(1);
 		expect(requests[0]?.cropScope).toBe('logical-block');
 		expect(requests[0]?.coveredRegionIds?.sort()).toEqual(['left', 'right']);
+		expect(requests[0]?.cause).toContain('local replacement would overwrite a shared output');
+		expect(strategyRegions).not.toContain('right');
 		expect(result.updatedInput.items.some(item => item.location === 'heading')).toBe(true);
 		expect(result.verified.findings.filter(finding => finding.category === 'order')).toEqual([]);
+
+		strategyRegions.length = 0;
+		const protectedResult = await coordinateLocalRecovery({
+			...options,
+			userModifiedLocations: new Set(['columns']),
+		});
+		expect(protectedResult.updatedInput.items.find(item => item.location === 'columns')?.text).toBe(
+			input.items[1]?.text,
+		);
+		expect(
+			protectedResult.regionReports.find(report => report.regionId === 'right')?.finalState,
+		).not.toBe('preserved');
+		expect(strategyRegions).not.toContain('right');
+
+		strategyRegions.length = 0;
+		const { fallback: _fallback, ...withoutFallback } = options;
+		await coordinateLocalRecovery(withoutFallback);
+		expect(strategyRegions).toContain('right');
 	});
 	it('replaces OCR fragments inside a verified table crop without deleting neighboring output', async () => {
 		const inventory: SourceInventoryInput = {

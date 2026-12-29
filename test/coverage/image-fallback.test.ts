@@ -80,6 +80,81 @@ afterEach(() => {
 });
 
 describe('production source-image fallback', () => {
+	it('reuses and closes a renderer for one recovery pass', async () => {
+		const bookDir = createTempDir();
+		const sourcePdf = join(bookDir, 'source.pdf');
+		writeFileSync(sourcePdf, 'source');
+		let opens = 0;
+		let closes = 0;
+		const rendered: string[] = [];
+		const handler = new SourceImageFallbackHandler({
+			bookDir,
+			sourcePdf,
+			useRenderSession: true,
+			provider: {
+				async renderPageImage() {
+					throw new Error('Expected the session renderer');
+				},
+				async openRenderSession(path) {
+					expect(path).toBe(sourcePdf);
+					opens++;
+					return {
+						async renderPageImage(options) {
+							rendered.push(options.outputPath);
+							writeFileSync(options.outputPath, PNG_BYTES);
+							return options.outputPath;
+						},
+						async close() {
+							closes++;
+						},
+					};
+				},
+			},
+		});
+		await Promise.all([handler.requestFallback(request()), handler.requestFallback(request())]);
+		await handler.close();
+		await handler.close();
+		expect(opens).toBe(1);
+		expect(rendered).toHaveLength(2);
+		expect(closes).toBe(1);
+	});
+
+	it('closes a session after a rendering failure and releases the reserved path', async () => {
+		const bookDir = createTempDir();
+		const sourcePdf = join(bookDir, 'source.pdf');
+		writeFileSync(sourcePdf, 'source');
+		let closed = false;
+		const handler = new SourceImageFallbackHandler({
+			bookDir,
+			sourcePdf,
+			useRenderSession: true,
+			provider: {
+				async renderPageImage() {
+					throw new Error('Unexpected non-session render');
+				},
+				async openRenderSession() {
+					return {
+						async renderPageImage() {
+							throw new Error('render failed');
+						},
+						async close() {
+							closed = true;
+						},
+					};
+				},
+			},
+		});
+		try {
+			await expect(handler.requestFallback(request())).rejects.toThrow('render failed');
+		} finally {
+			await handler.close();
+		}
+		expect(closed).toBe(true);
+		expect(existsSync(join(bookDir, 'pages', 'figures', 'page-0007-figure-1.png.lock'))).toBe(
+			false,
+		);
+	});
+
 	it.each([
 		{
 			label: 'nested fraction',

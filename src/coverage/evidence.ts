@@ -497,6 +497,7 @@ function imageFallbackForRefresh(
 	return new SourceImageFallbackHandler({
 		bookDir: options.bookDir,
 		sourcePdf: options.sourcePdf,
+		useRenderSession: true,
 		...(options.options.dpi !== undefined ? { dpi: options.options.dpi } : {}),
 		provider: createOcrProvider(options.ocrEngine),
 	});
@@ -508,28 +509,35 @@ async function runRecoveryRefresh(
 	const pageDigests = persistBaselineReconciliation(options);
 	const executor = recoveryExecutorForRefresh(options);
 	const fallback = imageFallbackForRefresh(options);
-	const recovery = await coordinateLocalRecovery({
-		checkpoint: 'transformation',
-		inventory: options.inventory,
-		input: options.transformation,
-		executor,
-		...(options.protectedLocations ? { userModifiedLocations: options.protectedLocations } : {}),
-		...(options.trustedOcrBounds ? { trustedOcrBounds: options.trustedOcrBounds } : {}),
-		...(fallback ? { fallback } : {}),
-		persistence: {
-			bookDir: options.bookDir,
-			manifest: options.manifest,
-			pageDigests,
-		},
-		...(options.options.preferPersistedInventory
-			? {
-					strategyOrderForRegion: (region, findings) =>
-						selectDefaultStrategies(region, findings).filter(
-							strategy => strategy !== 'native-text',
-						),
-				}
-			: {}),
-	});
+	let recovery: Awaited<ReturnType<typeof coordinateLocalRecovery>>;
+	try {
+		recovery = await coordinateLocalRecovery({
+			checkpoint: 'transformation',
+			inventory: options.inventory,
+			input: options.transformation,
+			executor,
+			...(options.protectedLocations ? { userModifiedLocations: options.protectedLocations } : {}),
+			...(options.trustedOcrBounds ? { trustedOcrBounds: options.trustedOcrBounds } : {}),
+			...(fallback ? { fallback } : {}),
+			persistence: {
+				bookDir: options.bookDir,
+				manifest: options.manifest,
+				pageDigests,
+			},
+			...(options.options.preferPersistedInventory
+				? {
+						strategyOrderForRegion: (region, findings) =>
+							selectDefaultStrategies(region, findings).filter(
+								strategy => strategy !== 'native-text',
+							),
+					}
+				: {}),
+		});
+	} finally {
+		if (options.options.fallback === undefined && fallback instanceof SourceImageFallbackHandler) {
+			await fallback.close();
+		}
+	}
 	if (recovery.status === 'stopped-systemic') {
 		restoreBaselineReconciliation(options, pageDigests);
 		return {
