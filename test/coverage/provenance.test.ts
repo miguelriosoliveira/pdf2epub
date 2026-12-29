@@ -27,6 +27,7 @@ import {
 	getEngineCapabilities,
 	getTrustedOcrBounds,
 	getUnacknowledgedEditLocations,
+	getUnchangedLegacySourceImageFallbackLocations,
 	inspectWorkspaceCoverage,
 	MARKDOWN_PLACEHOLDER_BBOX,
 	migrateWorkspaceStateManifestFingerprint,
@@ -573,6 +574,41 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 		expect(existsSync(migrationPath)).toBe(false);
 		expect(getUnacknowledgedEditLocations(bookDir, updatedManifest).size).toBeGreaterThan(0);
 	});
+	it('keeps an invalid migration record without throwing after rebinding workspace state', async () => {
+		const bookDir = createTempDir();
+		makeBookManifest(bookDir, NOTES_PDF, [1], 'mineru');
+		writePageFile(bookDir, {
+			frontmatter: {
+				page: 1,
+				status: 'reviewed',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [],
+		});
+		const old = await verifyLegacyWorkspaceFromSource(bookDir, { verifierVersion: '0.2.0' });
+		if (!old.ok) throw new Error(old.details);
+		const updatedManifest = { ...old.manifest, verifierVersion: COVERAGE_VERIFIER_VERSION };
+		const migrationPath = join(bookDir, 'coverage', 'workspace-state-migration.json');
+		beginWorkspaceStateManifestMigration(bookDir, old.manifest, updatedManifest);
+		writeFileSync(migrationPath, '{invalid migration record');
+		initializeCoverage(
+			bookDir,
+			updatedManifest,
+			old.pages.map(page => ({ ...page, manifestSha256: manifestFingerprint(updatedManifest) })),
+		);
+
+		expect(() =>
+			migrateWorkspaceStateManifestFingerprint(bookDir, old.manifest, updatedManifest),
+		).not.toThrow();
+		expect(readFileSync(migrationPath, 'utf8')).toBe('{invalid migration record');
+		const workspaceState = JSON.parse(
+			readFileSync(join(bookDir, 'coverage', 'workspace-state.json'), 'utf8'),
+		) as { manifestSha256: string };
+		expect(workspaceState.manifestSha256).toBe(manifestFingerprint(updatedManifest));
+	});
 	it.each(['before', 'after'] as const)(
 		'preserves a user edit when migration resumes %s the manifest switch',
 		async interrupted => {
@@ -1027,6 +1063,159 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 		expect(readPageFile(bookDir, 3).blocks[0]?.text).toBe(editedBlock.text);
 	});
 
+	it('refreshes an unchanged legacy table fallback and protects a changed crop', async () => {
+		const createLegacyTableWorkspace = async () => {
+			const bookDir = createTempDir();
+			makeBookManifest(bookDir, NOTES_PDF, [2], 'mineru');
+			mkdirSync(join(bookDir, 'pages', 'figures'), { recursive: true });
+			writePageFile(bookDir, {
+				frontmatter: {
+					page: 2,
+					status: 'reviewed',
+					confidence: 1,
+					flaggedBlocks: 0,
+					continuesFromPrev: false,
+					continuesToNext: false,
+				},
+				blocks: [
+					{
+						id: 'legacy-table',
+						kind: 'paragraph',
+						text: '![Source image fallback for table Tide Limit Low High 4 on page 2](figures/page-0002-figure-01.png)',
+						bbox: { x: 0.121875, y: 0.1725, width: 0.75625, height: 0.23 },
+						sourceImage: {
+							kind: 'table',
+							reason: 'Legacy source table fallback',
+						},
+						confidence: {
+							composite: 1,
+							ocr: 1,
+							dictionary: 1,
+							garble: 1,
+							flagged: false,
+							reasons: [],
+						},
+					},
+				],
+			});
+			writeFileSync(
+				join(bookDir, 'pages', 'figures', 'page-0002-figure-01.png'),
+				Buffer.from([1, 2, 3, 4]),
+			);
+			const old = await verifyLegacyWorkspaceFromSource(bookDir, {
+				verifierVersion: '0.2.0',
+			});
+			if (!old.ok) throw new Error(old.details);
+			const legacyTable = old.pages
+				.flatMap(record => record.regions)
+				.find(region => region.kind === 'table');
+			const fallbackPage = old.pages.find(record => record.page === 2);
+			const fallbackBlock = readPageFile(bookDir, 2).blocks[0];
+			if (!legacyTable || !fallbackPage || !fallbackBlock) {
+				throw new Error('Expected the legacy table fallback and source region');
+			}
+			const fallbackLocation = 'pages/page-0002.md#block-1';
+			writeCoveragePage(bookDir, old.manifest, {
+				...fallbackPage,
+				regions: fallbackPage.regions.map(region =>
+					region.id === legacyTable.id
+						? { ...region, outputs: [{ location: fallbackLocation }] }
+						: region,
+				),
+			});
+			const statePath = join(bookDir, 'coverage', 'workspace-state.json');
+			const workspaceState = JSON.parse(readFileSync(statePath, 'utf8')) as {
+				pages: Record<
+					string,
+					{ regions: Record<string, Record<string, unknown> | undefined> | undefined }
+				>;
+			};
+			const pageState = workspaceState.pages['2'];
+			const regionState = pageState?.regions?.[legacyTable.id];
+			if (!pageState?.regions || !regionState) {
+				throw new Error('Expected legacy workspace state for the table source region');
+			}
+			pageState.regions[legacyTable.id] = {
+				...regionState,
+				blockText: fallbackBlock.text,
+				assetSha256: fingerprint(
+					readFileSync(join(bookDir, 'pages', 'figures', 'page-0002-figure-01.png')),
+				),
+				blockIndex: 0,
+				headingLevel: null,
+			};
+			writeFileSync(statePath, `${JSON.stringify(workspaceState, null, '\t')}\n`);
+			return { bookDir, old };
+		};
+		const makeFallback = (bookDir: string) => {
+			let fallbackCalls = 0;
+			const handler: ImageFallbackHandler = {
+				async requestFallback(request) {
+					fallbackCalls++;
+					const assetPath = `figures/page-0002-table-${fallbackCalls}.png`;
+					const bytes = new Uint8Array([137, 80, 78, 71, fallbackCalls]);
+					writeFileSync(join(bookDir, 'pages', assetPath), bytes);
+					return {
+						asset: {
+							src: assetPath,
+							present: true,
+							bytes,
+							width: 600,
+							height: 180,
+						},
+						bbox: request.bbox,
+					};
+				},
+			};
+			return { handler, calls: () => fallbackCalls };
+		};
+		const recoveryExecutor: LocalStrategyExecutor = {
+			async runStrategy() {
+				return { observations: [] };
+			},
+		};
+
+		const unchangedWorkspace = await createLegacyTableWorkspace();
+		expect(
+			getUnchangedLegacySourceImageFallbackLocations(
+				unchangedWorkspace.bookDir,
+				unchangedWorkspace.old.manifest,
+			).has('pages/page-0002.md#block-1'),
+		).toBe(true);
+		const unchangedFallback = makeFallback(unchangedWorkspace.bookDir);
+		const refreshed = await refreshWorkspaceEvidenceFromSource(unchangedWorkspace.bookDir, {
+			recoveryExecutor,
+			fallback: unchangedFallback.handler,
+		});
+		if (!refreshed.ok) throw new Error(refreshed.details);
+		expect(unchangedFallback.calls()).toBeGreaterThan(0);
+		const recovered = readPageFile(unchangedWorkspace.bookDir, 2).blocks.find(
+			block => block.sourceImage?.kind === 'table',
+		);
+		expect(recovered?.sourceImage?.assetSha256).toBeDefined();
+		expect(recovered?.text).toContain('page-0002-table-');
+
+		const editedWorkspace = await createLegacyTableWorkspace();
+		const changedAssetPath = join(
+			editedWorkspace.bookDir,
+			'pages',
+			'figures',
+			'page-0002-figure-01.png',
+		);
+		const editedCrop = Buffer.from([9, 8, 7, 6]);
+		writeFileSync(changedAssetPath, editedCrop);
+		const originalText = readPageFile(editedWorkspace.bookDir, 2).blocks[0]?.text;
+		const editedFallback = makeFallback(editedWorkspace.bookDir);
+		const editedRefresh = await refreshWorkspaceEvidenceFromSource(editedWorkspace.bookDir, {
+			recoveryExecutor,
+			fallback: editedFallback.handler,
+		});
+		if (!editedRefresh.ok) throw new Error(editedRefresh.details);
+		expect(editedFallback.calls()).toBeGreaterThan(0);
+		expect(readPageFile(editedWorkspace.bookDir, 2).blocks[0]?.text).toBe(originalText);
+		expect(readFileSync(changedAssetPath)).toEqual(editedCrop);
+	});
+
 	it('upgrades a stale verifier when refreshing evidence without overwriting user edits', async () => {
 		const bookDir = createTempDir();
 		makeBookManifest(bookDir, NOTES_PDF, [1], 'mineru');
@@ -1078,6 +1267,72 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 		expect(refreshed.manifest.verifierVersion).toBe(COVERAGE_VERIFIER_VERSION);
 		expect(inspectWorkspaceCoverage(bookDir).status).toBe('current');
 		expect(readFileSync(join(bookDir, 'pages', 'page-0001.md'), 'utf8')).toBe(before);
+	});
+
+	it('reconciles edits on a stale current page before recovery can replace them', async () => {
+		const bookDir = createTempDir();
+		makeBookManifest(bookDir, NOTES_PDF, [1], 'mineru');
+		const sourceText = 'Open the gate.[1]\nPause. Read twice.';
+		const page: PageDocument = {
+			frontmatter: {
+				page: 1,
+				status: 'reviewed',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'editable-prose',
+					kind: 'paragraph',
+					text: sourceText,
+					bbox: { x: 0.06, y: 0.1775, width: 0.34, height: 0.065 },
+					confidence: {
+						composite: 1,
+						ocr: 1,
+						dictionary: 1,
+						garble: 1,
+						flagged: false,
+						reasons: [],
+					},
+				},
+			],
+		};
+		writePageFile(bookDir, page);
+		const created = await verifyLegacyWorkspaceFromSource(bookDir);
+		if (!created.ok) throw new Error(created.details);
+		const editedText = sourceText.replace('Read twice.', 'Read once.');
+		const editedBlock = page.blocks[0];
+		if (!editedBlock) throw new Error('Expected editable OCR output');
+		editedBlock.text = editedText;
+		writePageFile(bookDir, page);
+
+		let attempts = 0;
+		const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir, {
+			fallback: false,
+			recoveryExecutor: {
+				async runStrategy(request) {
+					attempts++;
+					return {
+						observations: [
+							{
+								source: `local:${request.strategy}`,
+								version: 'edit-protection-regression',
+								bbox: request.area,
+								text: sourceText,
+							},
+						],
+					};
+				},
+			},
+		});
+		if (!refreshed.ok) throw new Error(refreshed.details);
+		expect(attempts).toBeGreaterThan(0);
+		expect(readPageFile(bookDir, 1).blocks[0]?.text).toBe(editedText);
+		expect(
+			getUnacknowledgedEditLocations(bookDir, refreshed.manifest).has('pages/page-0001.md#block-1'),
+		).toBe(true);
 	});
 
 	it('reports usable, damaged and stale snapshot pages while keeping publication fail-closed', async () => {

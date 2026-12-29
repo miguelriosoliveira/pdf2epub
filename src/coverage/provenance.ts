@@ -476,9 +476,14 @@ export function migrateWorkspaceStateManifestFingerprint(
 		writeWorkspaceState(bookDir, { ...state, manifestSha256: updatedManifestSha256 });
 	}
 	const migrationPath = workspaceStateMigrationPath(bookDir);
-	const rawMigration: unknown = existsSync(migrationPath)
-		? JSON.parse(readFileSync(migrationPath, 'utf8'))
-		: undefined;
+	let rawMigration: unknown;
+	try {
+		rawMigration = existsSync(migrationPath)
+			? JSON.parse(readFileSync(migrationPath, 'utf8'))
+			: undefined;
+	} catch {
+		return;
+	}
 	const migration = WorkspaceStateMigrationSchema.safeParse(rawMigration);
 	if (
 		!migration.success ||
@@ -714,6 +719,55 @@ export function getTrustedOcrBounds(
 	}
 	for (const location of ambiguous) trusted.delete(location);
 	return trusted;
+}
+
+/**
+ * Return locations for legacy source-image fallbacks whose bytes still match the
+ * last reconciled workspace state. This lets verifier migration refresh missing
+ * fallback metadata without treating a changed crop as trustworthy.
+ */
+export function getUnchangedLegacySourceImageFallbackLocations(
+	bookDir: string,
+	manifest: CoverageManifest,
+): Set<string> {
+	const unchanged = new Set<string>();
+	const state = readWorkspaceState(bookDir, manifestFingerprint(manifest));
+	if (!state) return unchanged;
+	const digests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
+	const readPage = openCoveragePages(bookDir, manifest, digests);
+	for (const page of manifest.selectedPages) {
+		const pageState = state.pages[String(page)];
+		if (!pageState) continue;
+		const stored = readPage(page);
+		if (stored.status !== 'current') continue;
+		const document = readPageFile(bookDir, page);
+		for (const region of stored.data.regions) {
+			const outputState = pageState.regions[region.id];
+			if (
+				!outputState ||
+				outputState.hasUnacknowledgedEdit ||
+				outputState.blockIndex === null ||
+				outputState.blockText === null ||
+				outputState.assetSha256 === null
+			) {
+				continue;
+			}
+			const location = blockLocation(page, outputState.blockIndex);
+			if (!region.outputs.some(output => output.location === location)) continue;
+			const block = document.blocks[outputState.blockIndex];
+			if (
+				!block?.sourceImage ||
+				block.sourceImage.assetSha256 !== undefined ||
+				block.text !== outputState.blockText
+			) {
+				continue;
+			}
+			if (computeBlockAssetSha256(bookDir, block.text) === outputState.assetSha256) {
+				unchanged.add(location);
+			}
+		}
+	}
+	return unchanged;
 }
 
 function documentMatchesPersistedBlocks(bookDir: string, document: PageDocument): boolean {

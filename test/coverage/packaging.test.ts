@@ -1012,12 +1012,25 @@ describe('verifyPackagedEpub — hardening edge cases', () => {
 		const fixture = createSampleWorkspace();
 		try {
 			writeFileSync(join(fixture.dir, 'pages', 'figures', 'book-cover.png'), VALID_PNG_BYTES);
+			const coverRegionIds = ['cover-1', 'cover-art'];
+			const coverBlock = makeBlock(
+				'p1-cover',
+				'paragraph',
+				'![Book cover](figures/book-cover.png)',
+			);
+			coverBlock.bbox = { x: 0, y: 0, width: 1, height: 1 };
+			coverBlock.sourceImage = {
+				kind: 'figure',
+				reason: 'Original first page rendered as the book cover',
+				regionIds: coverRegionIds,
+				assetSha256: fingerprint(VALID_PNG_BYTES),
+			};
 			writePageFile(
 				fixture.dir,
 				makePage(
 					1,
 					[
-						makeBlock('p1-cover', 'paragraph', '![Book cover](figures/book-cover.png)'),
+						coverBlock,
 						makeBlock('p1-b1', 'heading', 'Chapter 1: Packaging', 1),
 						makeBlock(
 							'p1-b2',
@@ -1040,6 +1053,11 @@ describe('verifyPackagedEpub — hardening edge cases', () => {
 			});
 
 			const originalBytes = readFileSync(fixture.epubPath);
+			const builtZip = await JSZip.loadAsync(originalBytes);
+			const coverXhtml = await builtZip.file('OEBPS/cover.xhtml')?.async('string');
+			expect(coverXhtml).toContain(
+				'<img src="images/cover.png" alt="Source image fallback for figure on page 1" />',
+			);
 			const withGeneratedMarkers = await mutateZip(originalBytes, async zip => {
 				const ch = await zip.file('OEBPS/chapter-001.xhtml')?.async('string');
 				if (!ch) throw new Error('missing chapter');
@@ -1061,6 +1079,15 @@ describe('verifyPackagedEpub — hardening edge cases', () => {
 						lines: [{ nativeText: 'Book cover' }],
 						relationships: [],
 					},
+					{
+						id: 'cover-art',
+						page: 1,
+						order: -2,
+						kind: 'figure',
+						bbox: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+						lines: [{ nativeText: 'Cover illustration' }],
+						relationships: [],
+					},
 					...fixture.inventory.regions,
 				],
 			};
@@ -1068,9 +1095,17 @@ describe('verifyPackagedEpub — hardening edge cases', () => {
 			const result = await verifyPackagedEpub({
 				epub: withGeneratedMarkers,
 				inventory: coverInventory,
+				workspacePages: loadAllPageDocuments(fixture.dir),
 			});
 			expect(result.packageStatus).toBe('valid');
 			expect(result.verified?.findings).toEqual([]);
+			const packagedCover = result.checkpointInput?.items.find(
+				item => item.asset?.src === 'images/cover.png',
+			);
+			expect(packagedCover?.asset).toMatchObject({
+				sourceKind: 'figure',
+				fallbackRegionIds: coverRegionIds,
+			});
 			expect(result.checkpointInput?.items.some(i => i.generatedRole === 'accessibility')).toBe(
 				true,
 			);

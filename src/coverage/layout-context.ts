@@ -621,20 +621,19 @@ function detectPrintedFolios(
 	return { folioRegionIds, embeddedFolioByRegionId, printedByPdfPage };
 }
 
+type RunningMatterClassification = {
+	category: 'running-header' | 'running-footer';
+	reason: string;
+	evidence: LayoutEvidence;
+};
+
 function detectRunningMatter(
 	okPages: readonly Extract<InventoryPage, { status: 'ok' }>[],
 	typicalBodyFontSize: number,
 	bodyBand: NormalizedBBox,
 	folioRegionIds: ReadonlySet<string>,
 	embeddedFolioByRegionId: ReadonlyMap<string, { label: string; titleText: string }>,
-): Map<
-	string,
-	{
-		category: 'running-header' | 'running-footer';
-		reason: string;
-		evidence: LayoutEvidence;
-	}
-> {
+): Map<string, RunningMatterClassification> {
 	type RunningCandidate = {
 		page: number;
 		region: InventoryRegion;
@@ -781,7 +780,10 @@ function countBodyColumns(meaningfulRegions: readonly InventoryRegion[]): number
  * Rebuild relationships over kept meaningful regions scoped strictly to
  * `selectedPages`, preventing dangling links to excluded or context-only items.
  */
-function rebuildSelectedRelationships(pages: PageLayoutResult[]): void {
+function rebuildSelectedRelationships(
+	pages: PageLayoutResult[],
+	runningMatter: ReadonlyMap<string, RunningMatterClassification>,
+): void {
 	const okPages = pages.filter(
 		(p): p is Extract<PageLayoutResult, { status: 'ok' }> => p.status === 'ok',
 	);
@@ -799,13 +801,7 @@ function rebuildSelectedRelationships(pages: PageLayoutResult[]): void {
 		const key = regionText(region).replace(/\s+/g, ' ').trim().toLowerCase();
 		return (topHeadingCounts.get(key) ?? 0) < 2;
 	};
-	const isProvenTopRunningMatter = (region: InventoryRegion): boolean =>
-		region.ambiguous === true &&
-		region.bbox.y <= 0.25 &&
-		region.kind !== 'heading' &&
-		region.kind !== 'code' &&
-		region.kind !== 'table' &&
-		region.kind !== 'figure';
+	const isProvenRunningMatter = (region: InventoryRegion): boolean => runningMatter.has(region.id);
 
 	for (const page of okPages) {
 		const regions = page.meaningfulRegions;
@@ -833,17 +829,24 @@ function rebuildSelectedRelationships(pages: PageLayoutResult[]): void {
 	}
 
 	// Recompute cross-page caption and continuation links over meaningful regions
-	// of consecutive selected pages. Retained margin text can be meaningful and
-	// must remain a boundary when deciding whether regions continue.
+	// of consecutive selected pages. Retained margin text stays in the inventory;
+	// proven recurring margins do not interrupt body-code continuation.
 	for (let i = 0; i < okPages.length - 1; i++) {
 		const prev = okPages[i];
 		const next = okPages[i + 1];
 		if (!prev || !next || next.page !== prev.page + 1) continue;
-		const lastPrev = prev.meaningfulRegions.at(-1);
-		const firstNext = next.meaningfulRegions[0];
+		let continuationPrev: InventoryRegion | undefined;
+		for (let regionIndex = prev.meaningfulRegions.length - 1; regionIndex >= 0; regionIndex--) {
+			const region = prev.meaningfulRegions[regionIndex];
+			if (region && !isProvenRunningMatter(region)) {
+				continuationPrev = region;
+				break;
+			}
+		}
 		const continuationCandidates = next.meaningfulRegions.filter(
-			region => !isProvenTopRunningMatter(region),
+			region => !isProvenRunningMatter(region),
 		);
+		const captionNext = continuationCandidates[0];
 		const continuationIndex = continuationCandidates.findIndex(
 			region => !isSectionOpeningHeading(region),
 		);
@@ -851,36 +854,30 @@ function rebuildSelectedRelationships(pages: PageLayoutResult[]): void {
 		const openingHeadingBeforeCode =
 			continuationIndex > 0 &&
 			continuationCandidates.slice(0, continuationIndex).some(isSectionOpeningHeading);
-		if (!lastPrev || !firstNext) continue;
-
 		if (
-			(lastPrev.kind === 'figure' || lastPrev.kind === 'table') &&
-			firstNext.kind === 'caption' &&
-			!lastPrev.relationships.some(r => r.relation === 'caption')
+			(continuationPrev?.kind === 'figure' || continuationPrev?.kind === 'table') &&
+			captionNext?.kind === 'caption' &&
+			!continuationPrev.relationships.some(r => r.relation === 'caption')
 		) {
-			lastPrev.relationships.push({
+			continuationPrev.relationships.push({
 				relation: 'caption',
 				targetPage: next.page,
-				targetRegionId: firstNext.id,
+				targetRegionId: captionNext.id,
 			});
 		}
 
-		if (lastPrev.kind === 'code' && continuationNext?.kind === 'code') {
+		if (continuationPrev?.kind === 'code' && continuationNext?.kind === 'code') {
 			const startsIndented = (continuationNext.lines[0]?.leadingSpaces ?? 0) > 0;
 			const nearBoundary =
-				lastPrev.bbox.y + lastPrev.bbox.height >= 0.7 || continuationNext.bbox.y <= 0.25;
-			const lastCodeLine = lastPrev.lines.at(-1)?.nativeText?.trim() ?? '';
+				continuationPrev.bbox.y + continuationPrev.bbox.height >= 0.7 ||
+				continuationNext.bbox.y <= 0.25;
+			const lastCodeLine = continuationPrev.lines.at(-1)?.nativeText?.trim() ?? '';
 			const previousCodeIsExplicitlyIncomplete =
 				/[=,+*/%&|^.([{:]$/.test(lastCodeLine) ||
-				lastPrev.lines.some(line =>
-					/^(?:async\s+)?(?:def|class|if|for|while|with|try|except|match)\b.*:\s*$/.test(
-						line.nativeText?.trim() ?? '',
-					),
-				) ||
 				/^(?:if|for|while|switch|catch|with)\b.*\)\s*$/.test(lastCodeLine);
 			const strongContinuation = startsIndented && previousCodeIsExplicitlyIncomplete;
 			if (openingHeadingBeforeCode ? strongContinuation : startsIndented || nearBoundary) {
-				lastPrev.relationships.push({
+				continuationPrev.relationships.push({
 					relation: 'continues',
 					targetPage: next.page,
 					targetRegionId: continuationNext.id,
@@ -1158,7 +1155,7 @@ export function classifyBookLayout(
 		});
 	}
 
-	rebuildSelectedRelationships(pages);
+	rebuildSelectedRelationships(pages, runningMatter);
 
 	// Export printedPages scoped strictly to selectedPages so context-only
 	// region IDs are never leaked.
