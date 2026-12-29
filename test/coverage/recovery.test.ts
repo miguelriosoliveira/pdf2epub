@@ -93,6 +93,213 @@ function makeMissingSecondRegionInput(): CheckpointInput {
 }
 
 describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => {
+	it('preserves a heading when one OCR block merges text from two columns', async () => {
+		const inventory: SourceInventoryInput = {
+			selectedPages: [1],
+			regions: [
+				{
+					id: 'heading',
+					page: 1,
+					order: 0,
+					kind: 'heading',
+					bbox: { x: 0.1, y: 0.03, width: 0.35, height: 0.05 },
+					lines: [{ nativeText: 'Section 006' }],
+					relationships: [],
+				},
+				{
+					id: 'left',
+					page: 1,
+					order: 1,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.2, width: 0.35, height: 0.1 },
+					lines: [{ nativeText: 'Open the gate.' }, { nativeText: 'Pause. Read twice.' }],
+					relationships: [],
+				},
+				{
+					id: 'right',
+					page: 1,
+					order: 2,
+					kind: 'prose',
+					bbox: { x: 0.55, y: 0.2, width: 0.35, height: 0.1 },
+					lines: [{ nativeText: 'Close the gate.' }, { nativeText: 'Check the latch.' }],
+					relationships: [],
+				},
+			],
+		};
+		const input: CheckpointInput = {
+			items: [
+				{
+					location: 'heading',
+					page: 1,
+					order: 0,
+					kind: 'heading',
+					bbox: { x: 0.1, y: 0.03, width: 0.35, height: 0.05 },
+					lines: ['Section 006'],
+					text: 'Section 006',
+				},
+				{
+					location: 'columns',
+					page: 1,
+					order: 1,
+					kind: 'prose',
+					lines: ['Open the gate. Close the gate. Pause. Read twice. Check the latch.'],
+					text: 'Open the gate. Close the gate. Pause. Read twice. Check the latch.',
+				},
+			],
+		};
+		const requests: FallbackHandoffRequest[] = [];
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'transformation',
+			inventory,
+			input,
+			executor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+			fallback: {
+				async requestFallback(req) {
+					requests.push(req);
+					return {
+						asset: {
+							src: 'fallbacks/columns.png',
+							present: true,
+							bytes: new Uint8Array([137, 80, 78, 71]),
+							width: 800,
+							height: 200,
+						},
+						bbox: req.bbox,
+					};
+				},
+			},
+		});
+		const accepted = result.regionReports.find(report => report.regionId === 'right');
+		expect(accepted?.fallback.status).toBe('accepted-preserved');
+		expect(requests).toHaveLength(1);
+		expect(requests[0]?.cropScope).toBe('logical-block');
+		expect(requests[0]?.coveredRegionIds?.sort()).toEqual(['left', 'right']);
+		expect(result.updatedInput.items.some(item => item.location === 'heading')).toBe(true);
+	});
+	it('replaces OCR fragments inside a verified table crop without deleting neighboring output', async () => {
+		const inventory: SourceInventoryInput = {
+			selectedPages: [1],
+			regions: [
+				{
+					id: 'heading',
+					page: 1,
+					order: 0,
+					kind: 'heading',
+					bbox: { x: 0.1, y: 0.02, width: 0.3, height: 0.05 },
+					lines: [{ nativeText: 'Section 001' }],
+					relationships: [],
+				},
+				{
+					id: 'table',
+					page: 1,
+					order: 1,
+					kind: 'table',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.3 },
+					lines: [{ nativeText: 'Tide|Limit' }, { nativeText: 'Low|1' }],
+					relationships: [],
+				},
+			],
+		};
+		const input: CheckpointInput = {
+			items: [
+				{
+					location: 'fragment',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					lines: ['Tide Limit'],
+					text: 'Tide Limit',
+				},
+				{
+					location: 'heading',
+					page: 1,
+					order: 1,
+					kind: 'heading',
+					bbox: { x: 0.1, y: 0.02, width: 0.3, height: 0.05 },
+					bboxMeasured: true,
+					lines: ['Section 001'],
+					text: 'Section 001',
+				},
+				{
+					location: 'neighbor',
+					page: 1,
+					order: 2,
+					kind: 'prose',
+					lines: ['Reader note'],
+					text: 'Reader note',
+				},
+			],
+		};
+		const options = {
+			checkpoint: 'transformation' as const,
+			inventory,
+			input,
+			trustedOcrBounds: new Map([
+				[
+					'fragment',
+					{
+						bbox: { x: 0.2, y: 0.15, width: 0.3, height: 0.04 },
+						text: 'Tide Limit',
+						kind: 'prose' as const,
+					},
+				],
+				[
+					'neighbor',
+					{
+						bbox: { x: 0.2, y: 0.7, width: 0.3, height: 0.04 },
+						text: 'Reader note',
+						kind: 'prose' as const,
+					},
+				],
+			]),
+			executor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+			fallback: {
+				async requestFallback(req) {
+					return {
+						asset: {
+							src: 'fallbacks/table.png',
+							present: true,
+							bytes: new Uint8Array([137, 80, 78, 71]),
+							width: 600,
+							height: 200,
+						},
+						bbox: req.bbox,
+					};
+				},
+			},
+		} satisfies Parameters<typeof coordinateLocalRecovery>[0];
+		const result = await coordinateLocalRecovery(options);
+		expect(result.updatedInput.items.some(item => item.location === 'fragment')).toBe(false);
+		expect(result.updatedInput.items.some(item => item.location === 'neighbor')).toBe(true);
+		expect(result.updatedInput.items.findIndex(item => item.location === 'heading')).toBeLessThan(
+			result.updatedInput.items.findIndex(item => item.location.startsWith('fallback:')),
+		);
+		expect(result.regionReports.find(report => report.regionId === 'table')?.fallback.status).toBe(
+			'accepted-preserved',
+		);
+		const protectedResult = await coordinateLocalRecovery({
+			...options,
+			userModifiedLocations: new Set(['fragment']),
+		});
+		expect(protectedResult.updatedInput.items.some(item => item.location === 'fragment')).toBe(
+			true,
+		);
+		const untrustedResult = await coordinateLocalRecovery({
+			...options,
+			trustedOcrBounds: new Map(),
+		});
+		expect(untrustedResult.updatedInput.items.some(item => item.location === 'fragment')).toBe(
+			true,
+		);
+	});
 	it('synchronizes earlier mixed-kind reports when a later grouped fallback preserves them', async () => {
 		const inventory: SourceInventoryInput = {
 			selectedPages: [1],

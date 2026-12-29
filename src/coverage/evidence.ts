@@ -6,6 +6,7 @@ import {
 	syncManifestStats,
 	writePageFile,
 } from '../markdown/page-serializer.ts';
+import { BOOK_COVER_ASSET_PATH, BOOK_COVER_MARKDOWN } from '../nlp/figure-detector.ts';
 import { createOcrProvider } from '../ocr/index.ts';
 import type { NormalizedBBox, PageDocument, TextBlock } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
@@ -30,6 +31,7 @@ import {
 import {
 	COVERAGE_VERIFIER_VERSION,
 	computeWorkspaceContentDigests,
+	getTrustedOcrBounds,
 	inspectWorkspaceCoverage,
 	isValidMeasuredBBox,
 	reconcileWorkspaceEdits,
@@ -87,8 +89,11 @@ function readExistingManifest(bookDir: string): CoverageManifest {
 	return CoverageManifestSchema.parse(raw);
 }
 
-function readCurrentCoveragePages(bookDir: string, manifest: CoverageManifest): CoveragePage[] {
-	const digests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
+function readCurrentCoveragePages(
+	bookDir: string,
+	manifest: CoverageManifest,
+	digests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages),
+): CoveragePage[] {
 	const pages: CoveragePage[] = [];
 	const readPage = openCoveragePages(bookDir, manifest, digests);
 	for (const page of manifest.selectedPages) {
@@ -405,6 +410,7 @@ type RecoveryRefreshOptions = {
 	manifest: CoverageManifest;
 	inventory: SourceInventoryInput;
 	transformation: CheckpointInput;
+	originalTransformation: CheckpointInput;
 	reconciled: ReturnType<typeof reconcileCheckpoint>;
 	initialPriorPages: CoveragePage[];
 	selectedPages: readonly number[];
@@ -414,6 +420,7 @@ type RecoveryRefreshOptions = {
 	options: RefreshWorkspaceEvidenceOptions;
 	protectedLocations?: ReadonlySet<string>;
 	deferInventory?: boolean;
+	trustedOcrBounds?: ReturnType<typeof getTrustedOcrBounds>;
 };
 
 function persistBaselineReconciliation(options: RecoveryRefreshOptions): Map<number, string> {
@@ -482,6 +489,7 @@ async function runRecoveryRefresh(
 		input: options.transformation,
 		executor,
 		...(options.protectedLocations ? { userModifiedLocations: options.protectedLocations } : {}),
+		...(options.trustedOcrBounds ? { trustedOcrBounds: options.trustedOcrBounds } : {}),
 		...(fallback ? { fallback } : {}),
 		persistence: {
 			bookDir: options.bookDir,
@@ -522,13 +530,28 @@ async function runRecoveryRefresh(
 			details: `Source PDF is unavailable; page${pages.length === 1 ? '' : 's'} ${affectedPages} cannot be rendered for source-image fallback.`,
 		};
 	}
-	const pages = readCurrentCoveragePages(options.bookDir, options.manifest);
-	if (JSON.stringify(recovery.updatedInput) !== JSON.stringify(options.transformation)) {
+	const currentDigests = computeWorkspaceContentDigests(
+		options.bookDir,
+		options.manifest.selectedPages,
+	);
+	if (
+		currentDigests.size !== pageDigests.size ||
+		[...pageDigests].some(([page, digest]) => currentDigests.get(page) !== digest)
+	) {
+		restoreBaselineReconciliation(options, pageDigests);
+		return {
+			ok: false,
+			reason: 'local-recovery-failed',
+			details: 'Workspace pages or referenced assets changed during local recovery.',
+		};
+	}
+	const pages = readCurrentCoveragePages(options.bookDir, options.manifest, currentDigests);
+	if (JSON.stringify(recovery.updatedInput) !== JSON.stringify(options.originalTransformation)) {
 		try {
 			applyRecoveredCheckpointToWorkspace(
 				options.bookDir,
 				recovery.updatedInput,
-				options.transformation,
+				options.originalTransformation,
 				options.selectedPages,
 			);
 		} catch (error) {
@@ -612,6 +635,7 @@ export async function refreshWorkspaceEvidenceFromSource(
 	);
 	if (!loadedInventory.ok) return loadedInventory;
 	const { inventory } = loadedInventory;
+	const trustedOcrBounds = getTrustedOcrBounds(bookDir, manifest);
 	const targetVerifierVersion = options.verifierVersion ?? COVERAGE_VERIFIER_VERSION;
 	const editReconciliation =
 		manifest.verifierVersion !== targetVerifierVersion
@@ -624,7 +648,47 @@ export async function refreshWorkspaceEvidenceFromSource(
 			details: 'Cannot update verifier evidence while workspace records are damaged.',
 		};
 	}
-	const transformation = transformationInputFromWorkspace(bookDir, selectedPages);
+	const originalTransformation = transformationInputFromWorkspace(bookDir, selectedPages);
+	const firstPageItems = originalTransformation.items.filter(item => item.page === 1);
+	const cover = firstPageItems[0];
+	const originalCover = cover && trustedOcrBounds.get(cover.location);
+	const coverRegions = inventory.regions.filter(region => region.page === 1 && !region.excluded);
+	const sourceRenderedCover =
+		(manifest.engine === 'macos-vision' || manifest.engine === 'tesseract') &&
+		existsSync(sourcePdf) &&
+		pages.find(page => page.frontmatter.page === 1)?.blocks.length === 1 &&
+		firstPageItems.length === 1 &&
+		cover?.text === BOOK_COVER_MARKDOWN &&
+		cover.asset?.present === true &&
+		cover.asset.src === BOOK_COVER_ASSET_PATH &&
+		originalCover?.text === BOOK_COVER_MARKDOWN &&
+		originalCover.kind === 'figure' &&
+		originalCover.bbox.x === 0 &&
+		originalCover.bbox.y === 0 &&
+		originalCover.bbox.width === 1 &&
+		originalCover.bbox.height === 1 &&
+		coverRegions.length > 0;
+	const transformation: CheckpointInput = sourceRenderedCover
+		? {
+				...originalTransformation,
+				items: originalTransformation.items.map(item =>
+					item === cover
+						? {
+								...item,
+								bbox: originalCover.bbox,
+								bboxMeasured: true,
+								asset: {
+									...cover.asset,
+									present: true,
+									sourceKind: 'figure',
+									fallbackReason: 'Original first page rendered as the book cover',
+									fallbackRegionIds: coverRegions.map(region => region.id),
+								},
+							}
+						: item,
+				),
+			}
+		: originalTransformation;
 	const reconciled = reconcileCheckpoint('transformation', inventory, transformation);
 	const initialPriorPages =
 		inspection.status === 'current' && !editReconciliation
@@ -633,7 +697,11 @@ export async function refreshWorkspaceEvidenceFromSource(
 	const deferInventory =
 		manifest.verifierVersion !== targetVerifierVersion || inspection.status === 'damaged';
 	const protectedLocations = new Set(
-		deferInventory ? transformation.items.map(item => item.location) : [],
+		deferInventory
+			? transformation.items
+					.filter(item => !trustedOcrBounds.has(item.location))
+					.map(item => item.location)
+			: [],
 	);
 	const updatedManifest = updateVerifierManifest({
 		bookDir,
@@ -657,6 +725,7 @@ export async function refreshWorkspaceEvidenceFromSource(
 		manifest,
 		inventory,
 		transformation,
+		originalTransformation,
 		reconciled,
 		initialPriorPages,
 		selectedPages,
@@ -666,6 +735,7 @@ export async function refreshWorkspaceEvidenceFromSource(
 		options,
 		protectedLocations,
 		deferInventory,
+		trustedOcrBounds,
 	});
 	if (!recovery.ok) return recovery;
 

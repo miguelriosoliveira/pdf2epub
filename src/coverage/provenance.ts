@@ -27,6 +27,7 @@ import type {
 	PageDocument,
 	TextBlock,
 } from '../types/domain.ts';
+import { CoverageRegionKindSchema, NormalizedBBoxSchema } from '../types/domain.ts';
 import { resolveWorkspacePath } from '../workspace-path.ts';
 import { analyzeBookLayout } from './layout-context.ts';
 import {
@@ -355,6 +356,20 @@ const WorkspaceStateSchema = z.strictObject({
 		z.strictObject({
 			continuations: ContinuationFlagsSchema,
 			regions: z.record(z.string(), RegionOutputStateSchema),
+			originalOcrPageSha256: z
+				.string()
+				.regex(/^[a-f0-9]{64}$/)
+				.optional(),
+			originalOcrOutputs: z
+				.array(
+					z.strictObject({
+						blockIndex: z.number().int().nonnegative(),
+						bbox: NormalizedBBoxSchema,
+						text: z.string(),
+						kind: CoverageRegionKindSchema,
+					}),
+				)
+				.optional(),
 		}),
 	),
 });
@@ -481,6 +496,87 @@ export function computeWorkspaceContentDigests(
 		map.set(page, digestPageMarkdown(bookDir, raw));
 	}
 	return map;
+}
+
+/**
+ * Return measured OCR bounds only for pages that are byte-for-byte identical
+ * to the page and referenced assets saved at initial OCR persistence.
+ */
+export type TrustedOcrOutput = {
+	bbox: NormalizedBBox;
+	text: string;
+	kind: CoverageRegion['kind'];
+};
+
+export function getTrustedOcrBounds(
+	bookDir: string,
+	manifest: CoverageManifest,
+): Map<string, TrustedOcrOutput> {
+	const trusted = new Map<string, TrustedOcrOutput>();
+	const state = readWorkspaceState(bookDir, manifestFingerprint(manifest));
+	if (!state) return trusted;
+	const digests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
+	const readPage = openCoveragePages(bookDir, manifest, digests);
+	const ambiguous = new Set<string>();
+	for (const page of manifest.selectedPages) {
+		const pageState = state.pages[String(page)];
+		if (!pageState?.originalOcrPageSha256 || digests.get(page) !== pageState.originalOcrPageSha256)
+			continue;
+		const record = readPage(page);
+		if (record.status !== 'current') continue;
+		const document = readPageFile(bookDir, page);
+		for (const original of pageState.originalOcrOutputs ?? []) {
+			const location = blockLocation(page, original.blockIndex);
+			if (!isValidMeasuredBBox(original.bbox)) continue;
+			const block = document.blocks[original.blockIndex];
+			if (
+				!block ||
+				block.sourceImage ||
+				block.text !== original.text ||
+				blockKindToRegionKind(block) !== original.kind
+			)
+				continue;
+			if (
+				record.data.regions.some(
+					region =>
+						region.disposition.state === 'user-modified' &&
+						region.outputs.some(output => output.location === location),
+				)
+			)
+				continue;
+			if (trusted.has(location)) ambiguous.add(location);
+			else
+				trusted.set(location, {
+					bbox: original.bbox,
+					text: original.text,
+					kind: original.kind,
+				});
+		}
+	}
+	for (const location of ambiguous) trusted.delete(location);
+	return trusted;
+}
+
+function documentMatchesPersistedBlocks(bookDir: string, document: PageDocument): boolean {
+	const path = resolveWorkspacePath(
+		bookDir,
+		'pages',
+		formatPageFilename(document.frontmatter.page),
+	);
+	if (!existsSync(path)) return false;
+	const saved = readPageFile(bookDir, document.frontmatter.page);
+	return (
+		saved.blocks.length === document.blocks.length &&
+		saved.blocks.every((block, index) => {
+			const incoming = document.blocks[index];
+			return (
+				incoming !== undefined &&
+				block.text === incoming.text &&
+				block.kind === incoming.kind &&
+				normalizedHeadingLevel(block) === normalizedHeadingLevel(incoming)
+			);
+		})
+	);
 }
 
 function blockLocation(page: number, blockIndex: number): string {
@@ -695,6 +791,8 @@ export async function persistOcrProvenance(
 		const blockMap = new Map<number, CoverageRegion>();
 		const capturedBlocks = captured?.blocks ?? [];
 		const stateRegions: Record<string, RegionOutputState> = {};
+		const originalOcrOutputs: NonNullable<WorkspaceState['pages'][string]['originalOcrOutputs']> =
+			[];
 
 		for (let idx = 0; idx < blocks.length; idx++) {
 			const block = blocks[idx];
@@ -754,6 +852,21 @@ export async function persistOcrProvenance(
 				disposition: { state: 'unverified' },
 			};
 			regions.push(region);
+			if (
+				prov?.bboxMeasured &&
+				prov.observations.some(
+					observation =>
+						observation.source === options.engine &&
+						!isPlaceholderBox(observation.bbox, observation.bboxMeasured),
+				)
+			) {
+				originalOcrOutputs.push({
+					blockIndex: idx,
+					bbox,
+					text: block.text,
+					kind: blockKindToRegionKind(block),
+				});
+			}
 			blockMap.set(idx, region);
 			stateRegions[regionId] = {
 				blockText: block.text,
@@ -771,6 +884,12 @@ export async function persistOcrProvenance(
 		nextState.pages[String(page)] = {
 			continuations: extractContinuationFlags(doc),
 			regions: stateRegions,
+			...(doc &&
+			captured &&
+			documentMatchesPersistedBlocks(options.bookDir, doc) &&
+			contentDigests.get(page)
+				? { originalOcrPageSha256: contentDigests.get(page), originalOcrOutputs }
+				: {}),
 		};
 	}
 
@@ -1346,6 +1465,12 @@ export function reconcileWorkspaceEdits(
 		nextState.pages[String(page)] = {
 			continuations: currentContinuations,
 			regions: nextPageRegionsState,
+			...(prevPageState?.originalOcrPageSha256
+				? { originalOcrPageSha256: prevPageState.originalOcrPageSha256 }
+				: {}),
+			...(prevPageState?.originalOcrOutputs
+				? { originalOcrOutputs: prevPageState.originalOcrOutputs }
+				: {}),
 		};
 
 		// Preserve extraction-level unmeasured findings and record newly inserted unmatched blocks.

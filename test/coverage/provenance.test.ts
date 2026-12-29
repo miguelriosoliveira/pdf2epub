@@ -16,6 +16,7 @@ import {
 	computePageContentDigest,
 	computeRecognitionConfigSha256,
 	getEngineCapabilities,
+	getTrustedOcrBounds,
 	inspectWorkspaceCoverage,
 	MARKDOWN_PLACEHOLDER_BBOX,
 	persistOcrProvenance,
@@ -23,6 +24,7 @@ import {
 	recordRegionRetry,
 	verifyLegacyWorkspaceFromSource,
 } from '../../src/coverage/provenance.ts';
+import type { LocalStrategyExecutor } from '../../src/coverage/recovery.ts';
 import {
 	fingerprint,
 	initializeCoverage,
@@ -72,6 +74,277 @@ function makeBookManifest(
 }
 
 describe('OCR provenance, workspace edits and reloads (01.05)', () => {
+	it('trusts original OCR bounds only while the whole page and its assets remain unchanged', async () => {
+		const bookDir = createTempDir();
+		const bbox = { x: 0.1, y: 0.2, width: 0.4, height: 0.05 };
+		const page: PageDocument = {
+			frontmatter: {
+				page: 1,
+				status: 'clean',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [
+				{
+					id: 'p1-b1',
+					kind: 'paragraph',
+					text: 'Original OCR text',
+					bbox,
+					confidence: {
+						composite: 1,
+						ocr: 1,
+						dictionary: 1,
+						garble: 1,
+						flagged: false,
+						reasons: [],
+					},
+				},
+			],
+		};
+		writePageFile(bookDir, page);
+		const saved = await persistOcrProvenance({
+			bookDir,
+			pdfSha256: fingerprint('trusted bounds source'),
+			engine: 'mineru',
+			configSha256: fingerprint('trusted bounds settings'),
+			selectedPages: [1],
+			documents: [page],
+			provenance: [
+				{
+					page: 1,
+					blocks: [
+						{
+							blockId: 'p1-b1',
+							kind: 'prose',
+							bbox,
+							bboxMeasured: true,
+							observations: [
+								{
+									source: 'mineru',
+									version: '1',
+									bbox,
+									bboxMeasured: true,
+									text: 'Original OCR text',
+								},
+							],
+							extractedText: 'Original OCR text',
+						},
+					],
+				},
+			],
+		});
+		expect(getTrustedOcrBounds(bookDir, saved.manifest).get('pages/page-0001.md#block-1')).toEqual({
+			bbox,
+			text: 'Original OCR text',
+			kind: 'prose',
+		});
+		const record = saved.pages[0];
+		if (!record) throw new Error('Expected initial OCR coverage record');
+		writeCoveragePage(bookDir, saved.manifest, { ...record, regions: [] });
+		expect(getTrustedOcrBounds(bookDir, saved.manifest).get('pages/page-0001.md#block-1')).toEqual({
+			bbox,
+			text: 'Original OCR text',
+			kind: 'prose',
+		});
+		writeCoveragePage(bookDir, saved.manifest, record);
+		const block = page.blocks[0];
+		if (!block) throw new Error('Expected OCR block');
+		block.text = 'Reader edit';
+		writePageFile(bookDir, page);
+		expect(getTrustedOcrBounds(bookDir, saved.manifest).size).toBe(0);
+		expect(reconcileWorkspaceEdits(bookDir, saved.manifest).status).toBe('reconciled');
+		expect(getTrustedOcrBounds(bookDir, saved.manifest).size).toBe(0);
+	});
+	it.each(['unchanged source cover', 'cover edited during recovery'] as const)(
+		'handles %s',
+		async scenario => {
+			const bookDir = createTempDir();
+			const concurrentEdit = scenario === 'cover edited during recovery';
+			const selectedPages = concurrentEdit ? [1, 2] : [1];
+			makeBookManifest(bookDir, NOTES_PDF, selectedPages, 'macos-vision');
+			const bbox = { x: 0, y: 0, width: 1, height: 1 };
+			const text = '![Book cover](figures/book-cover.png)';
+			const page: PageDocument = {
+				frontmatter: {
+					page: 1,
+					status: 'clean',
+					confidence: 1,
+					flaggedBlocks: 0,
+					continuesFromPrev: false,
+					continuesToNext: false,
+				},
+				blocks: [
+					{
+						id: 'p1-cover',
+						kind: 'paragraph',
+						text,
+						bbox,
+						confidence: {
+							composite: 1,
+							ocr: 1,
+							dictionary: 1,
+							garble: 1,
+							flagged: false,
+							reasons: [],
+						},
+					},
+				],
+			};
+			const documents = concurrentEdit
+				? [page, { frontmatter: { ...page.frontmatter, page: 2 }, blocks: [] }]
+				: [page];
+			writeStructuredOcrToWorkspace(bookDir, documents, [
+				{
+					path: 'figures/book-cover.png',
+					data: Buffer.from(
+						'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+						'base64',
+					),
+				},
+			]);
+			await persistOcrProvenance({
+				bookDir,
+				pdfPath: NOTES_PDF,
+				engine: 'macos-vision',
+				configSha256: fingerprint('cover'),
+				selectedPages,
+				documents,
+				provenance: [
+					{
+						page: 1,
+						blocks: [
+							{
+								blockId: 'p1-cover',
+								kind: 'figure',
+								bbox,
+								bboxMeasured: true,
+								observations: [
+									{ source: 'macos-vision', version: '1', bbox, bboxMeasured: true, text },
+								],
+								extractedText: text,
+							},
+						],
+					},
+				],
+			});
+			if (concurrentEdit) {
+				const assetPath = join(bookDir, 'pages', 'figures', 'book-cover.png');
+				const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir, {
+					fallback: false,
+					recoveryExecutor: {
+						async runStrategy() {
+							writeFileSync(assetPath, 'new cover');
+							return { observations: [] };
+						},
+					},
+				});
+				expect(refreshed).toMatchObject({ ok: false, reason: 'local-recovery-failed' });
+				expect(readFileSync(assetPath, 'utf8')).toBe('new cover');
+				expect(readPageFile(bookDir, 1).blocks[0]?.sourceImage).toBeUndefined();
+				return;
+			}
+			const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir, { fallback: false });
+			if (!refreshed.ok) throw new Error(refreshed.details);
+			const saved = readPageFile(bookDir, 1);
+			expect(saved.blocks).toHaveLength(1);
+			expect(saved.blocks[0]?.sourceImage?.regionIds).toHaveLength(
+				refreshed.inventory.regions.length,
+			);
+			const repeated = await refreshWorkspaceEvidenceFromSource(bookDir, { fallback: false });
+			expect(repeated.ok).toBe(true);
+			expect(readPageFile(bookDir, 1).blocks).toHaveLength(1);
+			const built = await buildEpubFromWorkspace({
+				bookDir,
+				outputPath: join(bookDir, 'book.epub'),
+			});
+			expect(built.report.summary).toMatchObject({
+				unresolvedRegions: 0,
+				unresolvedOutputFindings: 0,
+			});
+		},
+	);
+	it.each(['changed asset', 'other engine'] as const)(
+		'does not trust cover provenance for %s',
+		async scenario => {
+			const bookDir = createTempDir();
+			const engine = scenario === 'other engine' ? 'mineru' : 'macos-vision';
+			makeBookManifest(bookDir, NOTES_PDF, [1], engine);
+			const bbox = { x: 0, y: 0, width: 1, height: 1 };
+			const text = '![Book cover](figures/book-cover.png)';
+			const page: PageDocument = {
+				frontmatter: {
+					page: 1,
+					status: 'clean',
+					confidence: 1,
+					flaggedBlocks: 0,
+					continuesFromPrev: false,
+					continuesToNext: false,
+				},
+				blocks: [
+					{
+						id: 'p1-cover',
+						kind: 'paragraph',
+						text,
+						bbox,
+						confidence: {
+							composite: 1,
+							ocr: 1,
+							dictionary: 1,
+							garble: 1,
+							flagged: false,
+							reasons: [],
+						},
+					},
+				],
+			};
+			writeStructuredOcrToWorkspace(
+				bookDir,
+				[page],
+				[
+					{
+						path: 'figures/book-cover.png',
+						data: Buffer.from(
+							'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+							'base64',
+						),
+					},
+				],
+			);
+			await persistOcrProvenance({
+				bookDir,
+				pdfPath: NOTES_PDF,
+				engine,
+				configSha256: fingerprint('cover'),
+				selectedPages: [1],
+				documents: [page],
+				provenance: [
+					{
+						page: 1,
+						blocks: [
+							{
+								blockId: 'p1-cover',
+								kind: 'figure',
+								bbox,
+								bboxMeasured: true,
+								observations: [{ source: engine, version: '1', bbox, bboxMeasured: true, text }],
+								extractedText: text,
+							},
+						],
+					},
+				],
+			});
+			if (scenario === 'changed asset') {
+				writeFileSync(join(bookDir, 'pages', 'figures', 'book-cover.png'), 'changed');
+			}
+			const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir, { fallback: false });
+			if (!refreshed.ok) throw new Error(refreshed.details);
+			const saved = readPageFile(bookDir, 1);
+			expect(saved.blocks.find(block => block.text === text)?.sourceImage).toBeUndefined();
+			expect(saved.blocks.length).toBeGreaterThan(1);
+		},
+	);
 	it('refuses verifier migration if the original source PDF is unavailable', async () => {
 		const bookDir = createTempDir();
 		const pdfPath = join(bookDir, 'source.pdf');
@@ -153,22 +426,31 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 
 			const executor = new LocalOcrRecoveryExecutor({ sourcePdf: NOTES_PDF });
 			let headingTargeted = false;
+			const recoveryExecutor: LocalStrategyExecutor = {
+				async runStrategy(request) {
+					if (
+						request.strategy === 'native-text' &&
+						request.region.lines.some(line => line.nativeText === 'Field notes')
+					) {
+						headingTargeted = true;
+					}
+					return request.strategy === 'native-text'
+						? executor.runStrategy(request)
+						: { observations: [], note: 'OCR is outside this migration test' };
+				},
+			};
 			const result = await refreshWorkspaceEvidenceFromSource(bookDir, {
 				fallback: false,
-				recoveryExecutor: {
-					async runStrategy(request) {
-						if (request.region.lines.some(line => line.nativeText === 'Field notes')) {
-							headingTargeted = true;
-						}
-						return executor.runStrategy(request);
-					},
-				},
+				recoveryExecutor,
 			});
-			expect(result.ok).toBe(true);
+			if (!result.ok) throw new Error(result.details);
 			expect(readPageFile(bookDir, 1).blocks.some(item => item.text === block.text)).toBe(true);
 			expect(headingTargeted).toBe(true);
-			const retried = await refreshWorkspaceEvidenceFromSource(bookDir, { fallback: false });
-			expect(retried.ok).toBe(true);
+			const retried = await refreshWorkspaceEvidenceFromSource(bookDir, {
+				fallback: false,
+				recoveryExecutor,
+			});
+			if (!retried.ok) throw new Error(retried.details);
 			expect(readPageFile(bookDir, 1).blocks.some(item => item.text === block.text)).toBe(true);
 		},
 	);
@@ -1390,7 +1672,9 @@ describe('OCR provenance, workspace edits and reloads (01.05)', () => {
 				},
 			],
 		});
+		expect(getTrustedOcrBounds(coverDir, coverSaved.manifest).size).toBe(1);
 		writeFileSync(join(coverDir, 'pages', 'figures', 'book-cover.png'), Buffer.from('cover-v2'));
+		expect(getTrustedOcrBounds(coverDir, coverSaved.manifest).size).toBe(0);
 		const coverRes = reconcileWorkspaceEdits(coverDir, coverSaved.manifest);
 		expect(coverRes.invalidatedRegions).toEqual([
 			{ page: 1, regionId: 'src-p1-r1', reason: 'asset-changed' },

@@ -465,7 +465,7 @@ function renderChapterXhtml(
 	].join('\n');
 }
 
-function renderCoverXhtml(language: string): string {
+function renderCoverXhtml(language: string, sourceImage: boolean): string {
 	return [
 		'<?xml version="1.0" encoding="UTF-8"?>',
 		'<!DOCTYPE html>',
@@ -477,7 +477,7 @@ function renderCoverXhtml(language: string): string {
 		'</head>',
 		'<body class="cover-page">',
 		'\t<section epub:type="cover">',
-		'\t\t<img src="images/cover.png" alt="Book cover" />',
+		`\t\t<img src="images/cover.png" alt="${sourceImage ? 'Source image fallback for figure on page 1' : 'Book cover'}" />`,
 		'\t</section>',
 		'</body>',
 		'</html>',
@@ -714,7 +714,16 @@ export async function buildEpubFromWorkspace(options: BuildEpubOptions): Promise
 		});
 
 		if (hasBookCover) {
-			zip.file('OEBPS/cover.xhtml', renderCoverXhtml(manifest.language), {
+			const sourceCover =
+				pages
+					.find(page => page.frontmatter.page === 1)
+					?.blocks.some(
+						block =>
+							isBookCoverMarkdown(block.text) &&
+							block.sourceImage?.kind === 'figure' &&
+							Boolean(block.sourceImage.regionIds?.length),
+					) ?? false;
+			zip.file('OEBPS/cover.xhtml', renderCoverXhtml(manifest.language, sourceCover), {
 				compression: 'DEFLATE',
 			});
 			const coverDiskPath = resolveWorkspacePath(options.bookDir, 'pages', BOOK_COVER_ASSET_PATH);
