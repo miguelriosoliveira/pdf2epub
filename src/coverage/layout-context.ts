@@ -13,7 +13,7 @@ import type { CoverageRegion } from './model.ts';
 import { openPdfDocument } from './pdf-inspect.ts';
 import { fingerprint } from './store.ts';
 
-export const LAYOUT_CONTEXT_VERSION = '1.0.0';
+export const LAYOUT_CONTEXT_VERSION = '1.1.0';
 export const DEFAULT_CONTEXT_SAMPLE_LIMIT = 12;
 
 export type ExclusionCategory =
@@ -813,7 +813,8 @@ function rebuildSelectedRelationships(pages: PageLayoutResult[]): void {
 	}
 
 	// Recompute cross-page caption and continuation links over meaningful regions
-	// of consecutive selected pages (ignoring excluded running headers/folios).
+	// of consecutive selected pages. Retained margin text can be meaningful and
+	// must remain a boundary when deciding whether regions continue.
 	for (let i = 0; i < okPages.length - 1; i++) {
 		const prev = okPages[i];
 		const next = okPages[i + 1];
@@ -1005,18 +1006,22 @@ export function classifyBookLayout(
 
 			const running = runningMatter.get(region.id);
 			if (running) {
-				const decision: Extract<RegionLayoutDecision, { action: 'exclude' }> = {
-					regionId: region.id,
+				// Repetition and position establish a candidate, not that the
+				// source text is disposable. Keep it until independently justified.
+				const keptRegion: InventoryRegion = {
+					...region,
+					ambiguous: true,
+					order: meaningfulRegions.length,
+					relationships: [...region.relationships],
+				};
+				decisions.push({
+					regionId: keptRegion.id,
 					page: pageNumber,
 					originalKind: region.kind,
-					resolvedKind: 'running-matter',
-					action: 'exclude',
-					category: running.category,
-					reason: running.reason,
-					evidence: running.evidence,
-				};
-				decisions.push(decision);
-				excludedRegions.push({ region: { ...region, kind: 'running-matter' }, decision });
+					resolvedKind: region.kind,
+					action: 'keep',
+				});
+				meaningfulRegions.push(keptRegion);
 				continue;
 			}
 

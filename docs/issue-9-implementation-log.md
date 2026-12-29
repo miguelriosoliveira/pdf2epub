@@ -66,3 +66,64 @@
   rule retained repeated margin text ending in sentence punctuation, but the
   reviewer reproduced the same error without terminal punctuation. The rule
   was discarded. Tests document both known exclusions pending a general fix.
+- The general correction keeps every candidate running header or footer as
+  meaningful, marked ambiguous, because recurrence and position do not prove
+  that text is disposable. Numeric folios retain their existing handling.
+  Running candidates remain boundary regions when detecting continuations,
+  because treating them as disposable could incorrectly join unrelated code.
+  The verifier version is bumped so older decisions cannot certify the new rules.
+- The two notice cases, with and without punctuation, now pass with the
+  conservative rule. The 50-page downstream layout audit matches all 170
+  reference regions by page, kind and bounds. Numeric-folio tests still pass.
+- Review found that an incremental scan carried forward old `excluded`
+  dispositions after a verifier version change. A regression reproduced it;
+  excluded dispositions are now invalidated along with verified and preserved
+  ones. User-modified dispositions are retained.
+- A 10-pair exploratory offline run detected all 36 injected defects and
+  reported a 95% overhead interval of 31.0–52.3%; its upper bound does not
+  establish the 50% target. This is not the final three-run qualification.
+
+## 2026-12-29
+
+- Captured both the pre-recovery and post-recovery workspaces of a single Vision
+  run in `.cache/issue-71/pair-I4t50w`, with aggregate metadata in
+  `.cache/issue-71/vision-audit-working.json`. This was a dirty working-tree
+  diagnostic, not final revision evidence.
+- The candidate layout retained all 170 source regions with zero exclusions.
+  Publication remained draft-only with 182 output finding records and 73 OCR
+  flags. On inspected pages 1–3, the section labels were absent from the
+  original Markdown body and inserted during recovery. Therefore an exact
+  match in the final text alone does not establish an unnecessary investigation.
+- The migration candidate now reconciles edits against the old manifest before
+  updating the verifier and rebuilds an inventory left stale by an interrupted
+  migration. An acknowledged region edited again no longer retains its earlier
+  acknowledgement in the regression. Interruption and later recovery still
+  need review for durable edit protection before this change is ready to push.
+- Migration regressions also cover an edit made after the old evidence and an
+  interruption before writing the new inventory. A regression confirmed that
+  an acknowledgement from an earlier edit is invalidated by a later edit.
+  The local canonical suite passed with 464 tests, and the offline product
+  verifier passed four flows on the working-tree candidate.
+- An interruption after reconciling an edit exposed a potential data loss:
+  the next migration no longer knew the block was edited and native recovery
+  replaced it. Migration now protects every existing output location and delays
+  writing the new source inventory until recovery finishes. If interrupted,
+  the stale inventory keeps the workspace fail-closed and causes the next
+  attempt to retain the same protection. Tests cover resumed recovery, a second
+  refresh, and missing source PDF.
+- The same-run pre-recovery workspace shows that the Vision pipeline often
+  retains fragmented OCR text after adding a fallback crop. Before deleting
+  those fragments, the implementation must prove that they originate from the
+  affected source region and are not user edits. Normal unflagged Markdown
+  blocks can lose their measured bounds on serialization, while the initial
+  OCR provenance still records measured bounds and output locations. The
+  migration must not turn a changed block into trusted original OCR merely by
+  refreshing its digest.
+- Checked the complete source layout pipeline rather than the raw inventory
+  alone: book-wide typography promotes all 50 section labels to headings. The
+  raw inventory discrepancy remains documented, and a regression checks the
+  downstream result without adding a fixture-specific production heuristic.
+- The downstream layout regression now matches all 170 independent reference
+  regions by page, kind and overlapping bounds after preserving recurring text.
+  This audits source-region classification; it does not prove packaged output
+  fidelity or classify the Vision findings.

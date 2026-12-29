@@ -52,7 +52,7 @@ import {
 
 export { isValidMeasuredBBox } from '../geometry.ts';
 
-export const COVERAGE_VERIFIER_VERSION = '0.2.0';
+export const COVERAGE_VERIFIER_VERSION = '0.3.0';
 
 function installedPackageVersion(name: string): string {
 	try {
@@ -583,7 +583,8 @@ export async function persistOcrProvenance(
 						for (const region of cloned.regions) {
 							if (
 								region.disposition.state === 'verified' ||
-								region.disposition.state === 'preserved'
+								region.disposition.state === 'preserved' ||
+								region.disposition.state === 'excluded'
 							) {
 								region.disposition = { state: 'unverified' };
 							}
