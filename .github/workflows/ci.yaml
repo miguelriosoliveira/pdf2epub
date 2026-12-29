@@ -39,6 +39,11 @@ jobs:
       - name: Install Python test dependencies
         run: python3 -m pip install --requirement requirements-test.txt
 
+      - name: Install PDF inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes poppler-utils
+
       - name: Lint
         run: pnpm lint:check
 
