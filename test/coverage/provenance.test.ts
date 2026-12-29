@@ -26,6 +26,7 @@ import {
 	computeRecognitionConfigSha256,
 	getEngineCapabilities,
 	getTrustedOcrBounds,
+	getTrustedOcrMarginReadings,
 	getUnacknowledgedEditLocations,
 	getUnchangedLegacySourceImageFallbackLocations,
 	inspectWorkspaceCoverage,
@@ -59,6 +60,8 @@ import { attachMineruGlmProvenance } from '../../src/ocr/mineru-provider.ts';
 import { writeStructuredOcrToWorkspace } from '../../src/pipeline/scan-writer.ts';
 import type { OcrPageResult, PageDocument } from '../../src/types/domain.ts';
 import { startReviewServer } from '../../src/web/server.ts';
+import { generateNotesPdf } from '../fixtures/coverage/generate.ts';
+import { notesBenchmarkReference } from '../fixtures/coverage/reference.ts';
 import { createTempDir } from '../support/temporary-directory.ts';
 
 const NOTES_PDF = resolve(import.meta.dirname, '../fixtures/coverage/notes.pdf');
@@ -87,6 +90,166 @@ function makeBookManifest(
 }
 
 describe('OCR provenance, workspace edits and reloads (01.05)', () => {
+	it('retains measured OCR margin readings only while the original page is unchanged', async () => {
+		const bookDir = createTempDir();
+		const line = {
+			text: 'Section 002',
+			confidence: 0.96,
+			bbox: { x: 0.1, y: 0.02, width: 0.3, height: 0.02 },
+		};
+		const page: PageDocument = {
+			frontmatter: {
+				page: 2,
+				runningHeaders: ['Section 002'],
+				status: 'clean',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks: [],
+		};
+		writePageFile(bookDir, page);
+		const captured = captureOcrBatchProvenance({
+			engine: 'macos-vision',
+			ocrPages: [
+				{
+					page: 2,
+					widthPx: 1200,
+					heightPx: 1800,
+					lines: [line, { ...line, source: 'text-layer' }],
+					textLayerLines: [{ ...line, source: 'text-layer' }],
+				},
+			],
+			documents: [page],
+		});
+		const saved = await persistOcrProvenance({
+			bookDir,
+			pdfSha256: fingerprint('margin source'),
+			engine: 'macos-vision',
+			configSha256: fingerprint('margin settings'),
+			selectedPages: [2],
+			documents: [page],
+			provenance: captured,
+		});
+		expect(getTrustedOcrMarginReadings(bookDir, saved.manifest).get(2)).toEqual([line]);
+		page.frontmatter.runningHeaders = ['Reader edited the margin'];
+		writePageFile(bookDir, page);
+		expect(getTrustedOcrMarginReadings(bookDir, saved.manifest).size).toBe(0);
+		expect(reconcileWorkspaceEdits(bookDir, saved.manifest).status).toBe('reconciled');
+		expect(getTrustedOcrMarginReadings(bookDir, saved.manifest).size).toBe(0);
+		const state = JSON.parse(
+			readFileSync(join(bookDir, 'coverage', 'workspace-state.json'), 'utf8'),
+		) as {
+			pages: Record<string, { originalOcrMarginReadings?: (typeof line)[] }>;
+		};
+		expect(state.pages['2']?.originalOcrMarginReadings).toEqual([line]);
+	});
+
+	it('uses attested OCR confidence only for verified recovered headings', async () => {
+		const bookDir = createTempDir();
+		const sourcePdf = join(bookDir, 'notes.pdf');
+		writeFileSync(sourcePdf, generateNotesPdf(5));
+		const selectedPages = [1, 2, 3, 4, 5];
+		const sectionLines = notesBenchmarkReference(5);
+		const documents = selectedPages.map<PageDocument>(page => ({
+			frontmatter: {
+				page,
+				runningHeaders: [page === 3 ? 'Secti0n 003' : `Section ${String(page).padStart(3, '0')}`],
+				status: 'clean',
+				confidence: 1,
+				flaggedBlocks: 0,
+				continuesFromPrev: false,
+				continuesToNext: false,
+			},
+			blocks:
+				page === 4
+					? [
+							{
+								id: 'p4-original-review',
+								kind: 'heading',
+								headingLevel: 1,
+								text: 'Section 004',
+								bbox: MARKDOWN_PLACEHOLDER_BBOX,
+								confidence: {
+									composite: 0.4,
+									ocr: 0.4,
+									dictionary: 1,
+									garble: 1,
+									flagged: true,
+									reasons: ['preexisting-review'],
+								},
+							},
+						]
+					: [],
+		}));
+		const ocrPages: OcrPageResult[] = selectedPages.map(page => {
+			const line = sectionLines[`p${page}-section`];
+			if (!line) throw new Error(`Missing independent section reference for page ${page}`);
+			return {
+				page,
+				widthPx: 1200,
+				heightPx: 1800,
+				lines: [
+					{
+						text: page === 3 ? 'Secti0n 003' : (line.lines[0] ?? ''),
+						confidence: page === 2 ? 0.4 : 0.96,
+						bbox: line.bbox,
+					},
+				],
+			};
+		});
+		makeBookManifest(bookDir, sourcePdf, selectedPages, 'macos-vision');
+		for (const document of documents) writePageFile(bookDir, document);
+		const provenance = captureOcrBatchProvenance({
+			engine: 'macos-vision',
+			ocrPages,
+			documents,
+		});
+		const saved = await persistOcrProvenance({
+			bookDir,
+			pdfSha256: fingerprint(readFileSync(sourcePdf)),
+			engine: 'macos-vision',
+			configSha256: fingerprint('attested margin settings'),
+			selectedPages,
+			documents,
+			provenance,
+		});
+		const local = new LocalOcrRecoveryExecutor({ sourcePdf });
+		const refreshed = await refreshWorkspaceEvidenceFromSource(bookDir, {
+			fallback: false,
+			recoveryExecutor: {
+				async runStrategy(request) {
+					return request.strategy === 'native-text'
+						? local.runStrategy(request)
+						: { observations: [] };
+				},
+			},
+		});
+		if (!refreshed.ok) throw new Error(refreshed.details);
+
+		const accepted = readPageFile(bookDir, 1).blocks.find(block => block.text === 'Section 001');
+		const lowConfidence = readPageFile(bookDir, 2).blocks.find(
+			block => block.text === 'Section 002',
+		);
+		const mismatched = readPageFile(bookDir, 3).blocks.find(block => block.text === 'Section 003');
+		const preexisting = readPageFile(bookDir, 4).blocks.find(block => block.text === 'Section 004');
+		expect(accepted).toMatchObject({
+			kind: 'heading',
+			confidence: { flagged: false, reasons: [] },
+		});
+		expect(lowConfidence?.confidence).toMatchObject({ flagged: true });
+		expect(lowConfidence?.confidence.reasons).toContain('ocr:0.40');
+		expect(mismatched?.confidence).toMatchObject({ flagged: true });
+		expect(preexisting?.confidence).toMatchObject({
+			flagged: true,
+			reasons: ['preexisting-review'],
+		});
+		// The original digest remains tied to extraction and cannot be rebound after recovery edits.
+		expect(getTrustedOcrMarginReadings(bookDir, refreshed.manifest).size).toBe(0);
+		expect(getTrustedOcrMarginReadings(bookDir, saved.manifest).size).toBe(0);
+	});
+
 	it('trusts original OCR bounds only while the whole page and its assets remain unchanged', async () => {
 		const bookDir = createTempDir();
 		const bbox = { x: 0.1, y: 0.2, width: 0.4, height: 0.05 };

@@ -53,7 +53,7 @@ import {
 
 export { isValidMeasuredBBox } from '../geometry.ts';
 
-export const COVERAGE_VERIFIER_VERSION = '0.3.0';
+export const COVERAGE_VERIFIER_VERSION = '0.4.0';
 
 function installedPackageVersion(name: string): string {
 	try {
@@ -211,6 +211,8 @@ export interface CapturedPageProvenance {
 	page: number;
 	printedLabel?: string | undefined;
 	blocks: CapturedBlockProvenance[];
+	/** Primary OCR readings retained from measured running margins. */
+	originalOcrMarginReadings?: OcrLine[] | undefined;
 }
 
 export function blockKindToRegionKind(block: TextBlock): CoverageRegion['kind'] {
@@ -267,6 +269,21 @@ export function captureOcrBatchProvenance(options: {
 	return options.documents.map(doc => {
 		const page = doc.frontmatter.page;
 		const ocrPage = ocrByPage.get(page);
+		const marginLabels = new Set(
+			[...(doc.frontmatter.runningHeaders ?? []), ...(doc.frontmatter.runningFooters ?? [])]
+				.map(text => text.trim())
+				.filter(Boolean),
+		);
+		const originalOcrMarginReadings = (ocrPage?.lines ?? [])
+			.filter(
+				line =>
+					line.source !== 'text-layer' &&
+					line.text.trim().length > 0 &&
+					isValidMeasuredBBox(line.bbox) &&
+					(line.bbox.y < 0.058 || line.bbox.y + line.bbox.height > 0.915) &&
+					marginLabels.has(line.text.trim()),
+			)
+			.map(({ text, confidence, bbox }) => ({ text, confidence, bbox }));
 		const capturedBlocks: CapturedBlockProvenance[] = doc.blocks.map(block => {
 			const kind = blockKindToRegionKind(block);
 			const overlappingOcrLines = matchOverlappingLines(ocrPage?.lines, block.bbox);
@@ -331,6 +348,7 @@ export function captureOcrBatchProvenance(options: {
 			page,
 			...(printedLabel ? { printedLabel } : {}),
 			blocks: capturedBlocks,
+			...(originalOcrMarginReadings.length > 0 ? { originalOcrMarginReadings } : {}),
 		};
 	});
 }
@@ -370,6 +388,17 @@ const RegionOutputStateSchema = z.strictObject({
 });
 type RegionOutputState = z.infer<typeof RegionOutputStateSchema>;
 
+const OriginalOcrMarginReadingSchema = z
+	.strictObject({
+		text: z.string().min(1),
+		confidence: z.number().min(0).max(1),
+		bbox: NormalizedBBoxSchema.strict(),
+	})
+	.refine(
+		reading => reading.text.trim().length > 0 && isValidMeasuredBBox(reading.bbox),
+		'Expected a nonempty OCR reading with measured bounds',
+	);
+
 const WorkspaceStateSchema = z.strictObject({
 	version: z.literal(1),
 	manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -392,6 +421,7 @@ const WorkspaceStateSchema = z.strictObject({
 					}),
 				)
 				.optional(),
+			originalOcrMarginReadings: z.array(OriginalOcrMarginReadingSchema).optional(),
 		}),
 	),
 });
@@ -722,6 +752,37 @@ export function getTrustedOcrBounds(
 }
 
 /**
+ * Return measured primary-OCR margin lines only while the original page and its
+ * referenced assets remain byte-for-byte unchanged. These readings can support
+ * confidence for an exactly matched recovered heading; they do not prove coverage.
+ */
+export function getTrustedOcrMarginReadings(
+	bookDir: string,
+	manifest: CoverageManifest,
+): Map<number, OcrLine[]> {
+	const trusted = new Map<number, OcrLine[]>();
+	const state = readWorkspaceState(bookDir, manifestFingerprint(manifest));
+	if (!state) return trusted;
+	const digests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
+	const readPage = openCoveragePages(bookDir, manifest, digests);
+	for (const page of manifest.selectedPages) {
+		const pageState = state.pages[String(page)];
+		if (
+			!pageState?.originalOcrPageSha256 ||
+			digests.get(page) !== pageState.originalOcrPageSha256 ||
+			!pageState.originalOcrMarginReadings?.length
+		)
+			continue;
+		if (readPage(page).status !== 'current') continue;
+		trusted.set(
+			page,
+			pageState.originalOcrMarginReadings.map(reading => ({ ...reading })),
+		);
+	}
+	return trusted;
+}
+
+/**
  * Return locations for legacy source-image fallbacks whose bytes still match the
  * last reconciled workspace state. This lets verifier migration refresh missing
  * fallback metadata without treating a changed crop as trustworthy.
@@ -779,6 +840,10 @@ function documentMatchesPersistedBlocks(bookDir: string, document: PageDocument)
 	if (!existsSync(path)) return false;
 	const saved = readPageFile(bookDir, document.frontmatter.page);
 	return (
+		JSON.stringify(saved.frontmatter.runningHeaders ?? []) ===
+			JSON.stringify(document.frontmatter.runningHeaders ?? []) &&
+		JSON.stringify(saved.frontmatter.runningFooters ?? []) ===
+			JSON.stringify(document.frontmatter.runningFooters ?? []) &&
 		saved.blocks.length === document.blocks.length &&
 		saved.blocks.every((block, index) => {
 			const incoming = document.blocks[index];
@@ -1096,6 +1161,15 @@ export async function persistOcrProvenance(
 		pageBlockRegionMap.set(page, blockMap);
 		const printedLabel = cleanPrintedLabel(captured?.printedLabel ?? doc?.frontmatter.printedPage);
 		const capturedAssetsMatch = capturedAssetsMatchWorkspace(options.bookDir, doc, captured);
+		const originalOcrMarginReadings = (captured?.originalOcrMarginReadings ?? []).filter(
+			reading =>
+				doc !== undefined &&
+				isValidMeasuredBBox(reading.bbox) &&
+				(reading.bbox.y < 0.058 || reading.bbox.y + reading.bbox.height > 0.915) &&
+				[...(doc.frontmatter.runningHeaders ?? []), ...(doc.frontmatter.runningFooters ?? [])].some(
+					label => label.trim() === reading.text.trim(),
+				),
+		);
 		if (printedLabel) pagePrintedLabels.set(page, printedLabel);
 		nextState.pages[String(page)] = {
 			continuations: extractContinuationFlags(doc),
@@ -1105,7 +1179,11 @@ export async function persistOcrProvenance(
 			capturedAssetsMatch &&
 			documentMatchesPersistedBlocks(options.bookDir, doc) &&
 			contentDigests.get(page)
-				? { originalOcrPageSha256: contentDigests.get(page), originalOcrOutputs }
+				? {
+						originalOcrPageSha256: contentDigests.get(page),
+						originalOcrOutputs,
+						...(originalOcrMarginReadings.length > 0 ? { originalOcrMarginReadings } : {}),
+					}
 				: {}),
 		};
 	}
@@ -1699,6 +1777,9 @@ export function reconcileWorkspaceEdits(
 				: {}),
 			...(prevPageState?.originalOcrOutputs
 				? { originalOcrOutputs: prevPageState.originalOcrOutputs }
+				: {}),
+			...(prevPageState?.originalOcrMarginReadings
+				? { originalOcrMarginReadings: prevPageState.originalOcrMarginReadings }
 				: {}),
 		};
 
