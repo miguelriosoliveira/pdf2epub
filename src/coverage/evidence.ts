@@ -29,12 +29,16 @@ import {
 	type SourceInventoryInput,
 } from './model.ts';
 import {
+	beginWorkspaceStateManifestMigration,
 	COVERAGE_VERIFIER_VERSION,
 	computeWorkspaceContentDigests,
 	getTrustedOcrBounds,
+	getUnacknowledgedEditLocations,
 	inspectWorkspaceCoverage,
 	isValidMeasuredBBox,
+	migrateWorkspaceStateManifestFingerprint,
 	reconcileWorkspaceEdits,
+	resumeWorkspaceStateManifestMigration,
 	verifyLegacyWorkspaceFromSource,
 	type WorkspaceCoverageInspection,
 } from './provenance.ts';
@@ -45,6 +49,7 @@ import {
 	selectDefaultStrategies,
 } from './recovery.ts';
 import {
+	fingerprint,
 	fingerprintPdf,
 	initializeCoverage,
 	openCoveragePages,
@@ -116,14 +121,22 @@ function blockKindForItem(item: CheckpointOutputItem): TextBlock['kind'] {
 	}
 }
 
-function recoveredSourceImage(item: CheckpointOutputItem): TextBlock['sourceImage'] {
+function recoveredSourceImage(
+	bookDir: string,
+	item: CheckpointOutputItem,
+): TextBlock['sourceImage'] {
 	const asset = item.asset;
 	if (!asset?.present || !asset.src?.trim() || !asset.sourceKind || !asset.fallbackReason) {
 		return undefined;
 	}
+	const assetPath = resolveWorkspacePath(bookDir, 'pages', asset.src);
+	if (!existsSync(assetPath)) return undefined;
+	const assetSha256 = fingerprint(readFileSync(assetPath));
+	if (asset.sha256 && asset.sha256 !== assetSha256) return undefined;
 	return {
 		kind: asset.sourceKind,
 		reason: asset.fallbackReason,
+		assetSha256,
 		...(asset.fallbackRegionIds?.length ? { regionIds: [...asset.fallbackRegionIds] } : {}),
 	};
 }
@@ -201,13 +214,14 @@ function recoveredImageMarkdown(text: string, assetPath: string): string {
 }
 
 function recoveredBlock(
+	bookDir: string,
 	item: CheckpointOutputItem,
 	existing: TextBlock | undefined,
 	page: number,
 	index: number,
 ): TextBlock {
 	const itemText = item.text ?? item.lines.join('\n');
-	const sourceImage = recoveredSourceImage(item);
+	const sourceImage = recoveredSourceImage(bookDir, item);
 	const imageMarkdown =
 		sourceImage && item.asset?.src ? recoveredImageMarkdown(itemText, item.asset.src) : itemText;
 	const text = item.hasLeadingRule ? `---\n\n${imageMarkdown}` : imageMarkdown;
@@ -257,7 +271,9 @@ function applyRecoveredPage(
 	);
 	const blocks = [...items]
 		.sort((a, b) => a.order - b.order)
-		.map((item, index) => recoveredBlock(item, byLocation.get(item.location), pageNumber, index));
+		.map((item, index) =>
+			recoveredBlock(bookDir, item, byLocation.get(item.location), pageNumber, index),
+		);
 	if (JSON.stringify(blocks) === JSON.stringify(page.blocks)) return false;
 	const flaggedBlocks = blocks.filter(block => block.confidence.flagged).length;
 	const next: PageDocument = {
@@ -315,6 +331,14 @@ async function prepareEvidenceRefresh(
 	  }
 	| RefreshEvidenceFailure
 > {
+	const manifestPath = resolveWorkspacePath(bookDir, 'coverage', 'manifest.json');
+	if (existsSync(manifestPath)) {
+		try {
+			resumeWorkspaceStateManifestMigration(bookDir, readExistingManifest(bookDir));
+		} catch {
+			// The inspection below reports malformed manifests without changing recovery state.
+		}
+	}
 	const initialInspection = inspectWorkspaceCoverage(bookDir);
 	const missingInventoryMigration =
 		initialInspection.status === 'damaged' &&
@@ -591,7 +615,9 @@ function updateVerifierManifest(options: {
 		...(options.inventory.printedLabels ? { printedLabels: options.inventory.printedLabels } : {}),
 		priorPages,
 	});
+	beginWorkspaceStateManifestMigration(options.bookDir, manifest, updatedManifest);
 	initializeCoverage(options.bookDir, updatedManifest, updatedPages);
+	migrateWorkspaceStateManifestFingerprint(options.bookDir, manifest, updatedManifest);
 	return updatedManifest;
 }
 
@@ -660,6 +686,7 @@ export async function refreshWorkspaceEvidenceFromSource(
 		firstPageItems.length === 1 &&
 		cover?.text === BOOK_COVER_MARKDOWN &&
 		cover.asset?.present === true &&
+		cover.asset.fallbackMetadataStale !== true &&
 		cover.asset.src === BOOK_COVER_ASSET_PATH &&
 		originalCover?.text === BOOK_COVER_MARKDOWN &&
 		originalCover.kind === 'figure' &&
@@ -695,14 +722,17 @@ export async function refreshWorkspaceEvidenceFromSource(
 			? inspection.pages
 			: readCurrentCoveragePages(bookDir, manifest);
 	const deferInventory =
-		manifest.verifierVersion !== targetVerifierVersion || inspection.status === 'damaged';
-	const protectedLocations = new Set(
-		deferInventory
+		manifest.verifierVersion !== targetVerifierVersion ||
+		inspection.status === 'damaged' ||
+		inspection.status === 'stale';
+	const protectedLocations = new Set([
+		...(deferInventory
 			? transformation.items
 					.filter(item => !trustedOcrBounds.has(item.location))
 					.map(item => item.location)
-			: [],
-	);
+			: []),
+		...getUnacknowledgedEditLocations(bookDir, manifest),
+	]);
 	const updatedManifest = updateVerifierManifest({
 		bookDir,
 		manifest,

@@ -1073,6 +1073,7 @@ export async function parsePackagedEpub(
 		present: boolean;
 		validBytes: boolean;
 		svgContent?: string;
+		sha256?: string;
 		archivePath: string;
 	}> => {
 		const archivePath = resolveArchivePath(chapterArchivePath, rawSrc);
@@ -1167,6 +1168,7 @@ export async function parsePackagedEpub(
 		return {
 			present: validBytes,
 			validBytes,
+			sha256,
 			...(svgContent !== undefined ? { svgContent } : {}),
 			archivePath,
 		};
@@ -1414,7 +1416,12 @@ export async function parsePackagedEpub(
 				const rasterizedPage = packagedImagePage(sourceImage, equationPageMatch);
 				const firstChecked = src
 					? await verifyAsset(spinePath, src)
-					: { present: false, validBytes: false, svgContent: undefined as string | undefined };
+					: {
+							present: false,
+							validBytes: false,
+							sha256: undefined as string | undefined,
+							svgContent: undefined as string | undefined,
+						};
 				let allImagesValid = firstChecked.present && firstChecked.validBytes;
 				for (let imgIdx = 1; imgIdx < imgMatches.length; imgIdx++) {
 					const extraSrc = getAttr(imgMatches[imgIdx] ?? '', 'src');
@@ -1435,6 +1442,7 @@ export async function parsePackagedEpub(
 					asset: {
 						src,
 						present: allImagesValid,
+						...(firstChecked.sha256 ? { sha256: firstChecked.sha256 } : {}),
 						...(firstChecked.svgContent !== undefined
 							? { svgContent: firstChecked.svgContent }
 							: {}),
@@ -1492,7 +1500,12 @@ export async function parsePackagedEpub(
 				const rasterizedPage = packagedImagePage(sourceImage, equationPageMatch);
 				const checked = src
 					? await verifyAsset(spinePath, src)
-					: { present: false, validBytes: false, svgContent: undefined as string | undefined };
+					: {
+							present: false,
+							validBytes: false,
+							sha256: undefined as string | undefined,
+							svgContent: undefined as string | undefined,
+						};
 				items.push({
 					location: loc,
 					order: globalOrder++,
@@ -1505,6 +1518,7 @@ export async function parsePackagedEpub(
 					asset: {
 						src,
 						present: checked.present && checked.validBytes,
+						...(checked.sha256 ? { sha256: checked.sha256 } : {}),
 						...(checked.svgContent !== undefined ? { svgContent: checked.svgContent } : {}),
 						...(sourceImage
 							? {
@@ -1874,6 +1888,9 @@ function hydrateFromUpstreamFallback(
 		candidate =>
 			candidate.page === itemPage &&
 			candidate.asset?.present === true &&
+			candidate.asset.sha256 !== undefined &&
+			item.asset?.sha256 !== undefined &&
+			candidate.asset.sha256 === item.asset.sha256 &&
 			Boolean(candidate.asset.fallbackReason?.trim()) &&
 			candidate.asset.src !== undefined &&
 			fallbackAssetMatches(candidate.asset.src, item.asset?.src ?? '') &&
@@ -1911,6 +1928,7 @@ function hydratePackagedFallbackMetadata(
 			kind: NonNullable<PageDocument['blocks'][number]['sourceImage']>['kind'];
 			reason: string;
 			regionIds: string[];
+			assetSha256?: string;
 		}
 	>();
 	for (const page of pages ?? []) {
@@ -1927,13 +1945,19 @@ function hydratePackagedFallbackMetadata(
 				kind: block.sourceImage.kind,
 				reason: block.sourceImage.reason,
 				regionIds: block.sourceImage.regionIds ?? [block.id],
+				...(block.sourceImage.assetSha256 ? { assetSha256: block.sourceImage.assetSha256 } : {}),
 			});
 		}
 	}
 	const unverifiableFindings: ReconciliationFinding[] = [];
 	const items = input.items.map(item => {
 		const metadata = item.asset?.src ? fallbackByAsset.get(item.asset.src) : undefined;
-		if (metadata && item.asset?.fallbackReason && item.asset.sourceKind === metadata.kind) {
+		if (
+			metadata?.assetSha256 &&
+			item.asset?.sha256 === metadata.assetSha256 &&
+			item.asset.fallbackReason &&
+			item.asset.sourceKind === metadata.kind
+		) {
 			return {
 				...item,
 				page: metadata.page,

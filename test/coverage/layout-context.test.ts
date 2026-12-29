@@ -6,7 +6,10 @@ import {
 	selectRepresentativeContextPages,
 } from '../../src/coverage/layout-context.ts';
 import { generateNotesPdf } from '../fixtures/coverage/generate.ts';
-import { notesBenchmarkReference } from '../fixtures/coverage/reference.ts';
+import {
+	notesBenchmarkReference,
+	notesBenchmarkRelationships,
+} from '../fixtures/coverage/reference.ts';
 
 const FIXTURES_DIR = resolve(import.meta.dirname, '../fixtures/coverage');
 
@@ -224,6 +227,7 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 	it('matches every annotated region by kind and location after book-wide layout analysis', async () => {
 		const result = await analyzeBookLayout(generateNotesPdf(50));
 		const used = new Set<string>();
+		const matches = new Map<string, { page: number; regionId: string }>();
 		const missing: string[] = [];
 		for (const [id, source] of Object.entries(notesBenchmarkReference(50))) {
 			const page = result.pages.find(entry => entry.page === source.page);
@@ -236,11 +240,35 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 								bboxIoU(region.bbox, source.bbox) >= 0.5,
 						)
 					: undefined;
-			if (match) used.add(match.id);
-			else missing.push(id);
+			if (match) {
+				used.add(match.id);
+				matches.set(id, { page: source.page, regionId: match.id });
+			} else missing.push(id);
 		}
 		expect(missing).toEqual([]);
 		expect(used.size).toBe(170);
+
+		const crossPageRelationships = notesBenchmarkRelationships(50).filter(
+			expected => matches.get(expected.from)?.page !== matches.get(expected.to)?.page,
+		);
+		const missingRelationships = crossPageRelationships.filter(expected => {
+			const from = matches.get(expected.from);
+			const to = matches.get(expected.to);
+			if (!from || !to) return true;
+			const fromPage = result.pages.find(page => page.page === from.page);
+			const fromRegion =
+				fromPage?.status === 'ok'
+					? fromPage.meaningfulRegions.find(region => region.id === from.regionId)
+					: undefined;
+			return !fromRegion?.relationships.some(
+				relationship =>
+					relationship.relation === expected.relation &&
+					relationship.targetPage === to.page &&
+					relationship.targetRegionId === to.regionId,
+			);
+		});
+		expect(crossPageRelationships).toHaveLength(20);
+		expect(missingRelationships).toEqual([]);
 	});
 	it('promotes each section label using book-wide typography in the notes benchmark', async () => {
 		const result = await analyzeBookLayout(generateNotesPdf(50));
@@ -400,7 +428,7 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 		if (p14?.status === 'ok' && p15?.status === 'ok') {
 			expect(
 				p14.meaningfulRegions.find(region => region.kind === 'code')?.relationships,
-			).not.toContainEqual({
+			).toContainEqual({
 				relation: 'continues',
 				targetPage: 15,
 				targetRegionId: p15.meaningfulRegions.find(region => region.kind === 'code')?.id,
@@ -449,7 +477,7 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 			{
 				commands: [
 					text(100, 382, 'Technical Reference', 8),
-					text(40, 325, 'Section 3. Parser Setup', 15),
+					text(40, 325, 'Section 3. Parser Setup', 13),
 					text(48, 290, 'export function parseHeader(raw: string) {', 9),
 					text(48, 276, '  return raw.trim();', 9),
 					text(48, 262, '}', 9),
@@ -469,6 +497,11 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 			expect(p3.excludedRegions.map(e => e.decision.category)).toEqual(['folio']);
 			expect(p3.meaningfulRegions.map(r => r.kind)).toEqual(['prose', 'heading', 'code']);
 		}
+		expect(
+			result.profile.openingHeadings.some(
+				heading => heading.page === 3 && heading.text === 'Section 3. Parser Setup',
+			),
+		).toBe(true);
 
 		const p4 = result.pages[3];
 		expect(p4?.status).toBe('ok');
@@ -479,6 +512,49 @@ describe('book-wide layout context and exclusions (01.04)', () => {
 			expect(p4.excludedRegions.map(e => e.decision.category)).toEqual(['folio']);
 			expect(p4.blankPageExclusion).toBeUndefined();
 		}
+	});
+
+	it('keeps independent code examples separate across opening section headings', async () => {
+		const pdf = makeBookPdf([
+			{
+				commands: [
+					text(20, 360, 'Chapter One', 16),
+					text(40, 100, 'function parse(input) {', 10),
+					text(55, 86, 'return input.trim();', 10),
+					text(40, 72, '}', 10),
+					text(40, 58, 'console.log("first")', 10),
+				],
+			},
+			{
+				commands: [
+					text(20, 360, 'Chapter Two', 16),
+					text(48, 100, '    console.log("second")', 10),
+					text(48, 86, '    const result = format(input)', 10),
+				],
+			},
+		]);
+		const result = await analyzeBookLayout(pdf);
+		const pageOne = result.pages.find(page => page.page === 1);
+		const pageTwo = result.pages.find(page => page.page === 2);
+		expect(pageOne?.status).toBe('ok');
+		expect(pageTwo?.status).toBe('ok');
+		if (pageOne?.status !== 'ok' || pageTwo?.status !== 'ok') {
+			throw new Error('Expected both section pages to be inspected');
+		}
+		const chapterTwo = pageTwo.meaningfulRegions.find(
+			region =>
+				region.kind === 'heading' && region.lines.some(line => line.nativeText === 'Chapter Two'),
+		);
+		const firstCode = pageOne.meaningfulRegions.find(region => region.kind === 'code');
+		const secondCode = pageTwo.meaningfulRegions.find(region => region.kind === 'code');
+		expect(chapterTwo).toBeDefined();
+		expect(firstCode).toBeDefined();
+		expect(secondCode).toBeDefined();
+		expect(firstCode?.relationships).not.toContainEqual({
+			relation: 'continues',
+			targetPage: 2,
+			targetRegionId: secondCode?.id,
+		});
 	});
 
 	it('matches single-page, range, and full-book results identically on notes.pdf and signals.pdf fixtures', async () => {

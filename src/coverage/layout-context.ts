@@ -786,6 +786,26 @@ function rebuildSelectedRelationships(pages: PageLayoutResult[]): void {
 		(p): p is Extract<PageLayoutResult, { status: 'ok' }> => p.status === 'ok',
 	);
 	const keptIdSet = new Set(okPages.flatMap(p => p.meaningfulRegions.map(r => r.id)));
+	const topHeadingCounts = new Map<string, number>();
+	for (const page of okPages) {
+		for (const region of page.meaningfulRegions) {
+			if (region.kind !== 'heading' || region.bbox.y > 0.45) continue;
+			const key = regionText(region).replace(/\s+/g, ' ').trim().toLowerCase();
+			if (key) topHeadingCounts.set(key, (topHeadingCounts.get(key) ?? 0) + 1);
+		}
+	}
+	const isSectionOpeningHeading = (region: InventoryRegion): boolean => {
+		if (region.kind !== 'heading' || region.bbox.y > 0.45) return false;
+		const key = regionText(region).replace(/\s+/g, ' ').trim().toLowerCase();
+		return (topHeadingCounts.get(key) ?? 0) < 2;
+	};
+	const isProvenTopRunningMatter = (region: InventoryRegion): boolean =>
+		region.ambiguous === true &&
+		region.bbox.y <= 0.25 &&
+		region.kind !== 'heading' &&
+		region.kind !== 'code' &&
+		region.kind !== 'table' &&
+		region.kind !== 'figure';
 
 	for (const page of okPages) {
 		const regions = page.meaningfulRegions;
@@ -821,6 +841,16 @@ function rebuildSelectedRelationships(pages: PageLayoutResult[]): void {
 		if (!prev || !next || next.page !== prev.page + 1) continue;
 		const lastPrev = prev.meaningfulRegions.at(-1);
 		const firstNext = next.meaningfulRegions[0];
+		const continuationCandidates = next.meaningfulRegions.filter(
+			region => !isProvenTopRunningMatter(region),
+		);
+		const continuationIndex = continuationCandidates.findIndex(
+			region => !isSectionOpeningHeading(region),
+		);
+		const continuationNext = continuationCandidates[continuationIndex];
+		const openingHeadingBeforeCode =
+			continuationIndex > 0 &&
+			continuationCandidates.slice(0, continuationIndex).some(isSectionOpeningHeading);
 		if (!lastPrev || !firstNext) continue;
 
 		if (
@@ -835,15 +865,25 @@ function rebuildSelectedRelationships(pages: PageLayoutResult[]): void {
 			});
 		}
 
-		if (lastPrev.kind === 'code' && firstNext.kind === 'code') {
-			const startsIndented = (firstNext.lines[0]?.leadingSpaces ?? 0) > 0;
+		if (lastPrev.kind === 'code' && continuationNext?.kind === 'code') {
+			const startsIndented = (continuationNext.lines[0]?.leadingSpaces ?? 0) > 0;
 			const nearBoundary =
-				lastPrev.bbox.y + lastPrev.bbox.height >= 0.7 || firstNext.bbox.y <= 0.25;
-			if (startsIndented || nearBoundary) {
+				lastPrev.bbox.y + lastPrev.bbox.height >= 0.7 || continuationNext.bbox.y <= 0.25;
+			const lastCodeLine = lastPrev.lines.at(-1)?.nativeText?.trim() ?? '';
+			const previousCodeIsExplicitlyIncomplete =
+				/[=,+*/%&|^.([{:]$/.test(lastCodeLine) ||
+				lastPrev.lines.some(line =>
+					/^(?:async\s+)?(?:def|class|if|for|while|with|try|except|match)\b.*:\s*$/.test(
+						line.nativeText?.trim() ?? '',
+					),
+				) ||
+				/^(?:if|for|while|switch|catch|with)\b.*\)\s*$/.test(lastCodeLine);
+			const strongContinuation = startsIndented && previousCodeIsExplicitlyIncomplete;
+			if (openingHeadingBeforeCode ? strongContinuation : startsIndented || nearBoundary) {
 				lastPrev.relationships.push({
 					relation: 'continues',
 					targetPage: next.page,
-					targetRegionId: firstNext.id,
+					targetRegionId: continuationNext.id,
 				});
 			}
 		}
@@ -947,6 +987,7 @@ export function classifyBookLayout(
 		}
 
 		const meaningfulRegions: InventoryRegion[] = [];
+		let hasFirstNonRunningMeaningful = false;
 		const excludedRegions: Extract<PageLayoutResult, { status: 'ok' }>['excludedRegions'] = [];
 		const decisions: RegionLayoutDecision[] = [];
 
@@ -1027,7 +1068,8 @@ export function classifyBookLayout(
 
 			// Detect and promote opening headings using book-wide body typography.
 			let resolvedKind = region.kind;
-			const isFirstMeaningful = meaningfulRegions.length === 0;
+			const isFirstNonRunningMeaningful = !hasFirstNonRunningMeaningful;
+			hasFirstNonRunningMeaningful = true;
 			const text = regionText(region);
 			const font = regionMaxFontSize(region);
 			const lineHeight = regionMaxLineHeight(region);
@@ -1039,7 +1081,7 @@ export function classifyBookLayout(
 
 			if (
 				resolvedKind === 'prose' &&
-				isFirstMeaningful &&
+				isFirstNonRunningMeaningful &&
 				region.bbox.y <= 0.35 &&
 				region.lines.length === 1 &&
 				largerThanBookBody &&
@@ -1056,7 +1098,7 @@ export function classifyBookLayout(
 				relationships: [...region.relationships],
 			};
 
-			if (resolvedKind === 'heading' && isFirstMeaningful && region.bbox.y <= 0.45) {
+			if (resolvedKind === 'heading' && isFirstNonRunningMeaningful && region.bbox.y <= 0.45) {
 				openingHeadings.push({ page: pageNumber, regionId: keptRegion.id, text });
 			}
 
