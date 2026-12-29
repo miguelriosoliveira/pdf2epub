@@ -17,6 +17,7 @@ import {
 	validateImageBytes,
 	verifyPackagedEpub,
 } from '../../src/coverage/packaging.ts';
+import { fingerprint } from '../../src/coverage/store.ts';
 import { buildEpubFromWorkspace } from '../../src/epub/builder.ts';
 import {
 	loadAllPageDocuments,
@@ -41,6 +42,35 @@ const VALID_PNG_BYTES = Buffer.from(
 	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
 	'base64',
 );
+
+function crc32Png(bytes: Uint8Array): number {
+	let crc = 0xffffffff;
+	for (const byte of bytes) {
+		crc ^= byte;
+		for (let bit = 0; bit < 8; bit++) {
+			crc = (crc >>> 1) ^ ((crc & 1) === 1 ? 0xedb88320 : 0);
+		}
+	}
+	return (crc ^ 0xffffffff) >>> 0;
+}
+
+function withPngText(png: Buffer, key: string, value: string): Buffer {
+	const type = Buffer.from('tEXt');
+	const data = Buffer.from(`${key}\0${value}`, 'latin1');
+	const crcInput = Buffer.concat([type, data]);
+	const length = Buffer.alloc(4);
+	length.writeUInt32BE(data.length);
+	const crc = Buffer.alloc(4);
+	crc.writeUInt32BE(crc32Png(crcInput));
+	const endChunkStart = png.length - 12;
+	return Buffer.concat([
+		png.subarray(0, endChunkStart),
+		length,
+		crcInput,
+		crc,
+		png.subarray(endChunkStart),
+	]);
+}
 
 // Valid minimal JPEG (SOI + APP0 + EOI)
 const VALID_JPEG_BYTES = Buffer.from([
@@ -418,6 +448,7 @@ describe('verifyPackagedEpub — fixture controls & 3-checkpoint attribution', (
 						kind: 'equation',
 						reason: 'The grouped technical content could not be transcribed safely.',
 						regionIds: ['equation-7', 'diagram-7'],
+						assetSha256: fingerprint(VALID_PNG_BYTES),
 					},
 				},
 			]);
@@ -472,6 +503,19 @@ describe('verifyPackagedEpub — fixture controls & 3-checkpoint attribution', (
 			]);
 			expect(direct.verified?.findings).toEqual([]);
 
+			const stalePage = structuredClone(page);
+			const staleBlock = stalePage.blocks[0];
+			if (!staleBlock?.sourceImage) throw new Error('Expected fallback metadata');
+			staleBlock.sourceImage.assetSha256 = fingerprint('different image bytes');
+			const staleWorkspaceMetadata = await verifyPackagedEpub({
+				epub,
+				inventory,
+				workspacePages: [stalePage],
+			});
+			expect(
+				staleWorkspaceMetadata.verified?.regions.map(region => region.disposition.state),
+			).toEqual(['missing', 'missing']);
+
 			const transformation = transformationInputFromWorkspace(dir, [7]);
 			const upstream = await verifyPackagedEpub({
 				epub,
@@ -487,6 +531,27 @@ describe('verifyPackagedEpub — fixture controls & 3-checkpoint attribution', (
 				'preserved',
 			]);
 			expect(upstream.verified?.findings).toEqual([]);
+
+			const changedPng = withPngText(VALID_PNG_BYTES, 'provenance', 'changed-bytes');
+			expect(validateImageBytes(assetPath, changedPng).valid).toBe(true);
+			const changedAssetEpub = await mutateZip(epub, zip => {
+				const archivedAsset = Object.keys(zip.files).find(name =>
+					name.endsWith('page-0007-figure-01.png'),
+				);
+				if (!archivedAsset) throw new Error('Expected the packaged fallback PNG');
+				zip.file(archivedAsset, changedPng);
+			});
+			const changedAsset = await verifyPackagedEpub({
+				epub: changedAssetEpub,
+				inventory,
+				upstreamCheckpoints: { transformation },
+			});
+			expect(changedAsset.checkpointInput?.items[0]?.asset?.sha256).toBe(fingerprint(changedPng));
+			expect(changedAsset.checkpointInput?.items[0]?.asset?.fallbackRegionIds).toBeUndefined();
+			expect(changedAsset.verified?.regions.map(region => region.disposition.state)).not.toEqual([
+				'preserved',
+				'preserved',
+			]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

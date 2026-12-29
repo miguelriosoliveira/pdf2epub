@@ -201,6 +201,7 @@ export interface CapturedBlockProvenance {
 	kind: CoverageRegion['kind'];
 	bbox: NormalizedBBox;
 	bboxMeasured: boolean;
+	assetSha256?: string;
 	observations: CapturedObservation[];
 	/** Verbatim block text produced by OCR at initial extraction time. */
 	extractedText: string;
@@ -253,6 +254,7 @@ function cleanPrintedLabel(raw: string | undefined): string | undefined {
  * alongside the reconstructed PageDocuments before temporary renders disappear.
  */
 export function captureOcrBatchProvenance(options: {
+	bookDir?: string;
 	engine: 'macos-vision' | 'tesseract';
 	engineVersion?: string | undefined;
 	ocrPages: readonly OcrPageResult[];
@@ -310,11 +312,15 @@ export function captureOcrBatchProvenance(options: {
 				}
 			}
 
+			const assetSha256 = options.bookDir
+				? computeBlockAssetSha256(options.bookDir, block.text)
+				: null;
 			return {
 				blockId: block.id,
 				kind,
 				bbox: block.bbox,
 				bboxMeasured,
+				...(assetSha256 !== null ? { assetSha256 } : {}),
 				observations,
 				extractedText: block.text,
 			};
@@ -326,6 +332,21 @@ export function captureOcrBatchProvenance(options: {
 			...(printedLabel ? { printedLabel } : {}),
 			blocks: capturedBlocks,
 		};
+	});
+}
+
+function capturedAssetsMatchWorkspace(
+	bookDir: string,
+	doc: PageDocument | undefined,
+	captured: CapturedPageProvenance | undefined,
+): boolean {
+	if (!doc || !captured) return false;
+	return captured.blocks.every(provenance => {
+		if (provenance.assetSha256 === undefined) return true;
+		const block = doc.blocks.find(candidate => candidate.id === provenance.blockId);
+		return (
+			block !== undefined && computeBlockAssetSha256(bookDir, block.text) === provenance.assetSha256
+		);
 	});
 }
 
@@ -345,6 +366,7 @@ const RegionOutputStateSchema = z.strictObject({
 	assetSha256: z.string().nullable(),
 	blockIndex: z.number().int().nonnegative().nullable(),
 	headingLevel: z.number().int().min(1).max(6).nullable(),
+	hasUnacknowledgedEdit: z.boolean().optional(),
 });
 type RegionOutputState = z.infer<typeof RegionOutputStateSchema>;
 
@@ -375,24 +397,39 @@ const WorkspaceStateSchema = z.strictObject({
 });
 type WorkspaceState = z.infer<typeof WorkspaceStateSchema>;
 
+const WorkspaceStateMigrationSchema = z.strictObject({
+	version: z.literal(1),
+	previousManifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+	updatedManifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
+type WorkspaceStateMigration = z.infer<typeof WorkspaceStateMigrationSchema>;
+
 function workspaceStatePath(bookDir: string): string {
 	return resolveWorkspacePath(bookDir, 'coverage', 'workspace-state.json');
+}
+
+function workspaceStateMigrationPath(bookDir: string): string {
+	return resolveWorkspacePath(bookDir, 'coverage', 'workspace-state-migration.json');
+}
+
+function readWorkspaceStateValue(bookDir: string): WorkspaceState | undefined {
+	const path = workspaceStatePath(bookDir);
+	if (!existsSync(path)) return undefined;
+	try {
+		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
+		const parsed = WorkspaceStateSchema.safeParse(raw);
+		return parsed.success ? parsed.data : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 function readWorkspaceState(
 	bookDir: string,
 	expectedManifestSha: string,
 ): WorkspaceState | undefined {
-	const path = workspaceStatePath(bookDir);
-	if (!existsSync(path)) return undefined;
-	try {
-		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
-		const parsed = WorkspaceStateSchema.safeParse(raw);
-		if (!parsed.success || parsed.data.manifestSha256 !== expectedManifestSha) return undefined;
-		return parsed.data;
-	} catch {
-		return undefined;
-	}
+	const state = readWorkspaceStateValue(bookDir);
+	return state?.manifestSha256 === expectedManifestSha ? state : undefined;
 }
 
 function writeWorkspaceState(bookDir: string, state: WorkspaceState): void {
@@ -405,6 +442,106 @@ function writeWorkspaceState(bookDir: string, state: WorkspaceState): void {
 	} finally {
 		rmSync(tmp, { force: true });
 	}
+}
+
+export function migrateWorkspaceStateManifestFingerprint(
+	bookDir: string,
+	previousManifest: CoverageManifest,
+	updatedManifest: CoverageManifest,
+): void {
+	const previousManifestSha256 = manifestFingerprint(previousManifest);
+	const updatedManifestSha256 = manifestFingerprint(updatedManifest);
+	const state = readWorkspaceStateValue(bookDir);
+	if (state?.manifestSha256 === previousManifestSha256) {
+		writeWorkspaceState(bookDir, { ...state, manifestSha256: updatedManifestSha256 });
+	}
+	const migrationPath = workspaceStateMigrationPath(bookDir);
+	const rawMigration: unknown = existsSync(migrationPath)
+		? JSON.parse(readFileSync(migrationPath, 'utf8'))
+		: undefined;
+	const migration = WorkspaceStateMigrationSchema.safeParse(rawMigration);
+	if (
+		!migration.success ||
+		migration.data.previousManifestSha256 !== previousManifestSha256 ||
+		migration.data.updatedManifestSha256 !== updatedManifestSha256 ||
+		(state &&
+			state.manifestSha256 !== previousManifestSha256 &&
+			state.manifestSha256 !== updatedManifestSha256)
+	) {
+		return;
+	}
+	rmSync(migrationPath, { force: true });
+}
+
+export function beginWorkspaceStateManifestMigration(
+	bookDir: string,
+	previousManifest: CoverageManifest,
+	updatedManifest: CoverageManifest,
+): void {
+	const path = workspaceStateMigrationPath(bookDir);
+	mkdirSync(dirname(path), { recursive: true });
+	const tempPath = resolveWorkspacePath(dirname(path), `.${randomUUID()}.tmp`);
+	const migration: WorkspaceStateMigration = {
+		version: 1,
+		previousManifestSha256: manifestFingerprint(previousManifest),
+		updatedManifestSha256: manifestFingerprint(updatedManifest),
+	};
+	try {
+		writeFileSync(tempPath, `${JSON.stringify(migration, null, '\t')}\n`, { flag: 'wx' });
+		renameSync(tempPath, path);
+	} finally {
+		rmSync(tempPath, { force: true });
+	}
+}
+
+export function resumeWorkspaceStateManifestMigration(
+	bookDir: string,
+	currentManifest: CoverageManifest,
+): void {
+	const path = workspaceStateMigrationPath(bookDir);
+	if (!existsSync(path)) return;
+	let raw: unknown;
+	try {
+		raw = JSON.parse(readFileSync(path, 'utf8'));
+	} catch {
+		return;
+	}
+	const migration = WorkspaceStateMigrationSchema.safeParse(raw);
+	if (!migration.success) return;
+	const currentManifestSha256 = manifestFingerprint(currentManifest);
+	if (currentManifestSha256 !== migration.data.updatedManifestSha256) return;
+	const state = readWorkspaceStateValue(bookDir);
+	if (state?.manifestSha256 === migration.data.previousManifestSha256) {
+		writeWorkspaceState(bookDir, {
+			...state,
+			manifestSha256: migration.data.updatedManifestSha256,
+		});
+	} else if (state && state.manifestSha256 !== migration.data.updatedManifestSha256) {
+		return;
+	}
+	rmSync(path, { force: true });
+}
+
+export function getUnacknowledgedEditLocations(
+	bookDir: string,
+	manifest: CoverageManifest,
+): Set<string> {
+	const state = readWorkspaceState(bookDir, manifestFingerprint(manifest));
+	if (!state) return new Set();
+	const digests = computeWorkspaceContentDigests(bookDir, manifest.selectedPages);
+	const locations = new Set<string>();
+	for (const page of manifest.selectedPages) {
+		const pageState = state.pages[String(page)];
+		if (!pageState) continue;
+		const stored = readCoveragePage(bookDir, manifest, page, digests);
+		if (stored.status !== 'current') continue;
+		for (const [regionId, outputState] of Object.entries(pageState.regions)) {
+			if (!outputState.hasUnacknowledgedEdit) continue;
+			const region = stored.data.regions.find(candidate => candidate.id === regionId);
+			for (const output of region?.outputs ?? []) locations.add(output.location);
+		}
+	}
+	return locations;
 }
 
 function extractContinuationFlags(doc: PageDocument | undefined): ContinuationFlags {
@@ -854,6 +991,8 @@ export async function persistOcrProvenance(
 			regions.push(region);
 			if (
 				prov?.bboxMeasured &&
+				block.text === prov.extractedText &&
+				blockKindToRegionKind(block) === prov.kind &&
 				prov.observations.some(
 					observation =>
 						observation.source === options.engine &&
@@ -880,12 +1019,14 @@ export async function persistOcrProvenance(
 		pageFindings.set(page, findings);
 		pageBlockRegionMap.set(page, blockMap);
 		const printedLabel = cleanPrintedLabel(captured?.printedLabel ?? doc?.frontmatter.printedPage);
+		const capturedAssetsMatch = capturedAssetsMatchWorkspace(options.bookDir, doc, captured);
 		if (printedLabel) pagePrintedLabels.set(page, printedLabel);
 		nextState.pages[String(page)] = {
 			continuations: extractContinuationFlags(doc),
 			regions: stateRegions,
 			...(doc &&
 			captured &&
+			capturedAssetsMatch &&
 			documentMatchesPersistedBlocks(options.bookDir, doc) &&
 			contentDigests.get(page)
 				? { originalOcrPageSha256: contentDigests.get(page), originalOcrOutputs }
@@ -1403,12 +1544,13 @@ export function reconcileWorkspaceEdits(
 				},
 			];
 
-			nextPageRegionsState[region.id] = {
+			const nextOutputState: RegionOutputState = {
 				blockText,
 				assetSha256: currentAssetSha,
 				blockIndex: match.blockIndex,
 				headingLevel: currentHeadingLevel,
 			};
+			nextPageRegionsState[region.id] = nextOutputState;
 
 			const hasContinuesFrom = region.relationships.some(r => r.relation === 'continues-from');
 			const hasContinuesTo = region.relationships.some(r => r.relation === 'continues-to');
@@ -1440,6 +1582,17 @@ export function reconcileWorkspaceEdits(
 			const boundaryMoved =
 				(hasContinuesFrom && match.blockIndex !== 0) ||
 				(hasContinuesTo && match.blockIndex !== blocks.length - 1);
+			if (
+				prevRegionState?.hasUnacknowledgedEdit ||
+				match.textChanged ||
+				assetChanged ||
+				headingLevelChanged ||
+				newlyInvertedRegionIds.has(region.id) ||
+				continuationFlagChanged ||
+				boundaryMoved
+			) {
+				nextOutputState.hasUnacknowledgedEdit = true;
+			}
 
 			if (match.textChanged) {
 				region.disposition = { state: 'unverified' };
@@ -1704,6 +1857,24 @@ export function acknowledgeUserModification(
 		reason: input.reason,
 	};
 	writeCoveragePage(bookDir, manifest, pageRecord);
+	const state = readWorkspaceState(bookDir, manifestFingerprint(manifest));
+	const pageState = state?.pages[String(input.page)];
+	const outputState = pageState?.regions[input.regionId];
+	if (state && pageState && outputState?.hasUnacknowledgedEdit) {
+		writeWorkspaceState(bookDir, {
+			...state,
+			pages: {
+				...state.pages,
+				[String(input.page)]: {
+					...pageState,
+					regions: {
+						...pageState.regions,
+						[input.regionId]: { ...outputState, hasUnacknowledgedEdit: false },
+					},
+				},
+			},
+		});
+	}
 	return pageRecord;
 }
 

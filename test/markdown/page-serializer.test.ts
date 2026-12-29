@@ -239,6 +239,27 @@ describe('Markdown round-trip serialization', () => {
 		expect(loadAllPageDocuments(bookDir).map(page => page.frontmatter.page)).toEqual([48, 49]);
 	});
 
+	it('rejects an explicitly empty source-image digest', () => {
+		const markdown = [
+			'---',
+			'page: 48',
+			'status: clean',
+			'confidence: 1',
+			'flaggedBlocks: 0',
+			'continuesFromPrev: false',
+			'continuesToNext: false',
+			'---',
+			'',
+			'<!-- @source-image id="equation-48" bbox="0.2,0.3,0.4,0.12" kind="ZXF1YXRpb24" reason="ZmFsbGJhY2s" digest="" -->',
+			'![Source image fallback](figures/page-0048.png)',
+			'<!-- /@source-image -->',
+		].join('\n');
+		const parsed = parsePageDocument(markdown);
+		expect(parsed.blocks).toHaveLength(1);
+		expect(parsed.blocks[0]?.confidence.flagged).toBe(true);
+		expect(parsed.blocks[0]?.sourceImage).toBeUndefined();
+	});
+
 	it('writes page files with an atomic sibling rename and no leftover temp file', () => {
 		const bookDir = createTempDir();
 		const doc: PageDocument = {

@@ -379,6 +379,7 @@ describe('production source-image fallback', () => {
 			kind: 'equation',
 			reason: fallbackRequest.cause,
 			regionIds: coveredRegionIds,
+			assetSha256: fingerprint(PNG_BYTES),
 		});
 
 		const reconstructed = transformationInputFromWorkspace(bookDir, [7]);
@@ -446,6 +447,7 @@ describe('production source-image fallback', () => {
 						kind: 'equation',
 						reason: 'The grouped technical block could not be transcribed safely.',
 						regionIds: coveredRegionIds,
+						assetSha256: fingerprint(PNG_BYTES),
 					},
 				},
 			],
@@ -821,6 +823,8 @@ describe('production source-image fallback', () => {
 	it('persists one canonical fallback image link with the original source kind', () => {
 		const bookDir = createTempDir();
 		const assetPath = 'figures/page-0007-figure-901.png';
+		mkdirSync(join(bookDir, 'pages', 'figures'), { recursive: true });
+		writeFileSync(join(bookDir, 'pages', assetPath), PNG_BYTES);
 		writePageFile(bookDir, {
 			frontmatter: {
 				page: 7,

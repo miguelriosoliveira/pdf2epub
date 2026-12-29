@@ -209,6 +209,7 @@ export function createCliProgram(overrides: Partial<CliDependencies> = {}): Comm
 					profile: layoutProfile,
 				});
 				capturedProvenance = captureOcrBatchProvenance({
+					bookDir: outDir,
 					engine: provider.engine === 'tesseract' ? 'tesseract' : 'macos-vision',
 					ocrPages: ocrBatch.pages,
 					documents: writtenDocs,

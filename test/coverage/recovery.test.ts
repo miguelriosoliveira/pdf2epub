@@ -104,7 +104,7 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 					kind: 'heading',
 					bbox: { x: 0.1, y: 0.03, width: 0.35, height: 0.05 },
 					lines: [{ nativeText: 'Section 006' }],
-					relationships: [],
+					relationships: [{ relation: 'precedes', targetPage: 1, targetRegionId: 'left' }],
 				},
 				{
 					id: 'left',
@@ -113,7 +113,7 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 					kind: 'prose',
 					bbox: { x: 0.1, y: 0.2, width: 0.35, height: 0.1 },
 					lines: [{ nativeText: 'Open the gate.' }, { nativeText: 'Pause. Read twice.' }],
-					relationships: [],
+					relationships: [{ relation: 'precedes', targetPage: 1, targetRegionId: 'right' }],
 				},
 				{
 					id: 'right',
@@ -179,6 +179,7 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 		expect(requests[0]?.cropScope).toBe('logical-block');
 		expect(requests[0]?.coveredRegionIds?.sort()).toEqual(['left', 'right']);
 		expect(result.updatedInput.items.some(item => item.location === 'heading')).toBe(true);
+		expect(result.verified.findings.filter(finding => finding.category === 'order')).toEqual([]);
 	});
 	it('replaces OCR fragments inside a verified table crop without deleting neighboring output', async () => {
 		const inventory: SourceInventoryInput = {
@@ -279,9 +280,13 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 		const result = await coordinateLocalRecovery(options);
 		expect(result.updatedInput.items.some(item => item.location === 'fragment')).toBe(false);
 		expect(result.updatedInput.items.some(item => item.location === 'neighbor')).toBe(true);
-		expect(result.updatedInput.items.findIndex(item => item.location === 'heading')).toBeLessThan(
-			result.updatedInput.items.findIndex(item => item.location.startsWith('fallback:')),
+		const headingIndex = result.updatedInput.items.findIndex(item => item.location === 'heading');
+		const fallbackIndex = result.updatedInput.items.findIndex(item =>
+			item.location.startsWith('fallback:'),
 		);
+		expect(headingIndex).toBeGreaterThanOrEqual(0);
+		expect(fallbackIndex).toBeGreaterThanOrEqual(0);
+		expect(headingIndex).toBeLessThan(fallbackIndex);
 		expect(result.regionReports.find(report => report.regionId === 'table')?.fallback.status).toBe(
 			'accepted-preserved',
 		);
@@ -682,6 +687,108 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			expect(reg?.recovery).toHaveLength(1);
 			expect(reg?.recovery[0]?.outcome).toBe('no-new-evidence');
 		}
+	});
+
+	it('keeps table fallback crops after preceding output when trusted fragments are removed', async () => {
+		const inventory: SourceInventoryInput = {
+			selectedPages: [1],
+			regions: [
+				{
+					id: 'p1-before-table',
+					page: 1,
+					order: 0,
+					kind: 'prose',
+					bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.12 },
+					lines: [{ nativeText: 'The paragraph precedes the table.' }],
+					relationships: [{ relation: 'precedes', targetPage: 1, targetRegionId: 'p1-table' }],
+				},
+				{
+					id: 'p1-table',
+					page: 1,
+					order: 1,
+					kind: 'table',
+					bbox: { x: 0.1, y: 0.35, width: 0.8, height: 0.2 },
+					lines: [{ nativeText: 'Level | Count' }, { nativeText: 'Low | 1' }],
+					relationships: [],
+				},
+			],
+		};
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input: {
+				items: [
+					{
+						location: 'blocks#trusted-fragment',
+						page: 1,
+						order: 0,
+						kind: 'prose',
+						bbox: { x: 0.2, y: 0.4, width: 0.3, height: 0.04 },
+						bboxMeasured: true,
+						lines: ['Table fragment from an earlier extraction.'],
+						text: 'Table fragment from an earlier extraction.',
+					},
+					{
+						location: 'blocks#paragraph',
+						page: 1,
+						order: 1,
+						kind: 'prose',
+						bbox: { x: 0.1, y: 0.1, width: 0.8, height: 0.12 },
+						bboxMeasured: true,
+						lines: ['The paragraph precedes the table.'],
+						text: 'The paragraph precedes the table.',
+					},
+					{
+						location: 'blocks#table',
+						page: 1,
+						order: 2,
+						kind: 'table',
+						bbox: { x: 0.1, y: 0.35, width: 0.8, height: 0.2 },
+						bboxMeasured: true,
+						lines: ['Level'],
+						text: 'Level',
+					},
+				],
+			},
+			executor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+			strategyOrderForRegion: () => [],
+			trustedOcrBounds: new Map([
+				[
+					'blocks#trusted-fragment',
+					{
+						bbox: { x: 0.2, y: 0.4, width: 0.3, height: 0.04 },
+						text: 'Table fragment from an earlier extraction.',
+						kind: 'prose',
+					},
+				],
+			]),
+			fallback: {
+				async requestFallback(request) {
+					return {
+						asset: {
+							src: 'fallbacks/p1-table.png',
+							present: true,
+							bytes: new Uint8Array([137, 80, 78, 71]),
+							width: 600,
+							height: 160,
+						},
+						bbox: request.contextBBox,
+					};
+				},
+			},
+		});
+		expect(result.status).toBe('completed');
+		expect(result.regionReports.find(report => report.regionId === 'p1-table')?.finalState).toBe(
+			'preserved',
+		);
+		expect(result.updatedInput.items.map(item => item.location)).toEqual([
+			'blocks#paragraph',
+			'fallback:extraction:p1:p1-table',
+		]);
 	});
 
 	it('caps retries at 3 distinct strategies across runs, hands off to fallback, verifies replacement, and accepts without approval', async () => {

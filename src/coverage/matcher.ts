@@ -28,7 +28,7 @@ import {
 	MARKDOWN_PLACEHOLDER_BBOX,
 	type WorkspaceCoverageInspection,
 } from './provenance.ts';
-import { manifestFingerprint, writeCoveragePages } from './store.ts';
+import { fingerprint, manifestFingerprint, writeCoveragePages } from './store.ts';
 
 const transformationMarkdown = createBookMarkdown();
 
@@ -71,6 +71,8 @@ export type OutputAssetEvidence = {
 	sourceKind?: CoverageRegion['kind'];
 	fallbackReason?: string;
 	fallbackRegionIds?: string[];
+	fallbackMetadataStale?: boolean;
+	sha256?: string;
 };
 
 export type OutputObservationInput = {
@@ -3574,8 +3576,11 @@ export function parseTransformationMarkdown(
 	};
 }
 
-function textBlockKindToCoverageKind(block: TextBlock): CoverageRegion['kind'] {
-	if (block.sourceImage) {
+function textBlockKindToCoverageKind(
+	block: TextBlock,
+	trustSourceImage = true,
+): CoverageRegion['kind'] {
+	if (trustSourceImage && block.sourceImage) {
 		return block.sourceImage.kind;
 	}
 	switch (block.kind) {
@@ -3619,7 +3624,6 @@ export function transformationInputFromWorkspace(
 			}
 			const leadingRule = /^(?:---+|\*\*\*+|___+)[ \t]*\r?\n(?:[ \t]*\r?\n)+/.exec(block.text);
 			const transformedText = leadingRule ? block.text.slice(leadingRule[0].length) : block.text;
-			const kind = textBlockKindToCoverageKind(block);
 			const sourceImageAssetPath = block.sourceImage
 				? parseMarkdownImage(transformedText.trim())?.source
 				: undefined;
@@ -3631,6 +3635,10 @@ export function transformationInputFromWorkspace(
 			if (figureRelPath) {
 				const fullPath = join(bookDir, 'pages', figureRelPath);
 				const present = existsSync(fullPath);
+				const assetSha256 = present ? fingerprint(readFileSync(fullPath)) : undefined;
+				const sourceImageMetadataTrusted =
+					!block.sourceImage ||
+					(assetSha256 !== undefined && block.sourceImage.assetSha256 === assetSha256);
 				const svgContent =
 					present && figureRelPath.toLowerCase().endsWith('.svg')
 						? readFileSync(fullPath, 'utf8')
@@ -3638,18 +3646,28 @@ export function transformationInputFromWorkspace(
 				asset = {
 					src: figureRelPath,
 					present,
+					...(assetSha256 ? { sha256: assetSha256 } : {}),
 					...(svgContent !== undefined ? { svgContent } : {}),
 					...(block.sourceImage
 						? {
-								sourceKind: block.sourceImage.kind,
-								fallbackReason: block.sourceImage.reason,
-								...(block.sourceImage.regionIds
-									? { fallbackRegionIds: [...block.sourceImage.regionIds] }
+								fallbackMetadataStale: !sourceImageMetadataTrusted,
+								...(sourceImageMetadataTrusted
+									? {
+											sourceKind: block.sourceImage.kind,
+											fallbackReason: block.sourceImage.reason,
+											...(block.sourceImage.regionIds
+												? { fallbackRegionIds: [...block.sourceImage.regionIds] }
+												: {}),
+										}
 									: {}),
 							}
 						: {}),
 				};
 			}
+			const sourceImageMetadataTrusted =
+				!block.sourceImage ||
+				(asset?.sha256 !== undefined && block.sourceImage.assetSha256 === asset.sha256);
+			const kind = textBlockKindToCoverageKind(block, sourceImageMetadataTrusted);
 			const generatedRole = detectGeneratedRole(transformedText);
 			const isPlaceholder =
 				block.bbox.x === MARKDOWN_PLACEHOLDER_BBOX.x &&

@@ -79,6 +79,10 @@ export const SourceImageMetadataSchema = z.object({
 	kind: CoverageRegionKindSchema,
 	reason: z.string().trim().min(1),
 	regionIds: z.array(z.string().min(1)).min(1).optional(),
+	assetSha256: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
 });
 
 export const TextBlockSchema = z

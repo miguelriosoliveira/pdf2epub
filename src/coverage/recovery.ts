@@ -831,8 +831,13 @@ function spliceFallbackReplacement(options: {
 		a.page !== b.page ? a.page - b.page : a.order - b.order,
 	)[0];
 	const kept = candidate.items.filter(item => !removedLocations.has(item.location));
+	const removesAdditionalTrustedItems = [...removedLocations].some(
+		location => !ownedLocations.has(location) && !pageLocations.has(location),
+	);
 	const insertIndex =
-		ownedLocations.size === 0 && !options.replaceWholePage && firstTarget
+		!options.replaceWholePage &&
+		firstTarget &&
+		(ownedLocations.size === 0 || removesAdditionalTrustedItems)
 			? insertionIndexForMissingRegion(
 					kept,
 					sourcePositionsByLocation(options.currentVerified),
@@ -2545,6 +2550,7 @@ function fallbackItem(
 		asset: {
 			src: replacement.asset.src,
 			present: replacement.asset.present,
+			...(replacement.asset.bytes ? { sha256: fingerprint(replacement.asset.bytes) } : {}),
 			...(replacement.asset.svgContent !== undefined
 				? { svgContent: replacement.asset.svgContent }
 				: {}),

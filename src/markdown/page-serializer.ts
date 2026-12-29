@@ -114,7 +114,7 @@ function parseAttributes(attrString: string): Record<string, string> {
 
 function parseStrictAttributes(attrString: string): Record<string, string> {
 	const attrs: Record<string, string> = {};
-	const allowed = new Set(['id', 'bbox', 'kind', 'reason', 'regions']);
+	const allowed = new Set(['id', 'bbox', 'kind', 'reason', 'regions', 'digest']);
 	let cursor = 0;
 	while (cursor < attrString.length) {
 		while ((attrString[cursor] ?? '').trim() === '') cursor += 1;
@@ -219,6 +219,7 @@ function renderBlockMarkdown(block: TextBlock): string {
 						`regions="${Buffer.from(JSON.stringify(block.sourceImage.regionIds), 'utf8').toString('base64url')}"`,
 					]
 				: []),
+			...(block.sourceImage.assetSha256 ? [`digest="${block.sourceImage.assetSha256}"`] : []),
 			'-->',
 		].join(' ');
 		return `${header}\n${content}\n<!-- /@source-image -->`;
@@ -363,6 +364,7 @@ function parseSourceImageBlock(
 			kind: sourceKind,
 			reason: fallbackReason,
 			...(regionIds ? { regionIds } : {}),
+			...(attrs.digest !== undefined ? { assetSha256: attrs.digest } : {}),
 		},
 	});
 }
