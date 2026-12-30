@@ -1,6 +1,15 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	createRedactedAgentFailureCase,
@@ -66,6 +75,41 @@ function telemetryEvent(startedAt = '2026-12-29T10:00:00.000Z', eventId = 'event
 		},
 		costUsd: unavailable('No provider-billed cost was reported.'),
 	};
+}
+
+const telemetryWriterWorker = `
+const { parentPort, workerData } = require('node:worker_threads');
+(async () => {
+	const { writeAgentTelemetryEvent } = await import(workerData.telemetryUrl);
+	const barrier = new Int32Array(workerData.barrier);
+	Atomics.add(barrier, 0, 1);
+	Atomics.notify(barrier, 0);
+	while (true) {
+		const readyWorkers = Atomics.load(barrier, 0);
+		if (readyWorkers >= workerData.workerCount) break;
+		const waitResult = Atomics.wait(barrier, 0, readyWorkers, 10000);
+		if (waitResult === 'timed-out') throw new Error('Timed out waiting for concurrent writers.');
+	}
+	writeAgentTelemetryEvent(workerData.storeDirectory, workerData.repositoryRoot, workerData.event);
+	parentPort.postMessage({ success: true });
+})().catch(error => parentPort.postMessage({ success: false, error: error.message }));
+`;
+
+function writeTelemetryFromWorker(
+	workerData: Record<string, unknown>,
+): Promise<{ success: boolean; error?: string }> {
+	return new Promise((resolve, reject) => {
+		const worker = new Worker(telemetryWriterWorker, { eval: true, workerData });
+		let receivedMessage = false;
+		worker.once('message', message => {
+			receivedMessage = true;
+			resolve(message);
+		});
+		worker.once('error', reject);
+		worker.once('exit', code => {
+			if (!receivedMessage) reject(new Error(`Worker exited before a result with code ${code}.`));
+		});
+	});
 }
 
 describe('agent execution telemetry', () => {
@@ -158,54 +202,120 @@ describe('agent execution telemetry', () => {
 		expect(() => parseAgentTelemetryEvent(unnamedToolCall)).toThrow();
 	});
 
-	it('stores and reads normalized records with private POSIX permissions', async () => {
-		const event = telemetryEvent();
-		await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, event);
+	it.skipIf(process.platform === 'win32')(
+		'stores and reads normalized records with private POSIX permissions',
+		async () => {
+			const event = telemetryEvent();
+			await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, event);
 
-		expect(await readAgentTelemetryEvents(storeDirectory, repositoryRoot)).toEqual([event]);
-		if (process.platform !== 'win32') {
-			expect(statSync(storeDirectory).mode & 0o077).toBe(0);
-			expect(statSync(join(storeDirectory, 'events')).mode & 0o077).toBe(0);
-			expect(statSync(join(storeDirectory, 'events', 'event-public-test.json')).mode & 0o077).toBe(
-				0,
+			expect(await readAgentTelemetryEvents(storeDirectory, repositoryRoot)).toEqual([event]);
+			if (process.platform !== 'win32') {
+				expect(statSync(storeDirectory).mode & 0o077).toBe(0);
+				expect(statSync(join(storeDirectory, 'events')).mode & 0o077).toBe(0);
+				expect(
+					statSync(join(storeDirectory, 'events', 'event-public-test.json')).mode & 0o077,
+				).toBe(0);
+			}
+		},
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'refuses to create telemetry storage inside the repository',
+		async () => {
+			const unsafeStore = join(repositoryRoot, '.agent-telemetry');
+
+			expect(() => writeAgentTelemetryEvent(unsafeStore, repositoryRoot, telemetryEvent())).toThrow(
+				'outside the repository',
 			);
-		}
-	});
+			expect(() => statSync(unsafeStore)).toThrow();
+		},
+	);
 
-	it('refuses to create telemetry storage inside the repository', async () => {
-		const unsafeStore = join(repositoryRoot, '.agent-telemetry');
+	it.skipIf(process.platform === 'win32')(
+		'refuses a symlink as the telemetry store directory',
+		() => {
+			const actualStore = join(temporaryRoot, 'actual-store');
+			const symlinkedStore = join(temporaryRoot, 'store-link');
+			mkdirSync(actualStore);
+			symlinkSync(actualStore, symlinkedStore);
 
-		expect(() => writeAgentTelemetryEvent(unsafeStore, repositoryRoot, telemetryEvent())).toThrow(
-			'outside the repository',
-		);
-		expect(() => statSync(unsafeStore)).toThrow();
-	});
+			expect(() =>
+				writeAgentTelemetryEvent(symlinkedStore, repositoryRoot, telemetryEvent()),
+			).toThrow('not a symlink');
+		},
+	);
 
-	it('refuses a symlink as the telemetry store directory', () => {
-		const actualStore = join(temporaryRoot, 'actual-store');
-		const symlinkedStore = join(temporaryRoot, 'store-link');
-		mkdirSync(actualStore);
-		symlinkSync(actualStore, symlinkedStore);
+	it.skipIf(process.platform === 'win32')(
+		'deletes only records older than the requested cutoff',
+		async () => {
+			const oldEvent = telemetryEvent('2026-12-01T10:00:00.000Z', 'event-public-old');
+			const recentEvent = telemetryEvent('2026-12-20T10:00:00.000Z', 'event-public-recent');
+			await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, oldEvent);
+			await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, recentEvent);
 
+			const result = await deleteAgentTelemetryEventsBefore(
+				storeDirectory,
+				repositoryRoot,
+				'2026-12-15T00:00:00.000Z',
+			);
+
+			expect(result).toEqual({ deleted: 1, retained: 1 });
+			expect(await readAgentTelemetryEvents(storeDirectory, repositoryRoot)).toEqual([recentEvent]);
+		},
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'handles concurrent first writes to a new private store',
+		async () => {
+			const workerCount = 8;
+			const barrier = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+			const telemetryUrl = new URL('../../src/agent-governance/telemetry.ts', import.meta.url).href;
+			const events = Array.from({ length: workerCount }, (_, index) =>
+				telemetryEvent(
+					`2026-12-29T10:00:${String(index).padStart(2, '0')}.000Z`,
+					`event-public-concurrent-${index}`,
+				),
+			);
+			const results = await Promise.all(
+				events.map(event =>
+					writeTelemetryFromWorker({
+						barrier,
+						workerCount,
+						telemetryUrl,
+						storeDirectory,
+						repositoryRoot,
+						event,
+					}),
+				),
+			);
+
+			expect(results).toEqual(events.map(() => ({ success: true })));
+			expect(readAgentTelemetryEvents(storeDirectory, repositoryRoot)).toHaveLength(workerCount);
+		},
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'publishes complete event files and preserves an existing event ID',
+		() => {
+			const originalEvent = telemetryEvent();
+			const conflictingEvent = {
+				...telemetryEvent('2026-12-29T11:00:00.000Z'),
+				model: reported('different-model', 'harness'),
+			};
+			writeAgentTelemetryEvent(storeDirectory, repositoryRoot, originalEvent);
+
+			expect(() =>
+				writeAgentTelemetryEvent(storeDirectory, repositoryRoot, conflictingEvent),
+			).toThrow();
+			expect(readAgentTelemetryEvents(storeDirectory, repositoryRoot)).toEqual([originalEvent]);
+			expect(readdirSync(storeDirectory)).toEqual(['events']);
+		},
+	);
+
+	it.runIf(process.platform === 'win32')('fails closed on Windows storage access', () => {
 		expect(() =>
-			writeAgentTelemetryEvent(symlinkedStore, repositoryRoot, telemetryEvent()),
-		).toThrow('not a symlink');
-	});
-
-	it('deletes only records older than the requested cutoff', async () => {
-		const oldEvent = telemetryEvent('2026-12-01T10:00:00.000Z', 'event-public-old');
-		const recentEvent = telemetryEvent('2026-12-20T10:00:00.000Z', 'event-public-recent');
-		await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, oldEvent);
-		await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, recentEvent);
-
-		const result = await deleteAgentTelemetryEventsBefore(
-			storeDirectory,
-			repositoryRoot,
-			'2026-12-15T00:00:00.000Z',
-		);
-
-		expect(result).toEqual({ deleted: 1, retained: 1 });
-		expect(await readAgentTelemetryEvents(storeDirectory, repositoryRoot)).toEqual([recentEvent]);
+			writeAgentTelemetryEvent(storeDirectory, repositoryRoot, telemetryEvent()),
+		).toThrow('Agent telemetry storage is disabled on Windows');
 	});
 
 	it('exports a redacted failure case without the source run ID or transcript', () => {
@@ -242,6 +352,43 @@ describe('agent execution telemetry', () => {
 				failureCategory: 'test-failure',
 				verificationCommand: 'pnpm test',
 				expectedBehavior: 'The case should not retain a credential.',
+			}),
+		).toThrow('credential, email address, or personal path');
+	});
+
+	it.each([`ghp_${'A'.repeat(36)}`, `github_pat_${'A'.repeat(40)}`])(
+		'rejects GitHub access token prefixes in failure text',
+		token => {
+			const failedEvent = {
+				...telemetryEvent(),
+				resultStatus: reported('failure', 'harness'),
+			};
+
+			expect(() =>
+				createRedactedAgentFailureCase(failedEvent, {
+					caseId: 'private-token-rejected',
+					taskSummary: `Investigate the provided credential ${token}`,
+					failureCategory: 'test-failure',
+					verificationCommand: 'pnpm test',
+					expectedBehavior: 'The case should not retain a credential.',
+				}),
+			).toThrow('credential, email address, or personal path');
+		},
+	);
+
+	it('rejects multiple email addresses in failure text', () => {
+		const failedEvent = {
+			...telemetryEvent(),
+			resultStatus: reported('failure', 'harness'),
+		};
+
+		expect(() =>
+			createRedactedAgentFailureCase(failedEvent, {
+				caseId: 'private-emails-rejected',
+				taskSummary: 'Compare alice@example.com with bob@example.org.',
+				failureCategory: 'test-failure',
+				verificationCommand: 'pnpm test',
+				expectedBehavior: 'The case should not retain personal information.',
 			}),
 		).toThrow('credential, email address, or personal path');
 	});
