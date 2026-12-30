@@ -709,6 +709,7 @@ describe('agent execution telemetry', () => {
 			'LiteLLM to Bedrock',
 			'ai-memory MCP in this environment',
 			'183 days',
+			'only active maintainer',
 			'identified a candidate from a local Copilot CLI session',
 			'unavailable exit codes',
 			'historical replay',
