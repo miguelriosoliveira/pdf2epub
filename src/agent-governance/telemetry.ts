@@ -459,9 +459,9 @@ function containsControlCharacters(value: string): boolean {
 const SensitiveTextPatterns = [
 	/AKIA[A-Z0-9]{16}/u,
 	/AIZA[A-Z0-9_-]{35}/u,
-	/SK-[A-Z0-9_-]{16,}/u,
-	/GHP_[A-Z0-9]{20,}/u,
-	/GITHUB_PAT_[A-Z0-9_]{20,}/u,
+	/(?:^|[^A-Z0-9])SK-[A-Z0-9_-]{16,}/u,
+	/(?:^|[^A-Z0-9])GHP_[A-Z0-9]{20,}/u,
+	/(?:^|[^A-Z0-9])GITHUB_PAT_[A-Z0-9_]{20,}/u,
 	/BEARER\s+\S+/u,
 	/[A-Z]:\\USERS\\/u,
 ] as const;
