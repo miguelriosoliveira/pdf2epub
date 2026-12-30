@@ -32,36 +32,64 @@ describe('representative deterministic coverage benchmark workload', () => {
 		expect(source).toContain('def count\\(levels\\):');
 	});
 
-	it('binds dirty and untracked benchmark inputs to the checked-out commit identity', () => {
+	it('binds dirty and untracked benchmark inputs to the checked-out commit identity without inherited Git overrides', () => {
 		const repository = createTempDir();
-		const runGit = (...args: string[]) => {
-			execFileSync('git', args, { cwd: repository, stdio: 'ignore' });
+		const inheritedRepository = createTempDir();
+		const isolatedGitEnvironment = { ...process.env };
+		for (const name of Object.keys(isolatedGitEnvironment)) {
+			if (name.startsWith('GIT_')) delete isolatedGitEnvironment[name];
+		}
+		const runGit = (root: string, ...args: string[]) => {
+			execFileSync('git', args, { cwd: root, env: isolatedGitEnvironment, stdio: 'ignore' });
 		};
-		runGit('init', '--quiet');
-		runGit('config', 'user.name', 'Coverage benchmark test');
-		runGit('config', 'user.email', 'coverage-benchmark@example.test');
-		writeFileSync(join(repository, 'tracked.txt'), 'original\n');
-		runGit('add', 'tracked.txt');
-		runGit('commit', '--quiet', '-m', 'Create benchmark identity fixture');
+		for (const root of [repository, inheritedRepository]) {
+			runGit(root, 'init', '--quiet');
+			runGit(root, 'config', 'user.name', 'Coverage benchmark test');
+			runGit(root, 'config', 'user.email', 'coverage-benchmark@example.test');
+			writeFileSync(join(root, 'tracked.txt'), `${root === repository ? 'original' : 'decoy'}\n`);
+			runGit(root, 'add', 'tracked.txt');
+			runGit(root, 'commit', '--quiet', '-m', 'Create benchmark identity fixture');
+		}
 
-		const clean = collectSourceRevision(repository);
-		writeFileSync(join(repository, 'tracked.txt'), 'modified\n');
-		writeFileSync(join(repository, 'untracked.txt'), 'untracked\n');
-		const dirty = collectSourceRevision(repository);
-
-		expect(clean.workingTreeStatus).toBe('clean');
-		expect(dirty.workingTreeStatus).toBe('dirty');
-		expect(dirty.headSha).toBe(clean.headSha);
-		expect(dirty.workingTreeSha256).not.toBe(clean.workingTreeSha256);
-
-		symlinkSync('missing.txt', join(repository, 'reference.txt'));
-		const withSymlink = collectSourceRevision(repository);
-		expect(withSymlink.workingTreeSha256).not.toBe(dirty.workingTreeSha256);
-
-		writeFileSync(join(repository, 'tracked.txt'), 'large fixture edit\n'.repeat(70_000));
-		expect(collectSourceRevision(repository).workingTreeSha256).not.toBe(
-			withSymlink.workingTreeSha256,
+		const expectedHead = execFileSync('git', ['rev-parse', 'HEAD'], {
+			cwd: repository,
+			env: isolatedGitEnvironment,
+			encoding: 'utf8',
+		}).trim();
+		const originalGitEnvironment = Object.fromEntries(
+			Object.entries(process.env).filter(([name]) => name.startsWith('GIT_')),
 		);
+		for (const name of Object.keys(process.env)) {
+			if (name.startsWith('GIT_')) delete process.env[name];
+		}
+		process.env.GIT_DIR = join(inheritedRepository, '.git');
+		process.env.GIT_WORK_TREE = inheritedRepository;
+		try {
+			const clean = collectSourceRevision(repository);
+			writeFileSync(join(repository, 'tracked.txt'), 'modified\n');
+			writeFileSync(join(repository, 'untracked.txt'), 'untracked\n');
+			const dirty = collectSourceRevision(repository);
+
+			expect(clean.headSha).toBe(expectedHead);
+			expect(clean.workingTreeStatus).toBe('clean');
+			expect(dirty.workingTreeStatus).toBe('dirty');
+			expect(dirty.headSha).toBe(clean.headSha);
+			expect(dirty.workingTreeSha256).not.toBe(clean.workingTreeSha256);
+
+			symlinkSync('missing.txt', join(repository, 'reference.txt'));
+			const withSymlink = collectSourceRevision(repository);
+			expect(withSymlink.workingTreeSha256).not.toBe(dirty.workingTreeSha256);
+
+			writeFileSync(join(repository, 'tracked.txt'), 'large fixture edit\n'.repeat(70_000));
+			expect(collectSourceRevision(repository).workingTreeSha256).not.toBe(
+				withSymlink.workingTreeSha256,
+			);
+		} finally {
+			for (const name of Object.keys(process.env)) {
+				if (name.startsWith('GIT_')) delete process.env[name];
+			}
+			Object.assign(process.env, originalGitEnvironment);
+		}
 	});
 
 	it('keeps --json output exclusive to JSON when --output is used', () => {
