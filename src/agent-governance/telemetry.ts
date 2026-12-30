@@ -252,6 +252,14 @@ export function createRedactedAgentFailureCase(
 		throw new Error('Failure case export requires a failed or timed-out event.');
 	}
 	const sourceEventStatus = event.resultStatus.value;
+	const sourceExitCode: AgentTelemetryEvent['exitCode'] =
+		event.exitCode.status === 'reported'
+			? event.exitCode
+			: {
+					status: 'unavailable',
+					value: null,
+					reason: 'The source exit code was unavailable.',
+				};
 
 	return {
 		version: 1,
@@ -260,7 +268,7 @@ export function createRedactedAgentFailureCase(
 		sourceHeadSha: event.headSha.status === 'reported' ? event.headSha.value : null,
 		sourceEventType: event.eventType,
 		sourceEventStatus,
-		sourceExitCode: event.exitCode,
+		sourceExitCode,
 		overallRunOutcome: event.eventType === 'run' ? sourceEventStatus : 'unknown',
 		taskSummary: input.taskSummary,
 		failureCategory: input.failureCategory,
@@ -489,6 +497,7 @@ function containsSensitiveText(value: string): boolean {
 		PrivateKeyHeaders.some(header => normalized.includes(header)) ||
 		normalized.includes('/USERS/') ||
 		normalized.includes('/HOME/') ||
+		normalized.includes('/ROOT/') ||
 		containsEmailAddress(normalized)
 	);
 }
