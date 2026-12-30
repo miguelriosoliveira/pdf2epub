@@ -57,6 +57,7 @@ const CODE_EDITING_CATEGORIES = new Set([
 	'pipeline-contract',
 	'epub-packaging',
 ]);
+const REQUIRED_CASE_CATEGORIES = new Set<string>(AGENT_EVAL_CATEGORIES);
 
 const AgentEvalCaseCheckSchema = z.strictObject({
 	id: SafeIdSchema,
@@ -81,134 +82,156 @@ const AgentEvalRubricSchema = z.discriminatedUnion('assessor', [
 	}),
 ]);
 
-export const AgentEvalCaseSchema = z
-	.strictObject({
-		version: z.literal(1),
-		caseId: CaseIdSchema,
-		category: AgentEvalCategorySchema,
-		title: z.string().trim().min(1).max(160),
-		taskTarget: SafeRepositoryPathSchema.optional(),
-		fixturePath: SafeRepositoryPathSchema.optional(),
-		initialState: z.strictObject({ repositorySha: ShaSchema }),
-		instruction: z.string().trim().min(1).max(1200),
-		acceptanceCriteria: z.array(z.string().trim().min(1).max(300)).min(1).max(12),
-		checks: z.array(AgentEvalCaseCheckSchema).min(1).max(20),
-		rubric: z.array(AgentEvalRubricSchema).length(AGENT_EVAL_DIMENSIONS.length),
-	})
-	.superRefine((item, context) => {
-		const requiresReproducibleInput = CODE_EDITING_CATEGORIES.has(item.category);
-		if (requiresReproducibleInput && (!item.taskTarget || !item.fixturePath)) {
-			context.addIssue({
-				code: 'custom',
-				message: 'Code-editing cases must name an exact task target and a safe fixture path.',
-				path: ['taskTarget'],
-			});
-		}
-		if (!requiresReproducibleInput && (item.taskTarget || item.fixturePath)) {
-			context.addIssue({
-				code: 'custom',
-				message: 'Human-only refinement cases must not declare code targets or fixtures.',
-				path: ['taskTarget'],
-			});
-		}
+const AgentEvalCaseObjectSchema = z.strictObject({
+	version: z.literal(1),
+	caseId: CaseIdSchema,
+	category: AgentEvalCategorySchema,
+	title: z.string().trim().min(1).max(160),
+	taskTarget: SafeRepositoryPathSchema.optional(),
+	fixturePath: SafeRepositoryPathSchema.optional(),
+	initialState: z.strictObject({ repositorySha: ShaSchema }),
+	instruction: z.string().trim().min(1).max(1200),
+	acceptanceCriteria: z.array(z.string().trim().min(1).max(300)).min(1).max(12),
+	checks: z.array(AgentEvalCaseCheckSchema).min(1).max(20),
+	rubric: z.array(AgentEvalRubricSchema).length(AGENT_EVAL_DIMENSIONS.length),
+});
 
-		const checkIds = new Set<string>();
-		for (const [index, check] of item.checks.entries()) {
-			if (checkIds.has(check.id)) {
-				context.addIssue({
-					code: 'custom',
-					message: 'Check IDs must be unique within a case.',
-					path: ['checks', index, 'id'],
-				});
-			}
-			if (check.kind === 'automated' && check.command === null) {
-				context.addIssue({
-					code: 'custom',
-					message: 'Automated checks must name a verification command.',
-					path: ['checks', index, 'command'],
-				});
-			}
-			if (check.kind === 'human' && check.command !== null) {
-				context.addIssue({
-					code: 'custom',
-					message: 'Human checks must not name an automated command.',
-					path: ['checks', index, 'command'],
-				});
-			}
-			checkIds.add(check.id);
-		}
+type AgentEvalCaseInput = z.output<typeof AgentEvalCaseObjectSchema>;
+type ValidationContext = {
+	addIssue(issue: { code: 'custom'; message: string; path: Array<string | number> }): void;
+};
 
-		const dimensions = new Set<string>();
-		for (const [index, rubric] of item.rubric.entries()) {
-			if (dimensions.has(rubric.dimension)) {
-				context.addIssue({
-					code: 'custom',
-					message: 'Rubric dimensions must be unique within a case.',
-					path: ['rubric', index, 'dimension'],
-				});
-			}
-			dimensions.add(rubric.dimension);
-		}
-		if (AGENT_EVAL_DIMENSIONS.some(dimension => !dimensions.has(dimension))) {
+function validateCaseTargets(item: AgentEvalCaseInput, context: ValidationContext): void {
+	const requiresReproducibleInput = CODE_EDITING_CATEGORIES.has(item.category);
+	if (requiresReproducibleInput && (!item.taskTarget || !item.fixturePath)) {
+		context.addIssue({
+			code: 'custom',
+			message: 'Code-editing cases must name an exact task target and a safe fixture path.',
+			path: ['taskTarget'],
+		});
+	}
+	if (!requiresReproducibleInput && (item.taskTarget || item.fixturePath)) {
+		context.addIssue({
+			code: 'custom',
+			message: 'Human-only refinement cases must not declare code targets or fixtures.',
+			path: ['taskTarget'],
+		});
+	}
+}
+
+function validateCaseChecks(item: AgentEvalCaseInput, context: ValidationContext): void {
+	const checkIds = new Set<string>();
+	for (const [index, check] of item.checks.entries()) {
+		if (checkIds.has(check.id)) {
 			context.addIssue({
 				code: 'custom',
-				message: 'Every shared agent-evaluation dimension must have a rubric entry.',
-				path: ['rubric'],
+				message: 'Check IDs must be unique within a case.',
+				path: ['checks', index, 'id'],
 			});
 		}
-		const checkById = new Map(item.checks.map(check => [check.id, check]));
-		for (const [rubricIndex, rubric] of item.rubric.entries()) {
-			if (rubric.assessor !== 'automated') continue;
-			for (const checkId of rubric.checkIds) {
-				if (checkById.get(checkId)?.kind !== 'automated') {
-					context.addIssue({
-						code: 'custom',
-						message: 'Automated rubric entries must reference automated checks in the case.',
-						path: ['rubric', rubricIndex, 'checkIds'],
-					});
-					break;
-				}
-			}
-		}
-	});
-
-export const AgentEvalCatalogSchema = z
-	.strictObject({
-		version: z.literal(1),
-		cases: z.array(AgentEvalCaseSchema).min(1).max(100),
-	})
-	.superRefine((catalog, context) => {
-		const ids = new Set<string>();
-		const categories = new Set<string>();
-		for (const [index, item] of catalog.cases.entries()) {
-			if (ids.has(item.caseId)) {
-				context.addIssue({
-					code: 'custom',
-					message: 'Case IDs must be unique in the catalog.',
-					path: ['cases', index, 'caseId'],
-				});
-			}
-			ids.add(item.caseId);
-			if (categories.has(item.category)) {
-				context.addIssue({
-					code: 'custom',
-					message: 'Case categories must be unique in the catalog.',
-					path: ['cases', index, 'category'],
-				});
-			}
-			categories.add(item.category);
-		}
-		const missingCategories = [...REQUIRED_CASE_CATEGORIES].filter(
-			category => !categories.has(category),
-		);
-		if (missingCategories.length > 0) {
+		if (check.kind === 'automated' && check.command === null) {
 			context.addIssue({
 				code: 'custom',
-				message: `Missing required agent evaluation categories: ${missingCategories.join(', ')}`,
-				path: ['cases'],
+				message: 'Automated checks must name a verification command.',
+				path: ['checks', index, 'command'],
 			});
 		}
-	});
+		if (check.kind === 'human' && check.command !== null) {
+			context.addIssue({
+				code: 'custom',
+				message: 'Human checks must not name an automated command.',
+				path: ['checks', index, 'command'],
+			});
+		}
+		checkIds.add(check.id);
+	}
+}
+
+function validateCaseRubric(item: AgentEvalCaseInput, context: ValidationContext): void {
+	const dimensions = new Set<string>();
+	for (const [index, rubric] of item.rubric.entries()) {
+		if (dimensions.has(rubric.dimension)) {
+			context.addIssue({
+				code: 'custom',
+				message: 'Rubric dimensions must be unique within a case.',
+				path: ['rubric', index, 'dimension'],
+			});
+		}
+		dimensions.add(rubric.dimension);
+	}
+	if (AGENT_EVAL_DIMENSIONS.some(dimension => !dimensions.has(dimension))) {
+		context.addIssue({
+			code: 'custom',
+			message: 'Every shared agent-evaluation dimension must have a rubric entry.',
+			path: ['rubric'],
+		});
+	}
+
+	const checkById = new Map(item.checks.map(check => [check.id, check]));
+	for (const [rubricIndex, rubric] of item.rubric.entries()) {
+		if (rubric.assessor !== 'automated') continue;
+		for (const checkId of rubric.checkIds) {
+			if (checkById.get(checkId)?.kind !== 'automated') {
+				context.addIssue({
+					code: 'custom',
+					message: 'Automated rubric entries must reference automated checks in the case.',
+					path: ['rubric', rubricIndex, 'checkIds'],
+				});
+				break;
+			}
+		}
+	}
+}
+
+export const AgentEvalCaseSchema = AgentEvalCaseObjectSchema.superRefine((item, context) => {
+	validateCaseTargets(item, context);
+	validateCaseChecks(item, context);
+	validateCaseRubric(item, context);
+});
+
+const AgentEvalCatalogObjectSchema = z.strictObject({
+	version: z.literal(1),
+	cases: z.array(AgentEvalCaseSchema).min(1).max(100),
+});
+
+type AgentEvalCatalogInput = z.output<typeof AgentEvalCatalogObjectSchema>;
+
+function validateCatalogCases(catalog: AgentEvalCatalogInput, context: ValidationContext): void {
+	const ids = new Set<string>();
+	const categories = new Set<string>();
+	for (const [index, item] of catalog.cases.entries()) {
+		if (ids.has(item.caseId)) {
+			context.addIssue({
+				code: 'custom',
+				message: 'Case IDs must be unique in the catalog.',
+				path: ['cases', index, 'caseId'],
+			});
+		}
+		ids.add(item.caseId);
+		if (categories.has(item.category)) {
+			context.addIssue({
+				code: 'custom',
+				message: 'Case categories must be unique in the catalog.',
+				path: ['cases', index, 'category'],
+			});
+		}
+		categories.add(item.category);
+	}
+	const missingCategories = [...REQUIRED_CASE_CATEGORIES].filter(
+		category => !categories.has(category),
+	);
+	if (missingCategories.length > 0) {
+		context.addIssue({
+			code: 'custom',
+			message: `Missing required agent evaluation categories: ${missingCategories.join(', ')}`,
+			path: ['cases'],
+		});
+	}
+}
+
+export const AgentEvalCatalogSchema = AgentEvalCatalogObjectSchema.superRefine((catalog, context) =>
+	validateCatalogCases(catalog, context),
+);
 
 const ModelObservationSchema = z.discriminatedUnion('status', [
 	z.strictObject({
@@ -372,8 +395,6 @@ export type AgentEvalCase = z.infer<typeof AgentEvalCaseSchema>;
 export type AgentEvalCatalog = z.infer<typeof AgentEvalCatalogSchema>;
 export type AgentEvalResultBatch = z.infer<typeof AgentEvalResultBatchSchema>;
 
-const REQUIRED_CASE_CATEGORIES = new Set<string>(AGENT_EVAL_CATEGORIES);
-
 export function parseAgentEvalCase(value: unknown): AgentEvalCase {
 	return AgentEvalCaseSchema.parse(value);
 }
@@ -386,34 +407,38 @@ export function parseAgentEvalResultBatch(value: unknown): AgentEvalResultBatch 
 	return AgentEvalResultBatchSchema.parse(value);
 }
 
+function validateRepositoryInput(
+	repositoryRoot: string,
+	caseId: string,
+	label: 'task target' | 'fixture',
+	repositoryPath: string,
+): void {
+	let resolvedPath: string;
+	try {
+		resolvedPath = realpathSync(resolve(repositoryRoot, repositoryPath));
+	} catch {
+		throw new Error(`${label} for ${caseId} does not resolve: ${repositoryPath}.`);
+	}
+	const relativePath = relative(repositoryRoot, resolvedPath);
+	if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+		throw new Error(`${label} for ${caseId} resolves outside the repository.`);
+	}
+	if (!statSync(resolvedPath).isFile()) {
+		throw new Error(`${label} for ${caseId} is not a regular file: ${repositoryPath}.`);
+	}
+}
+
 export function loadAgentEvalCases(repositoryRoot: string): AgentEvalCase[] {
 	const catalogPath = resolve(repositoryRoot, 'agent-evals/task-catalog.json');
 	try {
 		const repositoryRealPath = realpathSync(repositoryRoot);
 		const cases = parseAgentEvalCatalog(JSON.parse(readFileSync(catalogPath, 'utf8'))).cases;
 		for (const item of cases) {
-			for (const [label, repositoryPath] of [
-				['task target', item.taskTarget],
-				['fixture', item.fixturePath],
-			] as const) {
-				if (repositoryPath === undefined) continue;
-				let resolvedPath: string;
-				try {
-					resolvedPath = realpathSync(resolve(repositoryRealPath, repositoryPath));
-				} catch {
-					throw new Error(`${label} for ${item.caseId} does not resolve: ${repositoryPath}.`);
-				}
-				const relativePath = relative(repositoryRealPath, resolvedPath);
-				if (
-					relativePath === '..' ||
-					relativePath.startsWith(`..${sep}`) ||
-					isAbsolute(relativePath)
-				) {
-					throw new Error(`${label} for ${item.caseId} resolves outside the repository.`);
-				}
-				if (!statSync(resolvedPath).isFile()) {
-					throw new Error(`${label} for ${item.caseId} is not a regular file: ${repositoryPath}.`);
-				}
+			if (item.taskTarget !== undefined) {
+				validateRepositoryInput(repositoryRealPath, item.caseId, 'task target', item.taskTarget);
+			}
+			if (item.fixturePath !== undefined) {
+				validateRepositoryInput(repositoryRealPath, item.caseId, 'fixture', item.fixturePath);
 			}
 		}
 		return cases;
@@ -564,7 +589,7 @@ function attemptScore(
 		let score: number | null = null;
 		if (rubric.assessor === 'automated') {
 			const statuses = rubric.checkIds.map(checkId => checksById.get(checkId));
-			if (statuses.some(status => status === 'failed')) score = 0;
+			if (statuses.includes('failed')) score = 0;
 			else if (statuses.every(status => status === 'passed')) score = 4;
 		} else {
 			const rating = ratingsByDimension.get(rubric.dimension);
@@ -768,8 +793,12 @@ export function compareAgentEvalResultBatches(
 	const caseById = new Map(cases.map(item => [item.caseId, item]));
 	const baselineById = new Map(baseline.cases.map(item => [item.caseId, item]));
 	const candidateById = new Map(candidate.cases.map(item => [item.caseId, item]));
-	const baselineCaseIds = [...baselineById.keys()].sort();
-	const candidateCaseIds = [...candidateById.keys()].sort();
+	const baselineCaseIds = [...baselineById.keys()].sort((left, right) =>
+		left.localeCompare(right, 'en'),
+	);
+	const candidateCaseIds = [...candidateById.keys()].sort((left, right) =>
+		left.localeCompare(right, 'en'),
+	);
 	if (
 		baselineCaseIds.length !== candidateCaseIds.length ||
 		baselineCaseIds.some((caseId, index) => caseId !== candidateCaseIds[index])
@@ -821,12 +850,16 @@ export function compareAgentEvalResultBatches(
 		candidateConfigurationId: candidate.configuration.id,
 		modelComparability,
 		cases: reportCases,
-		decision:
-			criticalFailureCount > 0
-				? 'blocked-critical-failure'
-				: incompleteEvidence
-					? 'incomplete-evidence'
-					: 'human-review-required',
+		decision: comparisonDecision(criticalFailureCount, incompleteEvidence),
 		criticalFailureCount,
 	};
+}
+
+function comparisonDecision(
+	criticalFailureCount: number,
+	incompleteEvidence: boolean,
+): AgentEvalComparisonReport['decision'] {
+	if (criticalFailureCount > 0) return 'blocked-critical-failure';
+	if (incompleteEvidence) return 'incomplete-evidence';
+	return 'human-review-required';
 }
