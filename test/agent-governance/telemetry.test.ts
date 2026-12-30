@@ -1,0 +1,270 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+	createRedactedAgentFailureCase,
+	deleteAgentTelemetryEventsBefore,
+	parseAgentTelemetryEvent,
+	readAgentTelemetryEvents,
+	writeAgentTelemetryEvent,
+} from '../../src/agent-governance/telemetry.ts';
+
+const reported = (value: string | number, source: string) => ({
+	status: 'reported',
+	value,
+	source,
+});
+
+const unavailable = (reason: string) => ({
+	status: 'unavailable',
+	value: null,
+	reason,
+});
+
+function telemetryEvent(startedAt = '2026-12-29T10:00:00.000Z', eventId = 'event-public-test') {
+	return {
+		version: 1,
+		eventId,
+		sessionId: reported('session-public-test', 'harness'),
+		runId: reported('run-public-test', 'harness'),
+		harness: {
+			name: 'Codex/T3',
+			version: unavailable('T3 does not expose the harness build version here.'),
+			environment: 'cloud',
+			accountScope: 'not-applicable',
+		},
+		provider: reported('openai', 'provider'),
+		model: reported('gpt-test', 'harness'),
+		promptRevision: unavailable('The harness does not expose a revision identifier.'),
+		skillRevision: unavailable('The harness does not expose skill revision identifiers.'),
+		configurationRevision: unavailable('No configuration revision was supplied.'),
+		repositorySlug: reported('miguelriosoliveira/pdf2epub', 'git'),
+		pullRequestNumber: unavailable('The run is not attached to a pull request.'),
+		headSha: reported('a'.repeat(40), 'git'),
+		baseSha: reported('b'.repeat(40), 'git'),
+		eventType: 'run',
+		toolName: unavailable('Run-level event; no individual tool call.'),
+		startedAt,
+		endedAt: startedAt.replace('10:00:00', '10:00:01'),
+		waitDurationMs: reported(200, 'runtime'),
+		executionDurationMs: reported(1000, 'runtime'),
+		retryCount: unavailable('The harness does not report retries.'),
+		exitCode: unavailable('No process exit code applies to this run event.'),
+		resultStatus: reported('success', 'harness'),
+		resources: {
+			cpuUserMs: unavailable('The harness does not expose process CPU time.'),
+			cpuSystemMs: unavailable('The harness does not expose process CPU time.'),
+			peakMemoryBytes: unavailable('The harness does not expose peak memory.'),
+			residentMemoryBytes: unavailable('The harness does not expose resident memory.'),
+			concurrency: unavailable('The harness does not expose active concurrency.'),
+			subprocessDurationMs: unavailable('Subprocess timing was not collected.'),
+		},
+		usage: {
+			inputTokens: unavailable('Token usage is unavailable for this T3 run.'),
+			outputTokens: unavailable('Token usage is unavailable for this T3 run.'),
+		},
+		costUsd: unavailable('No provider-billed cost was reported.'),
+	};
+}
+
+describe('agent execution telemetry', () => {
+	let temporaryRoot: string;
+	let repositoryRoot: string;
+	let storeDirectory: string;
+
+	beforeEach(() => {
+		temporaryRoot = mkdtempSync(join(tmpdir(), 'pdf2epub-agent-telemetry-'));
+		repositoryRoot = join(temporaryRoot, 'checkout');
+		storeDirectory = join(temporaryRoot, 'private-store');
+		mkdirSync(repositoryRoot);
+	});
+
+	afterEach(() => {
+		rmSync(temporaryRoot, { recursive: true, force: true });
+	});
+
+	it('accepts a normalized record when unavailable values have reasons', () => {
+		expect(parseAgentTelemetryEvent(telemetryEvent())).toEqual(telemetryEvent());
+	});
+
+	it.each(['prompt', 'messages', 'toolArguments', 'toolOutput'])('rejects raw %s fields', field => {
+		const unsafeEvent = { ...telemetryEvent(), [field]: 'private transcript content' };
+
+		expect(() => parseAgentTelemetryEvent(unsafeEvent)).toThrow();
+	});
+
+	it('rejects cost values that do not come from a provider-billed source', () => {
+		const estimatedCost = {
+			...telemetryEvent(),
+			costUsd: { status: 'reported', value: 0.02, source: 'catalog-estimate' },
+		};
+
+		expect(() => parseAgentTelemetryEvent(estimatedCost)).toThrow();
+	});
+
+	it('rejects token counts unless the provider reported them', () => {
+		const harnessEstimate = {
+			...telemetryEvent(),
+			usage: {
+				inputTokens: reported(100, 'harness'),
+				outputTokens: unavailable('The provider did not report output tokens.'),
+			},
+		};
+
+		expect(() => parseAgentTelemetryEvent(harnessEstimate)).toThrow();
+	});
+
+	it('accepts provider-reported token counts and blocks sensitive metadata', () => {
+		const providerUsage = {
+			...telemetryEvent(),
+			usage: {
+				inputTokens: reported(100, 'provider'),
+				outputTokens: reported(50, 'provider'),
+			},
+		};
+		const privateHarnessName = {
+			...telemetryEvent(),
+			harness: { ...telemetryEvent().harness, name: 'maintainer@example.com' },
+		};
+
+		expect(parseAgentTelemetryEvent(providerUsage)).toEqual(providerUsage);
+		expect(() => parseAgentTelemetryEvent(privateHarnessName)).toThrow();
+	});
+
+	it('rejects unavailable metrics without an explicit reason', () => {
+		const missingReason = {
+			...telemetryEvent(),
+			usage: {
+				inputTokens: { status: 'unavailable', value: null, reason: '' },
+				outputTokens: unavailable('The provider did not report output tokens.'),
+			},
+		};
+
+		expect(() => parseAgentTelemetryEvent(missingReason)).toThrow();
+	});
+
+	it('rejects invalid time ranges and tool calls without a tool name', () => {
+		const invalidTimeRange = {
+			...telemetryEvent(),
+			endedAt: '2026-12-29T09:59:59.000Z',
+		};
+		const unnamedToolCall = {
+			...telemetryEvent(),
+			eventType: 'tool-call',
+		};
+
+		expect(() => parseAgentTelemetryEvent(invalidTimeRange)).toThrow();
+		expect(() => parseAgentTelemetryEvent(unnamedToolCall)).toThrow();
+	});
+
+	it('stores and reads normalized records with private POSIX permissions', async () => {
+		const event = telemetryEvent();
+		await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, event);
+
+		expect(await readAgentTelemetryEvents(storeDirectory, repositoryRoot)).toEqual([event]);
+		if (process.platform !== 'win32') {
+			expect(statSync(storeDirectory).mode & 0o077).toBe(0);
+			expect(statSync(join(storeDirectory, 'events')).mode & 0o077).toBe(0);
+			expect(statSync(join(storeDirectory, 'events', 'event-public-test.json')).mode & 0o077).toBe(
+				0,
+			);
+		}
+	});
+
+	it('refuses to create telemetry storage inside the repository', async () => {
+		const unsafeStore = join(repositoryRoot, '.agent-telemetry');
+
+		expect(() => writeAgentTelemetryEvent(unsafeStore, repositoryRoot, telemetryEvent())).toThrow(
+			'outside the repository',
+		);
+		expect(() => statSync(unsafeStore)).toThrow();
+	});
+
+	it('refuses a symlink as the telemetry store directory', () => {
+		const actualStore = join(temporaryRoot, 'actual-store');
+		const symlinkedStore = join(temporaryRoot, 'store-link');
+		mkdirSync(actualStore);
+		symlinkSync(actualStore, symlinkedStore);
+
+		expect(() =>
+			writeAgentTelemetryEvent(symlinkedStore, repositoryRoot, telemetryEvent()),
+		).toThrow('not a symlink');
+	});
+
+	it('deletes only records older than the requested cutoff', async () => {
+		const oldEvent = telemetryEvent('2026-12-01T10:00:00.000Z', 'event-public-old');
+		const recentEvent = telemetryEvent('2026-12-20T10:00:00.000Z', 'event-public-recent');
+		await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, oldEvent);
+		await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, recentEvent);
+
+		const result = await deleteAgentTelemetryEventsBefore(
+			storeDirectory,
+			repositoryRoot,
+			'2026-12-15T00:00:00.000Z',
+		);
+
+		expect(result).toEqual({ deleted: 1, retained: 1 });
+		expect(await readAgentTelemetryEvents(storeDirectory, repositoryRoot)).toEqual([recentEvent]);
+	});
+
+	it('exports a redacted failure case without the source run ID or transcript', () => {
+		const failedEvent = {
+			...telemetryEvent(),
+			runId: reported('private-run-identifier', 'harness'),
+			resultStatus: reported('failure', 'harness'),
+		};
+		const evalCase = createRedactedAgentFailureCase(failedEvent, {
+			caseId: 'workflow-review-gate',
+			taskSummary: 'Add the independent review gate to the shared workflow.',
+			failureCategory: 'required-workflow-section-missing',
+			verificationCommand: 'pnpm exec vitest run test/agent-governance/workflow.test.ts',
+			expectedBehavior: 'The shared workflow documents independent review and pre-push checks.',
+		});
+
+		const exported = JSON.stringify(evalCase);
+		expect(evalCase.redacted).toBe(true);
+		expect(exported).not.toContain('private-run-identifier');
+		expect(exported).not.toContain('private transcript content');
+		expect(exported).not.toContain('prompt');
+	});
+
+	it('rejects credentials and personal paths in an exported failure case', () => {
+		const failedEvent = {
+			...telemetryEvent(),
+			resultStatus: reported('failure', 'harness'),
+		};
+
+		expect(() =>
+			createRedactedAgentFailureCase(failedEvent, {
+				caseId: 'private-source-rejected',
+				taskSummary: 'Fix a failure using token sk-secret-looking-value-1234567890',
+				failureCategory: 'test-failure',
+				verificationCommand: 'pnpm test',
+				expectedBehavior: 'The case should not retain a credential.',
+			}),
+		).toThrow('credential, email address, or personal path');
+	});
+
+	it('documents the known harnesses, MCP source, gaps, and six-month policy', () => {
+		const documentation = readFileSync(
+			join(import.meta.dirname, '../../docs/agent-execution-history.md'),
+			'utf8',
+		);
+
+		for (const item of [
+			'Codex through T3',
+			'GitHub Copilot, personal and company scopes',
+			'Google Antigravity (`agy`)',
+			'Cursor, company account scope',
+			'OpenCode',
+			'Pi',
+			'LiteLLM to Bedrock',
+			'ai-memory MCP in this environment',
+			'183 days',
+			'no shareable historical failure was supplied',
+		]) {
+			expect(documentation).toContain(item);
+		}
+	});
+});
