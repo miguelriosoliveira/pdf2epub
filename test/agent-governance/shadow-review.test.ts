@@ -1,9 +1,16 @@
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AgentRiskPolicy } from '../../src/agent-governance/policy.ts';
 import {
 	buildShadowPilotReport,
 	evaluateShadowReview,
+	parseShadowReviewRecord,
+	type ShadowReviewCurrentPRState,
 	type ShadowReviewRecord,
+	upsertPilotRecord,
 } from '../../src/agent-governance/shadow-review.ts';
 
 const HEAD_SHA = 'a'.repeat(40);
@@ -73,9 +80,10 @@ function reviewRecord(
 	};
 	return {
 		version: 1,
-		phase: 'shadow',
+		phase: options.phase ?? 'shadow',
 		pullRequest,
-		createdAt: '2026-12-31T09:00:00.000Z',
+		createdAt: options.createdAt ?? '2026-12-31T09:00:00.000Z',
+		admittedAt: options.admittedAt ?? null,
 		changeKind: 'documentation',
 		changedPaths: ['docs/guide.md'],
 		context,
@@ -94,7 +102,7 @@ function reviewRecord(
 			reviewedAt: '2026-12-31T10:01:00.000Z',
 		},
 		humanReference: humanReference(),
-		outcome: { status: 'clean', auditRef: null },
+		outcome: { status: 'clean', auditRef: null, recordedAt: '2026-12-31T10:07:00.000Z' },
 		metrics: {
 			agentWaitMs: { status: 'reported', value: 120, source: 'agent-telemetry' },
 			toolWaitMs: { status: 'reported', value: 250, source: 'agent-telemetry' },
@@ -107,6 +115,31 @@ function reviewRecord(
 	};
 }
 
+function pilotRecord(
+	pullRequest: number,
+	options: Partial<ShadowReviewRecord> = {},
+): ShadowReviewRecord {
+	return reviewRecord(pullRequest, {
+		phase: 'pilot',
+		createdAt: '2026-12-31T10:11:00.000Z',
+		admittedAt: '2026-12-31T10:10:00.000Z',
+		requirementsReview: {
+			...reviewRecord(pullRequest).requirementsReview,
+			reviewedAt: '2026-12-31T10:12:00.000Z',
+		},
+		standardsReview: {
+			...reviewRecord(pullRequest).standardsReview,
+			reviewedAt: '2026-12-31T10:13:00.000Z',
+		},
+		humanReference: humanReference({
+			firstDecisionAt: '2026-12-31T10:14:00.000Z',
+			reviewedAt: '2026-12-31T10:15:00.000Z',
+		}),
+		outcome: { status: 'clean', auditRef: null, recordedAt: '2026-12-31T10:16:00.000Z' },
+		...options,
+	});
+}
+
 function currentState(record: ShadowReviewRecord) {
 	return {
 		headSha: record.context.headSha,
@@ -115,6 +148,38 @@ function currentState(record: ShadowReviewRecord) {
 		policySha256: POLICY_SHA,
 		changedPaths: record.changedPaths,
 	};
+}
+
+function currentPRStates(records: readonly ShadowReviewRecord[]): ShadowReviewCurrentPRState[] {
+	return [...new Map(records.map(record => [record.pullRequest, record])).values()].map(record => ({
+		pullRequest: record.pullRequest,
+		status:
+			record.humanReference.status === 'pending' || record.outcome.status === 'pending'
+				? 'open'
+				: record.outcome.status === 'clean'
+					? 'merged'
+					: 'closed',
+		createdAt: record.createdAt,
+		headSha: record.context.headSha,
+		baseSha: record.context.baseSha,
+		changedPaths: record.changedPaths,
+	}));
+}
+
+function report(
+	records: readonly ShadowReviewRecord[],
+	evaluation: unknown = STABLE_EVALUATION,
+	catalogSha256 = STABLE_EVALUATION.caseCatalogSha256,
+	currentStates = currentPRStates(records),
+) {
+	return buildShadowPilotReport(
+		POLICY,
+		POLICY_SHA,
+		records,
+		evaluation,
+		catalogSha256,
+		currentStates,
+	);
 }
 
 describe('agent shadow review', () => {
@@ -128,6 +193,21 @@ describe('agent shadow review', () => {
 			criticalMisses: 0,
 			blockers: [],
 		});
+	});
+
+	it('preserves exact filenames and rejects rather than trims boundary whitespace', () => {
+		const withInternalWhitespace = reviewRecord(112, {
+			changedPaths: ['docs/review guide.md'],
+		});
+		const withBoundaryWhitespace = {
+			...reviewRecord(113),
+			changedPaths: [' docs/guide.md'],
+		};
+
+		expect(parseShadowReviewRecord(withInternalWhitespace).changedPaths).toEqual([
+			'docs/review guide.md',
+		]);
+		expect(() => parseShadowReviewRecord(withBoundaryWhitespace)).toThrow();
 	});
 
 	it('blocks when a reviewer SHA is stale, a path leaves Class A, or either verdict is inconclusive', () => {
@@ -221,77 +301,194 @@ describe('agent shadow review', () => {
 		const nineteen = Array.from({ length: 19 }, (_, index) => reviewRecord(index + 1));
 		const ready = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
 
-		expect(
-			buildShadowPilotReport(POLICY, POLICY_SHA, nineteen, STABLE_EVALUATION).pilot,
-		).toMatchObject({
+		expect(report(nineteen).pilot).toMatchObject({
 			status: 'blocked',
 			ready: false,
 		});
-		expect(
-			buildShadowPilotReport(POLICY, POLICY_SHA, ready, STABLE_EVALUATION).pilot,
-		).toMatchObject({
+		expect(report(ready).pilot).toMatchObject({
 			status: 'ready',
 			ready: true,
 			maximumPullRequests: 10,
 			humanMergeDecisionRequired: true,
 		});
-		expect(
-			buildShadowPilotReport(POLICY, POLICY_SHA, ready, STABLE_EVALUATION).shadow.metrics,
-		).toMatchObject({
+		expect(report(ready).shadow.metrics).toMatchObject({
 			agentWaitMs: { reported: 20, unavailable: 0, total: 2400, median: 120 },
 			toolWaitMs: { reported: 20, unavailable: 0, total: 5000, median: 250 },
 			agentExecutionMs: { reported: 20, unavailable: 0, total: 80000, median: 4000 },
 			providerCostUsd: { reported: 0, unavailable: 20, total: null, median: null },
 			humanInterventions: { reported: 20, total: 0, median: 0 },
 		});
+		const subCent = ready.map((record, index) =>
+			index < 2
+				? {
+						...record,
+						metrics: {
+							...record.metrics,
+							providerCostUsd: {
+								status: 'reported' as const,
+								value: index === 0 ? 0.001 : 0.002,
+								source: 'provider-billed' as const,
+							},
+						},
+					}
+				: record,
+		);
+		expect(report(subCent).shadow.metrics.providerCostUsd.total).toBeCloseTo(0.003, 8);
 		for (const status of ['escaped-defect', 'rollback', 'bypass'] as const) {
 			const adverse = [
 				...ready,
-				reviewRecord(21, {
-					phase: 'pilot',
-					outcome: { status, auditRef: 'issue-901' },
+				pilotRecord(21, {
+					outcome: { status, auditRef: 'issue-901', recordedAt: '2026-12-31T10:16:00.000Z' },
 				}),
 			];
-			const report = buildShadowPilotReport(POLICY, POLICY_SHA, adverse, STABLE_EVALUATION);
+			const result = report(adverse);
 
-			expect(report.pilot.status).toBe('paused');
-			expect(report.pilot.ready).toBe(false);
-			expect(report.pilot.pauseReasons).toContain(`pilot ${status} recorded for PR #21`);
+			expect(result.pilot.status).toBe('paused');
+			expect(result.pilot.ready).toBe(false);
+			expect(result.pilot.pauseReasons).toContain(`pilot ${status} recorded for PR #21`);
 		}
 	});
 
 	it('keeps an open pilot active and blocks it after the tenth PR', () => {
 		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
-		const openPilotRecord = reviewRecord(21, {
-			phase: 'pilot',
+		const openPilotRecord = pilotRecord(21, {
 			humanReference: { status: 'pending' },
 			outcome: { status: 'pending', auditRef: null },
 		});
-		const active = buildShadowPilotReport(
-			POLICY,
-			POLICY_SHA,
-			[...shadow, openPilotRecord],
-			STABLE_EVALUATION,
-		);
-		const overLimit = buildShadowPilotReport(
-			POLICY,
-			POLICY_SHA,
-			[
-				...shadow,
-				...Array.from({ length: 11 }, (_, index) =>
-					reviewRecord(index + 21, {
-						phase: 'pilot',
-						humanReference: { status: 'pending' },
-						outcome: { status: 'pending', auditRef: null },
-					}),
-				),
-			],
-			STABLE_EVALUATION,
-		);
+		const active = report([...shadow, openPilotRecord]);
+		const overLimitRecords = [
+			...shadow,
+			...Array.from({ length: 11 }, (_, index) =>
+				pilotRecord(index + 21, {
+					humanReference: { status: 'pending' },
+					outcome: { status: 'pending', auditRef: null },
+				}),
+			),
+		];
+		const overLimit = report(overLimitRecords);
 
 		expect(active.pilot.status).toBe('active');
 		expect(overLimit.pilot.status).toBe('blocked');
 		expect(overLimit.pilot.blockers).toContain('pilot exceeds its 10-PR limit');
+	});
+
+	it('requires a pilot PR to be a distinct future PR admitted after completed shadow and stable eval evidence', () => {
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const shadowWithLateOutcome = shadow.map((record, index) =>
+			index === 0
+				? {
+						...record,
+						outcome: {
+							status: 'clean' as const,
+							auditRef: null,
+							recordedAt: '2026-12-31T10:12:00.000Z',
+						},
+					}
+				: record,
+		);
+		const overlapsShadow = report([...shadow, pilotRecord(1)]);
+		const admittedTooEarly = report([
+			...shadowWithLateOutcome,
+			pilotRecord(21, { admittedAt: '2026-12-31T10:11:00.000Z' }),
+		]);
+		const createdBeforeAdmission = report([
+			...shadow,
+			pilotRecord(22, { createdAt: '2026-12-31T10:09:59.000Z' }),
+		]);
+
+		expect(overlapsShadow.pilot.status).toBe('blocked');
+		expect(overlapsShadow.pilot.blockers.join(' ')).toContain(
+			'cannot be reused from the shadow sample',
+		);
+		expect(admittedTooEarly.pilot.status).toBe('blocked');
+		expect(admittedTooEarly.pilot.blockers.join(' ')).toContain(
+			'admitted before all shadow and evaluation evidence was completed',
+		);
+		expect(createdBeforeAdmission.pilot.status).toBe('blocked');
+	});
+
+	it('blocks when a live GitHub state is missing or duplicated', () => {
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const states = currentPRStates(shadow);
+		const missing = report(
+			shadow,
+			STABLE_EVALUATION,
+			STABLE_EVALUATION.caseCatalogSha256,
+			states.slice(1),
+		);
+		const first = states[0];
+		if (!first) throw new Error('test fixture is missing the first pull request');
+		const duplicate = report(shadow, STABLE_EVALUATION, STABLE_EVALUATION.caseCatalogSha256, [
+			...states,
+			first,
+		]);
+
+		expect(missing.shadow.completedPullRequests).toBe(19);
+		expect(duplicate.shadow.completedPullRequests).toBe(19);
+	});
+
+	it('uses live GitHub state for open PRs and validates closed outcome consistency', () => {
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const [first, ...rest] = currentPRStates(shadow);
+		if (!first) throw new Error('test fixture is missing the first pull request');
+		const changedHead = report(shadow, STABLE_EVALUATION, STABLE_EVALUATION.caseCatalogSha256, [
+			{ ...first, status: 'open', headSha: 'd'.repeat(40) },
+			...rest,
+		]);
+		const wrongMergeState = report(
+			shadow,
+			STABLE_EVALUATION,
+			STABLE_EVALUATION.caseCatalogSha256,
+			currentPRStates(shadow).map(state =>
+				state.pullRequest === 1 ? { ...state, status: 'closed' } : state,
+			),
+		);
+		const escapedDefect = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				auditRef: 'event-902',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+			},
+		});
+		const wrongAdverseState = report(
+			[...shadow, escapedDefect],
+			STABLE_EVALUATION,
+			STABLE_EVALUATION.caseCatalogSha256,
+			[...currentPRStates(shadow), ...currentPRStates([escapedDefect])],
+		);
+
+		expect(changedHead.shadow.completedPullRequests).toBe(19);
+		expect(changedHead.shadow.blockers).toContain(
+			'every shadow PR must have current, conclusive, human-labeled evidence',
+		);
+		expect(wrongMergeState.shadow.completedPullRequests).toBe(19);
+		expect(wrongAdverseState.pilot.blockers).toContain(
+			'PR #21: escaped-defect outcome requires a merged PR #21',
+		);
+	});
+
+	it('revalidates an existing pilot PR by replacing its ledger record without spending another slot', () => {
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const existing = Array.from({ length: 10 }, (_, index) =>
+			pilotRecord(index + 21, {
+				humanReference: { status: 'pending' },
+				outcome: { status: 'pending', auditRef: null },
+			}),
+		);
+		const original = pilotRecord(21, {
+			requirementsReview: { ...pilotRecord(21).requirementsReview, headSha: 'd'.repeat(40) },
+		});
+		const update = upsertPilotRecord([...shadow, original, ...existing.slice(1)], pilotRecord(21));
+		const revalidated = update.records;
+		const overLimit = upsertPilotRecord([...shadow, ...existing], pilotRecord(31));
+		const revalidatedReport = report(revalidated);
+
+		expect(update.isRevalidation).toBe(true);
+		expect(update.blockers).toEqual([]);
+		expect(update.records.filter(record => record.phase === 'pilot')).toHaveLength(10);
+		expect(revalidatedReport.pilot.status).toBe('active');
+		expect(overLimit.isRevalidation).toBe(false);
+		expect(overLimit.records.filter(record => record.phase === 'pilot')).toHaveLength(11);
 	});
 
 	it('blocks promotion for a critical false negative and does not count duplicate PRs twice', () => {
@@ -310,7 +507,14 @@ describe('agent shadow review', () => {
 			...Array.from({ length: 19 }, (_, index) => reviewRecord(index + 1)),
 			reviewRecord(1),
 		];
-		const report = buildShadowPilotReport(POLICY, POLICY_SHA, records, STABLE_EVALUATION);
+		const report = buildShadowPilotReport(
+			POLICY,
+			POLICY_SHA,
+			records,
+			STABLE_EVALUATION,
+			STABLE_EVALUATION.caseCatalogSha256,
+			currentPRStates(records),
+		);
 
 		expect(report.shadow).toMatchObject({
 			completedPullRequests: 20,
@@ -324,17 +528,32 @@ describe('agent shadow review', () => {
 
 	it('keeps the pilot blocked without a stable, repeated, human-reviewed evaluation artifact', () => {
 		const records = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
-		const missing = buildShadowPilotReport(POLICY, POLICY_SHA, records);
-		const unstable = buildShadowPilotReport(POLICY, POLICY_SHA, records, {
-			...STABLE_EVALUATION,
-			assessment: 'inconclusive',
-		});
+		const missing = buildShadowPilotReport(
+			POLICY,
+			POLICY_SHA,
+			records,
+			undefined,
+			STABLE_EVALUATION.caseCatalogSha256,
+			currentPRStates(records),
+		);
+		const unstable = buildShadowPilotReport(
+			POLICY,
+			POLICY_SHA,
+			records,
+			{
+				...STABLE_EVALUATION,
+				assessment: 'inconclusive',
+			},
+			STABLE_EVALUATION.caseCatalogSha256,
+			currentPRStates(records),
+		);
 		const staleCatalog = buildShadowPilotReport(
 			POLICY,
 			POLICY_SHA,
 			records,
 			STABLE_EVALUATION,
 			'5'.repeat(64),
+			currentPRStates(records),
 		);
 		const incomplete = buildShadowPilotReport(
 			POLICY,
@@ -348,6 +567,7 @@ describe('agent shadow review', () => {
 				inconclusiveCases: 1,
 			},
 			STABLE_EVALUATION.caseCatalogSha256,
+			currentPRStates(records),
 		);
 
 		expect(missing.pilot.status).toBe('blocked');
@@ -363,5 +583,49 @@ describe('agent shadow review', () => {
 			'agent evaluation evidence contains critical failures',
 			'agent evaluation evidence contains inconclusive cases',
 		]);
+	});
+
+	it('shadow-report reads current PR metadata and paginated file paths through gh api', () => {
+		const tempDirectory = mkdtempSync(resolve(tmpdir(), 'shadow-review-cli-'));
+		const fakeBinDirectory = resolve(tempDirectory, 'bin');
+		const fakeGhPath = resolve(fakeBinDirectory, 'gh');
+		const recordPath = resolve(tempDirectory, 'records.json');
+		const record = reviewRecord(321);
+		const repositoryRoot = process.cwd();
+		const scriptPath = resolve(repositoryRoot, 'scripts/agent-governance.ts');
+		try {
+			mkdirSync(fakeBinDirectory, { recursive: true });
+			writeFileSync(
+				fakeGhPath,
+				`#!/bin/sh\ncase "$*" in\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] && [ "$4" = "--jq" ] || exit 43\n    printf '%s\\n' '[{"filename":"docs/guide.md","previous_filename":null}]'\n    ;;\n  *)\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":1}'\n    ;;\nesac\n`,
+			);
+			chmodSync(fakeGhPath, 0o755);
+			writeFileSync(recordPath, JSON.stringify([record]));
+			const result = spawnSync(
+				process.execPath,
+				[
+					scriptPath,
+					'shadow-report',
+					'--repository',
+					'miguelriosoliveira/pdf2epub',
+					'--records',
+					recordPath,
+				],
+				{
+					cwd: repositoryRoot,
+					encoding: 'utf8',
+					env: { ...process.env, PATH: `${fakeBinDirectory}:${process.env.PATH ?? ''}` },
+				},
+			);
+			expect(result.status).toBe(1);
+			const output = JSON.parse(result.stdout) as {
+				shadow: { blockers: string[] };
+			};
+			expect(output.shadow.blockers).toContain(
+				'PR #321: record is stale for the recorded head, base, or policy',
+			);
+		} finally {
+			rmSync(tempDirectory, { recursive: true, force: true });
+		}
 	});
 });

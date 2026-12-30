@@ -30,7 +30,10 @@ Cada PR tem um registro JSON estrito com:
   requisitos e padrões, confirmação de escopo, primeira decisão humana e
   decisão registrada;
 - resultado posterior (`pending`, `not-merged`, `clean`, `escaped-defect`,
-  `rollback` ou `bypass`) e referência de auditoria para resultados adversos;
+  `rollback` ou `bypass`), instante em que o resultado foi registrado e
+  referência de auditoria para resultados adversos;
+- `admittedAt` em registros do piloto, antes da criação do PR e depois de toda a
+  evidência da amostra e da avaliação estável;
 - espera e duração da execução, custo do provedor, intervenções humanas e
   minutos de intervenção. Valores indisponíveis usam um motivo enumerado; custo
   só é registrado como medido quando a origem é `provider-billed`.
@@ -50,6 +53,7 @@ Confira uma avaliação contra os refs atuais do PR:
 
 ```bash
 pnpm agent:governance shadow-check \
+  --repository miguelriosoliveira/pdf2epub \
   --record /caminho/registro.json \
   --base origin/branch-base \
   --head origin/branch-do-pr
@@ -67,6 +71,7 @@ se o piloto está bloqueado, pronto, ativo, pausado ou completo:
 
 ```bash
 pnpm agent:governance shadow-report \
+  --repository miguelriosoliveira/pdf2epub \
   --records /caminho/shadow-records.json \
   --evaluation-evidence /caminho/evaluation-evidence.json \
   --head HEAD
@@ -77,12 +82,30 @@ garantir que o piloto já está pronto, não está pausado e ainda tem espaço:
 
 ```bash
 pnpm agent:governance shadow-check \
+  --repository miguelriosoliveira/pdf2epub \
   --record /caminho/registro-do-piloto.json \
   --records /caminho/shadow-records.json \
   --evaluation-evidence /caminho/evaluation-evidence.json \
   --base origin/branch-base \
   --head origin/branch-do-pr
 ```
+
+Os dois comandos consultam o estado do PR e a lista completa de arquivos pela
+API do GitHub usando `gh api`. O relatório precisa de acesso de leitura ao
+repositório. Ele compara criação e paths de todos os registros; PRs abertos
+também precisam manter head e base iguais aos SHAs registrados. PRs fechados ou
+merged precisam de decisão humana e outcome final coerentes com o estado do
+GitHub. Se a API não devolver todos os arquivos informados pelo PR, a avaliação
+falha fechada.
+
+Cada PR do piloto deve ser distinto dos 20 PRs shadow e ter sido criado após
+`admittedAt`. A admissão só é válida depois da revisão humana e do outcome dos
+20 PRs e da revisão estável da avaliação. Um registro de um PR do piloto já
+existente pode ser revalidado pelo `shadow-check`, que o trata como substituição
+do registro anterior e preserva a mesma vaga. Depois, o maintainer atualiza essa
+entrada no ledger JSON; o comando não altera o arquivo. Um PR da amostra shadow
+não pode ser reutilizado no piloto. O processo nunca retoma um piloto pausado
+por defeito, rollback ou bypass.
 
 ## Limites e promoção
 
