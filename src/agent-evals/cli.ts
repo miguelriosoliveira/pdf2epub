@@ -13,6 +13,10 @@ export type AgentEvalCliIO = {
 };
 
 const DEFAULT_REPOSITORY_ROOT = resolve(import.meta.dirname, '../..');
+const DEFAULT_AGENT_EVAL_CLI_IO: AgentEvalCliIO = {
+	stdout: process.stdout,
+	stderr: process.stderr,
+};
 
 function readJsonFile(path: string): unknown {
 	return JSON.parse(readFileSync(path, 'utf8'));
@@ -171,7 +175,7 @@ function commanderExitCode(error: unknown): number | undefined {
 export async function runAgentEvalCli(
 	argv: string[] = process.argv,
 	repositoryRoot: string = DEFAULT_REPOSITORY_ROOT,
-	io: AgentEvalCliIO = { stdout: process.stdout, stderr: process.stderr },
+	io: AgentEvalCliIO = DEFAULT_AGENT_EVAL_CLI_IO,
 ): Promise<number> {
 	try {
 		await createAgentEvalProgram(repositoryRoot, io).parseAsync(argv);
