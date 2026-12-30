@@ -216,13 +216,25 @@ For a local branch scan without a PR, use `sonar.branch.name` and
 `sonar.branch.target` instead. A changed head, base, or policy invalidates
 earlier delivery evidence and requires verification again.
 
-Use CodeRabbit as a supplementary review. Run the local `coderabbit review`
-only when the branch is otherwise ready to send: canonical checks pass, the
-local Sonar scan is clean, and the remaining diff has been reviewed. When a
-pull request is available, `@coderabbitai review` is another route. Use either
-or both routes according to availability and quota. Record quota or service
-unavailability as skipped with its reason; it does not fail the task or
-replace the independent review.
+Treat CodeRabbit review capacity as scarce. In the current setup, the CLI and
+PR-comment routes have separate short quotas that can vary by account and plan.
+First finish the canonical checks, local Sonar scan, independent review, and all
+actionable fixes. Then choose one route—the CLI or the PR comment—based on
+which has capacity: run local `coderabbit review` or comment
+`@coderabbitai review`. Do not call both for the same diff. Complete this
+review before asking a maintainer to approve a protected environment or mark
+the PR ready, so CodeRabbit findings do not trigger another unnecessary
+approval cycle.
+
+If CodeRabbit reports a known cooldown and its review is the only remaining
+quality step, wait once for the reported retry interval and then make one
+review attempt. Do not retry in a loop or use paid credits without explicit
+authorization. If the final attempt remains unavailable, record it as skipped
+with the reason; quota or service unavailability is not a code-quality failure
+and does not replace the independent review. Keep the PR in draft and ask a
+maintainer whether to proceed without a CodeRabbit review. Do not mark the PR
+ready or treat the review as passed until a maintainer explicitly chooses to
+proceed without it.
 
 ## Skill ownership
 
