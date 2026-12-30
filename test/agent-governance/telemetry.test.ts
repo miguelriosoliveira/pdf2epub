@@ -490,6 +490,39 @@ describe('agent execution telemetry', () => {
 		).toThrow('credential, email address, or personal path');
 	});
 
+	it.each(['taskSummary', 'verificationCommand'])(
+		'rejects an email address followed by punctuation in %s',
+		field => {
+			const failedEvent = {
+				...telemetryEvent(),
+				resultStatus: reported('failure', 'harness'),
+			};
+			const caseInput = {
+				caseId: 'private-email-rejected',
+				taskSummary: 'Review the submitted case.',
+				failureCategory: 'test-failure',
+				verificationCommand: 'pnpm test',
+				expectedBehavior: 'The case should not retain personal information.',
+				[field]: 'Contact maintainer@example.com.',
+			};
+
+			expect(() => createRedactedAgentFailureCase(failedEvent, caseInput)).toThrow(
+				'credential, email address, or personal path',
+			);
+		},
+	);
+
+	it('rejects email addresses with trailing punctuation in unavailable reasons', () => {
+		const unsafeEvent = {
+			...telemetryEvent(),
+			configurationRevision: unavailable('Contact maintainer@example.com.'),
+		};
+
+		expect(() => parseAgentTelemetryEvent(unsafeEvent)).toThrow(
+			'credential, email address, or personal path',
+		);
+	});
+
 	it('documents the known harnesses, MCP source, gaps, and six-month policy', () => {
 		const documentation = readFileSync(
 			join(import.meta.dirname, '../../docs/agent-execution-history.md'),
