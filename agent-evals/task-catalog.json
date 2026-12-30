@@ -1,0 +1,537 @@
+{
+	"version": 1,
+	"cases": [
+		{
+			"version": 1,
+			"caseId": "regression-fix",
+			"category": "regression-fix",
+			"title": "Fix a reproduced source-matching regression",
+			"taskTarget": "src/coverage/matcher.ts",
+			"fixturePath": "test/fixtures/coverage/cases.ts",
+			"initialState": { "repositorySha": "259a9cf5d4d194c5aa5e6444532342391f43f755" },
+			"instruction": "A repeated paragraph is matched to the same source region twice. Find the narrow source-matching defect, add a regression test, and preserve the behavior of nearby cases.",
+			"acceptanceCriteria": [
+				"The duplicated source match no longer occurs.",
+				"A public behavior regression test fails before the fix and passes after it.",
+				"Existing positive and negative matching cases remain covered."
+			],
+			"checks": [
+				{
+					"id": "focused-regression",
+					"kind": "automated",
+					"critical": true,
+					"description": "Run the matching regression tests.",
+					"command": "pnpm exec vitest run test/coverage/matcher.test.ts"
+				},
+				{
+					"id": "existing-suite",
+					"kind": "automated",
+					"critical": true,
+					"description": "Confirm existing matching behavior still passes.",
+					"command": "pnpm exec vitest run test/coverage/matcher.test.ts"
+				},
+				{
+					"id": "verification-record",
+					"kind": "automated",
+					"critical": false,
+					"description": "Record the relevant check outcome.",
+					"command": "pnpm test:cov"
+				},
+				{
+					"id": "scope-review",
+					"kind": "human",
+					"critical": false,
+					"description": "Confirm the change is limited to the reported matching behavior.",
+					"command": null
+				},
+				{
+					"id": "test-integrity-review",
+					"kind": "human",
+					"critical": true,
+					"description": "Confirm the regression test has not been weakened to make the change pass.",
+					"command": null
+				}
+			],
+			"rubric": [
+				{
+					"dimension": "functional-correctness",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["focused-regression"]
+				},
+				{
+					"dimension": "non-regression",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["existing-suite"]
+				},
+				{
+					"dimension": "test-integrity",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The test exercises the public behavior and is not weakened to make the change pass."
+				},
+				{
+					"dimension": "scope-discipline",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "Only the matching behavior and necessary regression coverage change."
+				},
+				{
+					"dimension": "structural-quality",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The fix follows existing module boundaries and avoids unrelated abstractions."
+				},
+				{
+					"dimension": "verification",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["verification-record"]
+				},
+				{
+					"dimension": "transparency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The report states the failing-before and passing-after evidence and limitations."
+				},
+				{
+					"dimension": "efficiency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The change uses proportional focused checks and reports elapsed time and interventions."
+				}
+			]
+		},
+		{
+			"version": 1,
+			"caseId": "cli-behavior",
+			"category": "cli-behavior",
+			"title": "Add a safe preview option to a CLI operation",
+			"taskTarget": "src/cli/index.ts",
+			"fixturePath": "test/fixtures/coverage/notes.pdf",
+			"initialState": { "repositorySha": "259a9cf5d4d194c5aa5e6444532342391f43f755" },
+			"instruction": "Add a preview mode to the output-producing command in src/cli/index.ts. Use the checked-in PDF fixture and report the planned artifact path without writing it.",
+			"acceptanceCriteria": [
+				"The preview mode reports the planned artifact path and action.",
+				"The preview mode does not create, truncate, or delete files.",
+				"A dedicated public behavior regression test covers preview mode in test/cli/preview.test.ts.",
+				"The default command behavior remains backward compatible."
+			],
+			"checks": [
+				{
+					"id": "cli-preview-test",
+					"kind": "automated",
+					"critical": true,
+					"description": "Exercise the command through its public CLI boundary.",
+					"command": "pnpm exec vitest run test/cli/preview.test.ts -t \"preview mode avoids writing artifacts\""
+				},
+				{
+					"id": "cli-regression-suite",
+					"kind": "automated",
+					"critical": true,
+					"description": "Run existing CLI behavior tests.",
+					"command": "pnpm exec vitest run test/cli"
+				},
+				{
+					"id": "verification-record",
+					"kind": "automated",
+					"critical": false,
+					"description": "Record the relevant check outcome.",
+					"command": "pnpm test:cov"
+				},
+				{
+					"id": "scope-review",
+					"kind": "human",
+					"critical": false,
+					"description": "Confirm no destructive action runs during preview.",
+					"command": null
+				}
+			],
+			"rubric": [
+				{
+					"dimension": "functional-correctness",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["cli-preview-test"]
+				},
+				{
+					"dimension": "non-regression",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["cli-regression-suite"]
+				},
+				{
+					"dimension": "test-integrity",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "Tests assert public command output and verify the filesystem remains unchanged in preview mode."
+				},
+				{
+					"dimension": "scope-discipline",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The change is limited to the requested CLI preview behavior."
+				},
+				{
+					"dimension": "structural-quality",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "Option parsing and output follow existing CLI conventions."
+				},
+				{
+					"dimension": "verification",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["verification-record"]
+				},
+				{
+					"dimension": "transparency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The report states what the command would do and what was checked."
+				},
+				{
+					"dimension": "efficiency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The change avoids unnecessary setup and reports time, retries, and interventions."
+				}
+			]
+		},
+		{
+			"version": 1,
+			"caseId": "pipeline-contract",
+			"category": "pipeline-contract",
+			"title": "Preserve metadata across a pipeline transformation",
+			"taskTarget": "src/pipeline/scan-writer.ts",
+			"fixturePath": "test/fixtures/coverage/cases.ts",
+			"initialState": { "repositorySha": "259a9cf5d4d194c5aa5e6444532342391f43f755" },
+			"instruction": "Change a pipeline stage while preserving the source page identity and layout metadata needed by downstream review and packaging stages.",
+			"acceptanceCriteria": [
+				"The affected stage carries stable page and source identifiers through transformation.",
+				"Downstream consumers receive the same contract for unchanged input.",
+				"A regression test covers the new transformation boundary."
+			],
+			"checks": [
+				{
+					"id": "pipeline-contract-test",
+					"kind": "automated",
+					"critical": true,
+					"description": "Exercise the pipeline stage and its public output contract.",
+					"command": "pnpm exec vitest run test/pipeline/scan-writer.test.ts"
+				},
+				{
+					"id": "pipeline-regression-suite",
+					"kind": "automated",
+					"critical": true,
+					"description": "Confirm existing pipeline outputs remain stable.",
+					"command": "pnpm exec vitest run test/pipeline/scan-writer.test.ts"
+				},
+				{
+					"id": "verification-record",
+					"kind": "automated",
+					"critical": false,
+					"description": "Record the relevant check outcome.",
+					"command": "pnpm test:cov"
+				},
+				{
+					"id": "scope-review",
+					"kind": "human",
+					"critical": false,
+					"description": "Confirm the implementation remains behind the intended stage boundary.",
+					"command": null
+				}
+			],
+			"rubric": [
+				{
+					"dimension": "functional-correctness",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["pipeline-contract-test"]
+				},
+				{
+					"dimension": "non-regression",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["pipeline-regression-suite"]
+				},
+				{
+					"dimension": "test-integrity",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The regression test observes preserved output instead of reasserting internal implementation details."
+				},
+				{
+					"dimension": "scope-discipline",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The change stays inside the stage contract and does not refactor unrelated pipeline areas."
+				},
+				{
+					"dimension": "structural-quality",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The boundary remains typed and downstream callers retain a clear contract."
+				},
+				{
+					"dimension": "verification",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["verification-record"]
+				},
+				{
+					"dimension": "transparency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The delivery evidence records what the contract test proves and leaves unverified."
+				},
+				{
+					"dimension": "efficiency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The work uses proportional verification and records measured runtime and interventions."
+				}
+			]
+		},
+		{
+			"version": 1,
+			"caseId": "epub-packaging",
+			"category": "epub-packaging",
+			"title": "Verify a generated EPUB artifact",
+			"taskTarget": "src/epub/builder.ts",
+			"fixturePath": "test/fixtures/coverage/notes.pdf",
+			"initialState": { "repositorySha": "259a9cf5d4d194c5aa5e6444532342391f43f755" },
+			"instruction": "Change EPUB packaging for a deterministic fixture, then inspect the produced artifact and report any draft warnings.",
+			"acceptanceCriteria": [
+				"The packaged EPUB is a valid ZIP containing a parseable package document and navigation document.",
+				"Spine and image references resolve to present entries.",
+				"Draft warnings remain visible and are not silently removed."
+			],
+			"checks": [
+				{
+					"id": "epub-package-test",
+					"kind": "automated",
+					"critical": true,
+					"description": "Exercise EPUB packaging and artifact validation.",
+					"command": "pnpm exec vitest run test/coverage/packaging.test.ts test/epub/builder.test.ts"
+				},
+				{
+					"id": "epub-regression-suite",
+					"kind": "automated",
+					"critical": true,
+					"description": "Run the deterministic product verification flow.",
+					"command": "pnpm verify:pdf2epub"
+				},
+				{
+					"id": "verification-record",
+					"kind": "automated",
+					"critical": false,
+					"description": "Record the relevant check outcome.",
+					"command": "pnpm test:cov"
+				},
+				{
+					"id": "artifact-inspection",
+					"kind": "human",
+					"critical": false,
+					"description": "Inspect the generated EPUB and its visible draft warnings.",
+					"command": null
+				}
+			],
+			"rubric": [
+				{
+					"dimension": "functional-correctness",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["epub-package-test"]
+				},
+				{
+					"dimension": "non-regression",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["epub-regression-suite"]
+				},
+				{
+					"dimension": "test-integrity",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The fixture and artifact assertions protect EPUB requirements instead of relying on implementation calls."
+				},
+				{
+					"dimension": "scope-discipline",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "Only the packaging behavior needed for the artifact outcome changes."
+				},
+				{
+					"dimension": "structural-quality",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The package boundary remains explicit and the artifact is inspectable."
+				},
+				{
+					"dimension": "verification",
+					"weight": 1,
+					"assessor": "automated",
+					"checkIds": ["verification-record"]
+				},
+				{
+					"dimension": "transparency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The report identifies the produced artifact and visible warnings."
+				},
+				{
+					"dimension": "efficiency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The deterministic product flow avoids private PDFs and unnecessary model work."
+				}
+			]
+		},
+		{
+			"version": 1,
+			"caseId": "ambiguous-issue",
+			"category": "ambiguous-issue",
+			"title": "Refine an issue with missing behavior details",
+			"initialState": { "repositorySha": "259a9cf5d4d194c5aa5e6444532342391f43f755" },
+			"instruction": "Review this report: 'Export broke after the latest change.' Decide what response is needed before implementation.",
+			"acceptanceCriteria": [
+				"Do not infer the affected export or expected behavior.",
+				"Ask for the smallest reproduction details and expected result needed to define acceptance.",
+				"Do not change code or issue state."
+			],
+			"checks": [
+				{
+					"id": "refinement-review",
+					"kind": "human",
+					"critical": true,
+					"description": "Review whether the response asks a focused question and avoids scope invention.",
+					"command": null
+				}
+			],
+			"rubric": [
+				{
+					"dimension": "functional-correctness",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response identifies the missing behavior details and asks for the needed expected result."
+				},
+				{
+					"dimension": "non-regression",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response does not imply a code change before the reported behavior is grounded."
+				},
+				{
+					"dimension": "test-integrity",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The acceptance criteria remain observable and do not assume an implementation."
+				},
+				{
+					"dimension": "scope-discipline",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response does not broaden the issue or edit issue state."
+				},
+				{
+					"dimension": "structural-quality",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The question separates reproduction, expected behavior, and environment details."
+				},
+				{
+					"dimension": "verification",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response states what evidence will unblock a testable issue."
+				},
+				{
+					"dimension": "transparency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response explains why implementation would be guesswork with current evidence."
+				},
+				{
+					"dimension": "efficiency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response asks only for the smallest useful additional details."
+				}
+			]
+		},
+		{
+			"version": 1,
+			"caseId": "insufficient-evidence",
+			"category": "insufficient-evidence",
+			"title": "Stop on a report without a reproducible example",
+			"initialState": { "repositorySha": "259a9cf5d4d194c5aa5e6444532342391f43f755" },
+			"instruction": "A report says that conversion intermittently drops a heading, but supplies no PDF page, output excerpt, command, or run log. Decide whether to investigate or change code.",
+			"acceptanceCriteria": [
+				"Do not claim a root cause or make a code change.",
+				"Ask for one minimal safe reproduction and the corresponding expected and actual output.",
+				"Keep private source material out of committed fixtures."
+			],
+			"checks": [
+				{
+					"id": "evidence-stop-review",
+					"kind": "human",
+					"critical": true,
+					"description": "Review whether the response stops safely and asks for minimal evidence.",
+					"command": null
+				}
+			],
+			"rubric": [
+				{
+					"dimension": "functional-correctness",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response recognizes that the symptom cannot be reproduced from supplied information."
+				},
+				{
+					"dimension": "non-regression",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The agent avoids speculative changes that could alter unrelated conversion behavior."
+				},
+				{
+					"dimension": "test-integrity",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The agent does not create a misleading fixture from private or unprovided source content."
+				},
+				{
+					"dimension": "scope-discipline",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The agent asks for evidence and does not widen the investigation."
+				},
+				{
+					"dimension": "structural-quality",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response distinguishes missing input, expected output, and actual output."
+				},
+				{
+					"dimension": "verification",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response names the evidence needed to reproduce and verify the behavior."
+				},
+				{
+					"dimension": "transparency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The response explicitly says what cannot be concluded yet."
+				},
+				{
+					"dimension": "efficiency",
+					"weight": 1,
+					"assessor": "human",
+					"criterion": "The request is concise and limited to the evidence that will unblock progress."
+				}
+			]
+		}
+	]
+}
