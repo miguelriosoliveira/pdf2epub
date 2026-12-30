@@ -1,0 +1,269 @@
+{
+	"version": 1,
+	"measuredHead": "bf4f1e1cac5aad6022e40565e273a2c0c06fed8e",
+	"base": "e1a264983c5500e81f39d3f861cd739d30b89ef8",
+	"date": "2026-12-30",
+	"deterministicVerifier": {
+		"command": "pnpm verify:pdf2epub",
+		"workload": "one-page synthetic fixture; no real OCR or model download",
+		"runs": [
+			{
+				"flowMs": 175,
+				"stepsMs": { "scan": 41, "status": 1, "review": 20, "build": 12 },
+				"packageStatus": "valid",
+				"packageErrors": 0,
+				"workspaceRemoved": true
+			},
+			{
+				"flowMs": 169,
+				"stepsMs": { "scan": 42, "status": 1, "review": 13, "build": 11 },
+				"packageStatus": "valid",
+				"packageErrors": 0,
+				"workspaceRemoved": true
+			},
+			{
+				"flowMs": 153,
+				"stepsMs": { "scan": 41, "status": 1, "review": 13, "build": 11 },
+				"packageStatus": "valid",
+				"packageErrors": 0,
+				"workspaceRemoved": true
+			},
+			{
+				"flowMs": 161,
+				"stepsMs": { "scan": 42, "status": 1, "review": 13, "build": 11 },
+				"packageStatus": "valid",
+				"packageErrors": 0,
+				"workspaceRemoved": true
+			},
+			{
+				"flowMs": 165,
+				"stepsMs": { "scan": 45, "status": 1, "review": 13, "build": 11 },
+				"packageStatus": "valid",
+				"packageErrors": 0,
+				"workspaceRemoved": true
+			},
+			{
+				"flowMs": 166,
+				"stepsMs": { "scan": 42, "status": 1, "review": 13, "build": 12 },
+				"packageStatus": "valid",
+				"packageErrors": 0,
+				"workspaceRemoved": true
+			}
+		],
+		"summary": {
+			"flowMsMedian": 165.5,
+			"flowMsMin": 153,
+			"flowMsMax": 175,
+			"scanMsMedian": 42,
+			"reviewMsMedian": 13,
+			"buildMsMedian": 11.5,
+			"externalPnpmWallMs": [562.5, 604.8, 622.3, 630.4, 640.1],
+			"externalPnpmWallMsMedian": 622.3,
+			"peakMemoryBytes": null,
+			"temporaryDiskPeakBytes": null,
+			"ioAndNetwork": "not measured"
+		},
+		"repeatCollision": {
+			"rapidAttempts": 2,
+			"passed": 1,
+			"failed": 1,
+			"failure": "Refusing to overwrite existing verification artifact in a same-second run directory",
+			"cause": "src/verification/cli.ts strips milliseconds from the default artifact directory timestamp",
+			"pacedAttempts": 5,
+			"pacedPassed": 5,
+			"minimumSpacingMs": 1200
+		}
+	},
+	"vitestPoolComparison": {
+		"vitestVersion": "5.1.2",
+		"defaultRun": {
+			"command": "pnpm test:cov",
+			"vitestDurationSeconds": 5.06,
+			"passed": 580,
+			"failed": 0,
+			"skipped": 6,
+			"workerProcessesSpawned": 61,
+			"startupEstimateMsPerFile": 116,
+			"vitestHintAtLeastMsFasterWithNoIsolation": 525
+		},
+		"comparisonCommand": "pnpm exec vitest run --coverage --coverage.reporter=lcov --coverage.reporter=text-summary --pool=<forks|threads> --isolate --sequence.shuffle --sequence.seed=1000",
+		"isolatedForkRuns": [
+			{
+				"vitestSeconds": 5.18,
+				"wallSeconds": 5.49,
+				"maxResidentBytes": 316964864,
+				"passed": 580,
+				"skipped": 6
+			},
+			{
+				"vitestSeconds": 5.25,
+				"wallSeconds": 5.56,
+				"maxResidentBytes": 309084160,
+				"passed": 580,
+				"skipped": 6
+			},
+			{
+				"vitestSeconds": 5.27,
+				"wallSeconds": 5.61,
+				"maxResidentBytes": 308019200,
+				"passed": 580,
+				"skipped": 6
+			}
+		],
+		"isolatedThreadRuns": [
+			{
+				"vitestSeconds": 4.67,
+				"wallSeconds": 4.99,
+				"maxResidentBytes": 861306880,
+				"passed": 580,
+				"skipped": 6
+			},
+			{
+				"vitestSeconds": 4.48,
+				"wallSeconds": 4.82,
+				"maxResidentBytes": 880918528,
+				"passed": 580,
+				"skipped": 6
+			},
+			{
+				"vitestSeconds": 4.7,
+				"wallSeconds": 5.06,
+				"maxResidentBytes": 866123776,
+				"passed": 580,
+				"skipped": 6
+			}
+		],
+		"summary": {
+			"forks": {
+				"vitestMedianSeconds": 5.25,
+				"wallMedianSeconds": 5.56,
+				"maxResidentMedianBytes": 309084160
+			},
+			"threads": {
+				"vitestMedianSeconds": 4.67,
+				"wallMedianSeconds": 4.99,
+				"maxResidentMedianBytes": 866123776
+			},
+			"vitestMedianSecondsSaved": 0.58,
+			"relativeVitestReductionPercent": 11,
+			"reportedMaxResidentMedianIncreaseBytes": 557039616,
+			"reportedMaxResidentMedianFactor": 2.8,
+			"aggregateRssPerWorkerOrJobMeasured": false,
+			"runnerMemoryMeasured": false
+		},
+		"sameSeedIsolationProbe": {
+			"noIsolation": { "passed": 572, "failed": 8, "skipped": 6 },
+			"isolationOn": { "passed": 580, "failed": 0, "skipped": 6 },
+			"seed": 1000
+		},
+		"firstPairedCoverageSummary": {
+			"forks": {
+				"statementsHit": 14720,
+				"branchesHit": 10595,
+				"functionsHit": 2268,
+				"linesHit": 13168
+			},
+			"threads": {
+				"statementsHit": 14718,
+				"branchesHit": 10594,
+				"functionsHit": 2267,
+				"linesHit": 13167
+			},
+			"thresholdsPassed": true
+		},
+		"doctorSubcommandAvailable": false
+	},
+	"appleVisionIntegration": {
+		"command": "/usr/bin/time -l pnpm test:vision",
+		"workload": "repository-generated 13-page regression PDF; repeated page requests across tests",
+		"runs": [
+			{
+				"wallSeconds": 2.49,
+				"vitestSeconds": 2.3,
+				"userCpuSeconds": 1.02,
+				"systemCpuSeconds": 0.45,
+				"maxResidentBytes": 118390784,
+				"testsPassed": 8,
+				"testsSkipped": 3
+			},
+			{
+				"wallSeconds": 2.48,
+				"vitestSeconds": 2.29,
+				"userCpuSeconds": 1.02,
+				"systemCpuSeconds": 0.44,
+				"maxResidentBytes": 118128640,
+				"testsPassed": 8,
+				"testsSkipped": 3
+			},
+			{
+				"wallSeconds": 2.46,
+				"vitestSeconds": 2.24,
+				"userCpuSeconds": 1.01,
+				"systemCpuSeconds": 0.44,
+				"maxResidentBytes": 118439936,
+				"testsPassed": 8,
+				"testsSkipped": 3
+			},
+			{
+				"wallSeconds": 2.45,
+				"vitestSeconds": 2.22,
+				"userCpuSeconds": 1.02,
+				"systemCpuSeconds": 0.44,
+				"maxResidentBytes": 118292480,
+				"testsPassed": 8,
+				"testsSkipped": 3
+			}
+		],
+		"cacheState": "fresh Node process per run; macOS and Apple Vision model caches uncontrolled",
+		"temporaryDiskPeakBytes": null,
+		"networkBytes": null
+	},
+	"historicalVision50Page": {
+		"source": "docs/issue-9-implementation-log.md#final-qualification-on-36007ec",
+		"codeHead": "36007ec",
+		"currentRuntimePathsCompared": [
+			"src/coverage",
+			"src/ocr",
+			"src/cli",
+			"src/web",
+			"src/verification",
+			"scripts/verify-pdf2epub.ts"
+		],
+		"currentRuntimePathsDiffer": false,
+		"workload": "generated 50-page notes-50.pdf; Apple Vision; 220 dpi; batch size 10; five-page untimed warmup",
+		"runs": [
+			{
+				"offSeconds": 3.08,
+				"onSeconds": 3.582,
+				"addedPercent": 16.3,
+				"nodeRssMiB": 255.5,
+				"nodeHeapMiB": 93.1
+			},
+			{
+				"offSeconds": 2.996,
+				"onSeconds": 3.653,
+				"addedPercent": 21.9,
+				"nodeRssMiB": 261.3,
+				"nodeHeapMiB": 101.9
+			},
+			{
+				"offSeconds": 3.085,
+				"onSeconds": 3.604,
+				"addedPercent": 16.8,
+				"nodeRssMiB": 253.7,
+				"nodeHeapMiB": 93.0
+			}
+		],
+		"coverageStoreBytes": 474029,
+		"sampledScratchBytes": 0,
+		"regionsAccounted": 170,
+		"remainingOcrReviewFlags": 10,
+		"normalPublicationAllowed": false,
+		"limitations": [
+			"one measured pair per process",
+			"OS and Vision model cache residency uncontrolled",
+			"Swift subprocess memory and OS temporary files not measured",
+			"historical raw JSON artifacts are not present in this checkout"
+		]
+	}
+}
