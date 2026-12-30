@@ -183,12 +183,14 @@ change instead of inventing a test. The reviewer does not implement the fix.
 
 Keep the existing maximum of five review/fix rounds. Each round reviews the net
 diff, fixes every actionable finding, and reruns the canonical checks. Stop
-only after the checks pass or only findings that require a user decision
-remain. Do not call a change ready while actionable findings remain. When a
-review loop is attached to a pull request, reply briefly to each actionable
-thread after its fix is verified, state the change and validation, and explain
-rejected or deferred findings. Resolve threads only when explicitly
-authorized.
+when the checks pass or only findings that require a user decision remain. If
+the checks still fail or actionable findings remain after round five, stop
+without starting another round. Keep the PR unready, record the remaining
+findings and check results in its description, and request a user decision. Do
+not call a change ready while actionable findings remain. When a review loop is
+attached to a pull request, reply briefly to each actionable thread after its
+fix is verified, state the change and validation, and explain rejected or
+deferred findings. Resolve threads only when explicitly authorized.
 
 When a maintainer wants progress visibility, push a draft PR once the first
 coherent slice is ready, even if review and quality gates are still running.

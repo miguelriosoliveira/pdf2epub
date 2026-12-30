@@ -57,8 +57,16 @@ describe('agent implementation workflow', () => {
 		expect(normalizedWorkflow).toContain(
 			'each round reviews the net diff, fixes every actionable finding, and reruns the canonical checks',
 		);
-		expect(normalizedWorkflow).toContain('stop only after the checks pass');
+		expect(normalizedWorkflow).toContain(
+			'when the checks pass or only findings that require a user decision remain',
+		);
 		expect(normalizedWorkflow).toContain('or only findings that require a user decision remain');
+		expect(normalizedWorkflow).toContain(
+			'if the checks still fail or actionable findings remain after round five, stop without starting another round',
+		);
+		expect(normalizedWorkflow).toContain(
+			'keep the pr unready, record the remaining findings and check results in its description, and request a user decision',
+		);
 		expect(normalizedWorkflow).toContain(
 			'do not call a change ready while actionable findings remain',
 		);
