@@ -105,11 +105,20 @@ content, account identifiers, personal paths, or credentials.
 ## Historical failure evidence
 
 The MCP observations identified a candidate from a local Copilot CLI session:
-a shell subprocess failed to start amid transient resource exhaustion, with a
-nonzero child exit code. The history does not establish that the overall agent
-task failed. Its abstract metadata is safe to export, but no controlled replay
-or independently defined evaluation outcome has been verified. The current
-fixtures prove redaction and event-scope semantics only; they do not claim to
-reproduce the historical resource failure. Keep the historical replay
-criterion pending until a deterministic controlled case verifies the
-subprocess-level behavior without forcing real resource exhaustion.
+a local shell tool call returned exit code 128 amid transient resource
+exhaustion. The history does not establish that the overall agent task failed
+or retain the original process configuration and full tool sequence.
+
+The versioned case at `agent-evals/cases/local-copilot-shell-tool-exit-128.json`
+is now verified by a controlled CLI replay. The test starts a local Node child
+that exits 128, records a minimized tool-call event to a private temporary
+store, runs `agent-telemetry export-failure`, and compares the output to the
+case. Its independent expected behavior preserves the failed tool-call status
+and exit code, keeps the overall run outcome `unknown`, and omits source IDs.
+This verifies the observable failure shape and redacted export without paid
+services or real resource exhaustion. It does not reproduce the underlying OS
+resource-exhaustion cause or claim that the whole agent run failed.
+
+The #64 exportable-case criterion is verified. The exact historical cause is
+still unverified; the separate agent-evaluation runner in #58 can consume this
+case without treating the tool-call failure as a failed overall run.
