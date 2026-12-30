@@ -430,6 +430,11 @@ describe('agent execution telemetry', () => {
 		});
 
 		const exported = JSON.stringify(evalCase);
+		expect(evalCase).toMatchObject({
+			sourceEventType: 'run',
+			sourceEventStatus: 'failure',
+			overallRunOutcome: 'failure',
+		});
 		expect(evalCase.redacted).toBe(true);
 		expect(exported).not.toContain('private-run-identifier');
 		expect(exported).not.toContain('private transcript content');
@@ -472,6 +477,10 @@ describe('agent execution telemetry', () => {
 			caseId: 'local-copilot-subprocess-resource-exhaustion',
 			harness: 'GitHub Copilot CLI',
 			sourceHeadSha: null,
+			sourceEventType: 'tool-call',
+			sourceEventStatus: 'failure',
+			sourceExitCode: reported(128, 'runtime'),
+			overallRunOutcome: 'unknown',
 			taskSummary: 'A local agent could not start a shell subprocess during repository work.',
 			failureCategory: 'subprocess-resource-exhaustion',
 			verificationCommand:
@@ -481,6 +490,26 @@ describe('agent execution telemetry', () => {
 			redacted: true,
 		});
 		expect(JSON.stringify(evalCase)).not.toContain('private-run-identifier');
+	});
+
+	it('preserves tool-call failure scope without asserting a failed overall run', () => {
+		const failedEvent = {
+			...telemetryEvent(),
+			eventType: 'tool-call',
+			toolName: reported('shell', 'harness'),
+			exitCode: reported(128, 'runtime'),
+			resultStatus: reported('failure', 'runtime'),
+		};
+		const evalCase = createRedactedAgentFailureCase(failedEvent, {
+			caseId: 'tool-call-failure-scope',
+			taskSummary: 'A shell subprocess could not start.',
+			failureCategory: 'subprocess-resource-exhaustion',
+			verificationCommand: 'pnpm test',
+			expectedBehavior: 'Keep the tool failure distinct from the overall run outcome.',
+		});
+
+		expect(evalCase).toHaveProperty('sourceEventType', 'tool-call');
+		expect(evalCase).toHaveProperty('overallRunOutcome', 'unknown');
 	});
 
 	it('rejects credentials and personal paths in an exported failure case', () => {
@@ -624,7 +653,8 @@ describe('agent execution telemetry', () => {
 			'LiteLLM to Bedrock',
 			'ai-memory MCP in this environment',
 			'183 days',
-			'no shareable historical failure was supplied',
+			'identified a candidate from a local Copilot CLI session',
+			'historical replay',
 		]) {
 			expect(documentation).toContain(item);
 		}
