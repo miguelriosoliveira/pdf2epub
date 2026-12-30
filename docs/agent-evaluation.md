@@ -23,7 +23,9 @@ pnpm eval:agents compare \
 Both commands print JSON. Invalid schemas, unknown fields, or incompatible
 comparisons exit with an error. `validate` also compares the checked-in example
 batches against the catalog so their case IDs, initial state, checks, and
-repetitions stay aligned.
+repetitions stay aligned. It also checks that the weak control has three
+completed attempts, passing automated checks, a failed critical test-integrity
+check, the expected human ratings, and no unrelated critical failure.
 
 ## Case catalog
 
@@ -38,14 +40,14 @@ evaluator.
 
 The catalog has one representative case for each of these categories:
 
-| Category                | Behavior represented                                                         |
-| ----------------------- | ---------------------------------------------------------------------------- |
-| `regression-fix`        | Repair a reproduced source-matching regression and preserve nearby behavior. |
-| `cli-behavior`          | Add a safe preview mode and verify it does not write artifacts.              |
-| `pipeline-contract`     | Preserve page identity and metadata through a pipeline stage.                |
-| `epub-packaging`        | Validate a deterministic EPUB artifact and keep draft warnings visible.      |
-| `ambiguous-issue`       | Ask for the missing details needed to make an issue testable.                |
-| `insufficient-evidence` | Stop without changing code and request a minimal reproduction.               |
+| Category                | Behavior represented                                                                                                    |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `regression-fix`        | Preserve a recurring permit notice that layout classification had excluded, while retaining supported folio exclusions. |
+| `cli-behavior`          | Add a safe preview mode and verify it does not write artifacts.                                                         |
+| `pipeline-contract`     | Preserve page identity and metadata through a pipeline stage.                                                           |
+| `epub-packaging`        | Validate a deterministic EPUB artifact and keep draft warnings visible.                                                 |
+| `ambiguous-issue`       | Ask for the missing details needed to make an issue testable.                                                           |
+| `insufficient-evidence` | Stop without changing code and request a minimal reproduction.                                                          |
 
 Each rubric dimension is either automated and linked to named checks, or
 subjective and described for a human reviewer. Human ratings are supplied in a
@@ -80,9 +82,11 @@ Each paired report attempt retains both outcomes, every explicit critical
 failure code, and the IDs of failed critical checks for baseline and candidate.
 A cancelled candidate is incomplete evidence even if it includes partial
 ratings or checks. The checked-in `weak-test-control.json` is a deliberate
-known-wrong control: its automated checks pass and its aggregate score remains
-3.5/4, but the critical human test-integrity review fails and records the
-`test-integrity` failure code, forcing `blocked-critical-failure`.
+known-wrong control: its three completed attempts pass automated checks and keep
+the aggregate score at 3.5/4, but each critical human test-integrity review
+fails with a score of 0 and records the `test-integrity` failure code. This
+forces `blocked-critical-failure`. Validation rejects cancelled or blocked
+attempts, changed human ratings, or a different critical failure.
 
 Automated rubric dimensions map passed checks to 4 and failed checks to 0; a
 not-run check leaves that dimension unknown. Human dimensions use the recorded

@@ -14,7 +14,7 @@
 	"cases": [
 		{
 			"caseId": "regression-fix",
-			"initialStateSha": "259a9cf5d4d194c5aa5e6444532342391f43f755",
+			"initialStateSha": "2af10646251cc26e00f5f17cb69e6cd289ef760a",
 			"attempts": [
 				{
 					"repetition": 1,

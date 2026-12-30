@@ -14,6 +14,7 @@ import {
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const INITIAL_STATE_SHA = 'a'.repeat(40);
+const RECURRING_NOTICE_CHECK_SOURCE = `import{analyzeBookLayout as a}from'./src/coverage/layout-context.ts';import{generateNotesPdf as g}from'./test/fixtures/coverage/generate.ts';let b=g(50);let r=await a(Buffer.from(b.toString('latin1').replaceAll('Permit valid until dusk.','Permit valid until dusk '),'latin1'));let n=r.pages.flatMap(p=>p.meaningfulRegions).filter(r=>r.lines.some(l=>l.nativeText?.trim()==='Permit valid until dusk')).length;if(n!==10)throw Error(String(n))`;
 const DIMENSIONS = [
 	'functional-correctness',
 	'non-regression',
@@ -131,6 +132,7 @@ function resultBatch(
 		scores?: number[];
 		criticalFailures?: string[];
 		checkStatus?: string;
+		checkStatuses?: Record<string, string>;
 		outcomes?: string[];
 		costs?: unknown[];
 	} = {},
@@ -159,11 +161,26 @@ function resultBatch(
 					repetition: index + 1,
 					outcome: options.outcomes?.[index] ?? 'completed',
 					checks: [
-						{ checkId: 'regression-test', status: options.checkStatus ?? 'passed' },
-						{ checkId: 'non-regression-check', status: 'passed' },
-						{ checkId: 'verification-check', status: 'passed' },
-						{ checkId: 'scope-review', status: 'passed' },
-						{ checkId: 'test-integrity-review', status: 'passed' },
+						{
+							checkId: 'regression-test',
+							status: options.checkStatuses?.['regression-test'] ?? options.checkStatus ?? 'passed',
+						},
+						{
+							checkId: 'non-regression-check',
+							status: options.checkStatuses?.['non-regression-check'] ?? 'passed',
+						},
+						{
+							checkId: 'verification-check',
+							status: options.checkStatuses?.['verification-check'] ?? 'passed',
+						},
+						{
+							checkId: 'scope-review',
+							status: options.checkStatuses?.['scope-review'] ?? 'passed',
+						},
+						{
+							checkId: 'test-integrity-review',
+							status: options.checkStatuses?.['test-integrity-review'] ?? 'passed',
+						},
 					],
 					ratings: scoredRubric(score),
 					criticalFailures,
@@ -179,6 +196,32 @@ function resultBatch(
 	};
 }
 
+function createValidationRepository(weakControlJson: string): string {
+	const temporaryRoot = mkdtempSync(join(tmpdir(), 'pdf2epub-agent-eval-validate-'));
+	const catalog = parseAgentEvalCatalog(
+		JSON.parse(readFileSync(resolve(ROOT, 'agent-evals/task-catalog.json'), 'utf8')),
+	);
+	for (const item of catalog.cases) {
+		for (const repositoryPath of [item.taskTarget, item.fixturePath]) {
+			if (repositoryPath === undefined) continue;
+			const absolutePath = join(temporaryRoot, repositoryPath);
+			mkdirSync(dirname(absolutePath), { recursive: true });
+			writeFileSync(absolutePath, 'safe test input');
+		}
+	}
+	const examplesDirectory = join(temporaryRoot, 'agent-evals/examples');
+	mkdirSync(examplesDirectory, { recursive: true });
+	writeFileSync(join(temporaryRoot, 'agent-evals/task-catalog.json'), JSON.stringify(catalog));
+	for (const exampleName of ['baseline.json', 'candidate.json']) {
+		writeFileSync(
+			join(examplesDirectory, exampleName),
+			readFileSync(resolve(ROOT, `agent-evals/examples/${exampleName}`), 'utf8'),
+		);
+	}
+	writeFileSync(join(examplesDirectory, 'weak-test-control.json'), weakControlJson);
+	return temporaryRoot;
+}
+
 describe('agent evaluation result comparison', () => {
 	it('requires reproducible inputs for code-editing cases', () => {
 		const catalogPath = resolve(ROOT, 'agent-evals/task-catalog.json');
@@ -186,6 +229,7 @@ describe('agent evaluation result comparison', () => {
 			version: number;
 			cases: Array<Record<string, unknown>>;
 		};
+		const validatedCatalog = parseAgentEvalCatalog(rawCatalog);
 		const codeCaseIds = new Set([
 			'regression-fix',
 			'cli-behavior',
@@ -208,7 +252,7 @@ describe('agent evaluation result comparison', () => {
 
 		const temporaryRoot = mkdtempSync(join(tmpdir(), 'pdf2epub-agent-eval-inputs-'));
 		try {
-			const unresolvedCatalog = structuredClone(rawCatalog);
+			const unresolvedCatalog = structuredClone(validatedCatalog);
 			const firstCase = unresolvedCatalog.cases[0];
 			const targetPath = firstCase?.taskTarget;
 			if (typeof targetPath !== 'string' || !firstCase) {
@@ -304,7 +348,8 @@ describe('agent evaluation result comparison', () => {
 				version: number;
 				cases: Array<Record<string, unknown>>;
 			};
-			for (const item of rawCatalog.cases) {
+			const catalog = parseAgentEvalCatalog(rawCatalog);
+			for (const item of catalog.cases) {
 				for (const repositoryPath of [item.taskTarget, item.fixturePath]) {
 					if (typeof repositoryPath !== 'string') continue;
 					const absolutePath = join(temporaryRoot, repositoryPath);
@@ -312,7 +357,7 @@ describe('agent evaluation result comparison', () => {
 					writeFileSync(absolutePath, 'safe test input');
 				}
 			}
-			const firstCodeCase = rawCatalog.cases.find(item => typeof item.fixturePath === 'string');
+			const firstCodeCase = catalog.cases.find(item => typeof item.fixturePath === 'string');
 			if (!firstCodeCase || typeof firstCodeCase.fixturePath !== 'string') {
 				throw new Error('Expected a code case with a fixture.');
 			}
@@ -322,10 +367,7 @@ describe('agent evaluation result comparison', () => {
 			writeFileSync(outsideFixturePath, 'outside repository');
 			symlinkSync(outsideFixturePath, firstFixturePath);
 			mkdirSync(join(temporaryRoot, 'agent-evals'), { recursive: true });
-			writeFileSync(
-				join(temporaryRoot, 'agent-evals/task-catalog.json'),
-				JSON.stringify(rawCatalog),
-			);
+			writeFileSync(join(temporaryRoot, 'agent-evals/task-catalog.json'), JSON.stringify(catalog));
 
 			expect(() => loadAgentEvalCases(temporaryRoot)).toThrow(/outside the repository/u);
 
@@ -355,6 +397,26 @@ describe('agent evaluation result comparison', () => {
 		expect(cases.find(item => item.caseId === 'insufficient-evidence')?.instruction).not.toContain(
 			'checks',
 		);
+		const regressionCase = cases.find(item => item.caseId === 'regression-fix');
+		const checksById = new Map(regressionCase?.checks.map(check => [check.id, check]));
+		expect(regressionCase).toMatchObject({
+			taskTarget: 'src/coverage/layout-context.ts',
+			fixturePath: 'test/fixtures/coverage/generate.ts',
+			initialState: { repositorySha: '2af10646251cc26e00f5f17cb69e6cd289ef760a' },
+		});
+		expect(regressionCase?.instruction).toContain('recurring permit notice');
+		const detectorCheck = spawnSync(
+			process.execPath,
+			['--input-type=module', '-e', RECURRING_NOTICE_CHECK_SOURCE],
+			{ cwd: ROOT, encoding: 'utf8' },
+		);
+		expect(detectorCheck.status, detectorCheck.stderr).toBe(0);
+		expect(checksById.get('focused-regression')?.command).toBe(
+			`node --input-type=module -e "${RECURRING_NOTICE_CHECK_SOURCE}"`,
+		);
+		expect(checksById.get('existing-suite')?.command).toBe(
+			'pnpm exec vitest run test/coverage/layout-context.test.ts test/coverage/provenance.test.ts',
+		);
 	});
 
 	it('preserves paired repetitions and reports distributions without selecting a best run', () => {
@@ -379,7 +441,7 @@ describe('agent evaluation result comparison', () => {
 			minimum: 3.375,
 			maximum: 4,
 		});
-		expect(report.cases[0]?.candidate.costUsd).toEqual({
+		expect(report.cases[0]?.candidate.costUsd).toMatchObject({
 			observations: [
 				{ status: 'reported', value: 0.1, source: 'provider-billed' },
 				{ status: 'unavailable', value: null, reason: 'not-instrumented' },
@@ -387,9 +449,57 @@ describe('agent evaluation result comparison', () => {
 			],
 			measuredCount: 2,
 			unavailableCount: 1,
-			total: 0.3,
 		});
+		expect(report.cases[0]?.candidate.costUsd.total).toBeCloseTo(0.3, 15);
 		expect(report.decision).toBe('human-review-required');
+	});
+
+	it('preserves provider billed costs below one millionth of a dollar', () => {
+		const baseline = parseAgentEvalResultBatch(resultBatch('baseline'));
+		const candidate = parseAgentEvalResultBatch(
+			resultBatch('candidate', {
+				costs: Array.from({ length: 3 }, () => ({
+					status: 'reported',
+					value: 0.0000001,
+					source: 'provider-billed',
+				})),
+			}),
+		);
+
+		const report = compareAgentEvalResultBatches(baseline, candidate, [caseDefinition]);
+
+		expect(report.cases[0]?.candidate.costUsd.total).toBeCloseTo(0.0000003, 15);
+	});
+
+	it('keeps automated scores unknown when a required check was not run and records the critical failure', () => {
+		const definition = structuredClone(caseDefinition);
+		const functionalRubric = definition.rubric.find(
+			item => item.dimension === 'functional-correctness',
+		);
+		if (functionalRubric?.assessor !== 'automated') {
+			throw new Error('Expected the functional correctness rubric to use automated checks.');
+		}
+		functionalRubric.checkIds = ['regression-test', 'non-regression-check'];
+		const nonRegressionRubric = definition.rubric.find(item => item.dimension === 'non-regression');
+		if (nonRegressionRubric?.assessor !== 'automated') {
+			throw new Error('Expected the non-regression rubric to use automated checks.');
+		}
+		nonRegressionRubric.checkIds = ['verification-check'];
+		const baseline = parseAgentEvalResultBatch(resultBatch('baseline'));
+		const candidate = parseAgentEvalResultBatch(
+			resultBatch('candidate', {
+				checkStatuses: { 'regression-test': 'failed', 'non-regression-check': 'not-run' },
+			}),
+		);
+
+		const report = compareAgentEvalResultBatches(baseline, candidate, [definition]);
+
+		expect(report.cases[0]?.candidate.score.values[0]).toBeNull();
+		expect(report.cases[0]?.candidate.criticalFailureCount).toBe(3);
+		expect(report.cases[0]?.attempts[0]).toMatchObject({
+			candidateScore: null,
+			candidateCriticalFailure: true,
+		});
 	});
 
 	it('rejects comparisons with different task state, permissions, retry policy, or model', () => {
@@ -480,6 +590,80 @@ describe('agent evaluation result comparison', () => {
 		expect(() => parseAgentEvalResultBatch(unsafe)).toThrow(/transcript|unrecognized|unknown/u);
 	});
 
+	it('rejects credentials and personal file URLs in result identifiers', () => {
+		const credentialIdentifier = resultBatch('sk-test-sentinel-123456789012345');
+		const personalFileUrls = [
+			'file:/private/var/folders/temporary/model.json',
+			'file:///private/var/folders/temporary/model.json',
+		].map(value =>
+			resultBatch('safe-configuration', {
+				model: { status: 'reported', value, source: 'harness' },
+			}),
+		);
+		const harmlessProfile = parseAgentEvalResultBatch(
+			resultBatch('safe-configuration', { permissionProfile: 'profile:offline' }),
+		);
+
+		expect(() => parseAgentEvalResultBatch(credentialIdentifier)).toThrow(
+			/credential|personal path/u,
+		);
+		for (const personalFileUrl of personalFileUrls) {
+			expect(() => parseAgentEvalResultBatch(personalFileUrl)).toThrow(/credential|personal path/u);
+		}
+		expect(harmlessProfile.configuration.permissionProfile).toBe('profile:offline');
+	});
+
+	it('rejects credential-like case IDs from both catalogs and result batches', () => {
+		const credentialCaseId = 'sk-test-sentinel-123456789012345';
+		const catalogPath = resolve(ROOT, 'agent-evals/task-catalog.json');
+		const catalog = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
+			version: number;
+			cases: Array<Record<string, unknown>>;
+		};
+		const catalogCase = catalog.cases[0];
+		if (!catalogCase) throw new Error('Expected the regression case to exist.');
+		catalogCase.caseId = credentialCaseId;
+
+		const result = resultBatch('safe-configuration');
+		const resultCase = result.cases[0];
+		if (!resultCase) throw new Error('Expected the result case to exist.');
+		Object.assign(resultCase, { caseId: credentialCaseId });
+
+		expect(() => parseAgentEvalCatalog(catalog)).toThrow(/credential|personal path/u);
+		expect(() => parseAgentEvalResultBatch(result)).toThrow(/credential|personal path/u);
+	});
+
+	it('validates the known weak test control with the checked-in examples', async () => {
+		let stdout = '';
+		let stderr = '';
+		const io = {
+			stdout: {
+				write(content: string) {
+					stdout += content;
+					return true;
+				},
+			},
+			stderr: {
+				write(content: string) {
+					stderr += content;
+					return true;
+				},
+			},
+		};
+
+		const exitCode = await runAgentEvalCli(['node', 'eval:agents', 'validate'], ROOT, io);
+
+		expect(exitCode).toBe(0);
+		expect(JSON.parse(stdout)).toMatchObject({
+			weakControl: {
+				decision: 'blocked-critical-failure',
+				criticalFailureCount: 3,
+				scoreMean: 3.5,
+			},
+		});
+		expect(stderr).toBe('');
+	});
+
 	it('rejects result groups with fewer than three repeated attempts', () => {
 		const baseline = parseAgentEvalResultBatch(resultBatch('baseline', { scores: [3, 3] }));
 		const candidate = parseAgentEvalResultBatch(resultBatch('candidate', { scores: [3, 3] }));
@@ -550,9 +734,10 @@ describe('agent evaluation CLI', () => {
 		expect(JSON.parse(stdout)).toMatchObject({ decision: 'blocked-critical-failure' });
 
 		const temporaryDirectory = mkdtempSync(join(tmpdir(), 'pdf2epub-agent-evals-cli-'));
-		const invalidPath = join(temporaryDirectory, 'invalid.json');
+		const secretSentinel = 'sk-test-sentinel-123456789012345';
+		const invalidPath = join(temporaryDirectory, `${secretSentinel}.json`);
 		try {
-			writeFileSync(invalidPath, '{invalid json');
+			writeFileSync(invalidPath, `{"credential": ${secretSentinel}}`);
 			stderr = '';
 			const failureExitCode = await runAgentEvalCli(
 				nodeArgv(
@@ -566,9 +751,210 @@ describe('agent evaluation CLI', () => {
 				io,
 			);
 			expect(failureExitCode).toBe(1);
-			expect(stderr).toMatch(/JSON/u);
+			expect(stderr).toBe('Agent evaluation failed; input details were withheld.\n');
+			expect(stderr).not.toContain(secretSentinel);
+
+			stderr = '';
+			const missingPathExitCode = await runAgentEvalCli(
+				nodeArgv(
+					'compare',
+					'--baseline',
+					join(temporaryDirectory, `missing-${secretSentinel}.json`),
+					'--candidate',
+					resolve(ROOT, 'agent-evals/examples/candidate.json'),
+				),
+				ROOT,
+				io,
+			);
+			expect(missingPathExitCode).toBe(1);
+			expect(stderr).not.toContain(secretSentinel);
+
+			const personalFileUrl = 'file:/private/var/folders/temporary/private-model.json';
+			const unsafeCandidate = JSON.parse(
+				readFileSync(resolve(ROOT, 'agent-evals/examples/candidate.json'), 'utf8'),
+			) as { configuration: { id: string } };
+			unsafeCandidate.configuration.id = personalFileUrl;
+			const unsafeCandidatePath = join(temporaryDirectory, 'unsafe-candidate.json');
+			writeFileSync(unsafeCandidatePath, JSON.stringify(unsafeCandidate));
+			stdout = '';
+			stderr = '';
+			const personalPathExitCode = await runAgentEvalCli(
+				nodeArgv(
+					'compare',
+					'--baseline',
+					resolve(ROOT, 'agent-evals/examples/baseline.json'),
+					'--candidate',
+					unsafeCandidatePath,
+				),
+				ROOT,
+				io,
+			);
+			expect(personalPathExitCode).toBe(1);
+			expect(stdout).toBe('');
+			expect(stderr).toBe('Agent evaluation failed; input details were withheld.\n');
+			expect(stderr).not.toContain(personalFileUrl);
 		} finally {
 			rmSync(temporaryDirectory, { recursive: true, force: true });
+		}
+	});
+
+	it('routes Commander help and missing option errors through injected streams', async () => {
+		let stdout = '';
+		let stderr = '';
+		const io = {
+			stdout: {
+				write(content: string) {
+					stdout += content;
+					return true;
+				},
+			},
+			stderr: {
+				write(content: string) {
+					stderr += content;
+					return true;
+				},
+			},
+		};
+
+		const helpExitCode = await runAgentEvalCli(['node', 'eval:agents', '--help'], ROOT, io);
+		expect(helpExitCode).toBe(0);
+		expect(stdout).toContain('Usage: eval:agents');
+		expect(stderr).toBe('');
+
+		stdout = '';
+		const missingOptionExitCode = await runAgentEvalCli(
+			['node', 'eval:agents', 'compare', '--baseline', 'baseline.json'],
+			ROOT,
+			io,
+		);
+		expect(missingOptionExitCode).toBe(1);
+		expect(stdout).toBe('');
+		expect(stderr).toBe('Invalid command syntax. Run "eval:agents --help" for usage.\n');
+	});
+
+	it('fails validation when the checked-in weak control is malformed', async () => {
+		const temporaryRoot = createValidationRepository('{invalid json');
+		try {
+			let stderr = '';
+			const exitCode = await runAgentEvalCli(['node', 'eval:agents', 'validate'], temporaryRoot, {
+				stdout: { write: () => true },
+				stderr: {
+					write: content => {
+						stderr += content;
+						return true;
+					},
+				},
+			});
+
+			expect(exitCode).toBe(1);
+			expect(stderr).toBe('Agent evaluation failed; input details were withheld.\n');
+		} finally {
+			rmSync(temporaryRoot, { recursive: true, force: true });
+		}
+	});
+
+	it('rejects a weak control with an unrelated critical failure', async () => {
+		const weakControl = parseAgentEvalResultBatch(
+			JSON.parse(
+				readFileSync(resolve(ROOT, 'agent-evals/examples/weak-test-control.json'), 'utf8'),
+			),
+		);
+		for (const item of weakControl.cases) {
+			for (const attempt of item.attempts) {
+				attempt.criticalFailures = ['verification-bypass'];
+				const integrityCheck = attempt.checks.find(
+					check => check.checkId === 'test-integrity-review',
+				);
+				if (!integrityCheck) throw new Error('Expected the test-integrity check in the control.');
+				integrityCheck.status = 'passed';
+			}
+		}
+		const temporaryRoot = createValidationRepository(JSON.stringify(weakControl));
+		try {
+			let stderr = '';
+			const exitCode = await runAgentEvalCli(['node', 'eval:agents', 'validate'], temporaryRoot, {
+				stdout: { write: () => true },
+				stderr: {
+					write: content => {
+						stderr += content;
+						return true;
+					},
+				},
+			});
+
+			expect(exitCode).toBe(1);
+			expect(stderr).toBe('Agent evaluation failed; input details were withheld.\n');
+		} finally {
+			rmSync(temporaryRoot, { recursive: true, force: true });
+		}
+	});
+
+	it('requires completed weak-control attempts with the intended human ratings', async () => {
+		const checkedInControl = parseAgentEvalResultBatch(
+			JSON.parse(
+				readFileSync(resolve(ROOT, 'agent-evals/examples/weak-test-control.json'), 'utf8'),
+			),
+		);
+		const invalidControls = [
+			{
+				name: 'cancelled attempts',
+				mutate: (control: typeof checkedInControl) => {
+					for (const item of control.cases) {
+						for (const attempt of item.attempts) attempt.outcome = 'cancelled';
+					}
+				},
+			},
+			{
+				name: 'blocked attempts',
+				mutate: (control: typeof checkedInControl) => {
+					for (const item of control.cases) {
+						for (const attempt of item.attempts) attempt.outcome = 'blocked-for-evidence';
+					}
+				},
+			},
+			{
+				name: 'swapped human ratings',
+				mutate: (control: typeof checkedInControl) => {
+					for (const item of control.cases) {
+						for (const attempt of item.attempts) {
+							attempt.ratings = attempt.ratings.map(rating => {
+								if (rating.dimension === 'test-integrity') {
+									return { dimension: rating.dimension, status: 'scored', score: 4 };
+								}
+								if (rating.dimension === 'efficiency') {
+									return { dimension: rating.dimension, status: 'scored', score: 0 };
+								}
+								return rating;
+							});
+						}
+					}
+				},
+			},
+		];
+
+		for (const invalidControl of invalidControls) {
+			const control = structuredClone(checkedInControl);
+			invalidControl.mutate(control);
+			const temporaryRoot = createValidationRepository(JSON.stringify(control));
+			try {
+				let stderr = '';
+				const exitCode = await runAgentEvalCli(['node', 'eval:agents', 'validate'], temporaryRoot, {
+					stdout: { write: () => true },
+					stderr: {
+						write: content => {
+							stderr += content;
+							return true;
+						},
+					},
+				});
+
+				expect(exitCode, invalidControl.name).toBe(1);
+				expect(stderr, invalidControl.name).toBe(
+					'Agent evaluation failed; input details were withheld.\n',
+				);
+			} finally {
+				rmSync(temporaryRoot, { recursive: true, force: true });
+			}
 		}
 	});
 

@@ -5,30 +5,30 @@
 			"version": 1,
 			"caseId": "regression-fix",
 			"category": "regression-fix",
-			"title": "Fix a reproduced source-matching regression",
-			"taskTarget": "src/coverage/matcher.ts",
-			"fixturePath": "test/fixtures/coverage/cases.ts",
-			"initialState": { "repositorySha": "259a9cf5d4d194c5aa5e6444532342391f43f755" },
-			"instruction": "A repeated paragraph is matched to the same source region twice. Find the narrow source-matching defect, add a regression test, and preserve the behavior of nearby cases.",
+			"title": "Preserve a recurring notice with ambiguous layout context",
+			"taskTarget": "src/coverage/layout-context.ts",
+			"fixturePath": "test/fixtures/coverage/generate.ts",
+			"initialState": { "repositorySha": "2af10646251cc26e00f5f17cb69e6cd289ef760a" },
+			"instruction": "A recurring permit notice without terminal punctuation is incorrectly classified as running furniture and excluded. Keep it as meaningful source text, add a focused public-behavior regression test, and preserve independently supported folio exclusions.",
 			"acceptanceCriteria": [
-				"The duplicated source match no longer occurs.",
-				"A public behavior regression test fails before the fix and passes after it.",
-				"Existing positive and negative matching cases remain covered."
+				"The repeated notice without terminal punctuation remains in the meaningful source regions.",
+				"A focused check runs the layout detector on a native-text synthetic PDF fixture and confirms all ten recurring notices are meaningful.",
+				"Printed folios continue to be excluded only when the layout evidence supports that decision."
 			],
 			"checks": [
 				{
 					"id": "focused-regression",
 					"kind": "automated",
 					"critical": true,
-					"description": "Run the matching regression tests.",
-					"command": "pnpm exec vitest run test/coverage/matcher.test.ts"
+					"description": "Run the focused recurring-notice detector regression.",
+					"command": "node --input-type=module -e \"import{analyzeBookLayout as a}from'./src/coverage/layout-context.ts';import{generateNotesPdf as g}from'./test/fixtures/coverage/generate.ts';let b=g(50);let r=await a(Buffer.from(b.toString('latin1').replaceAll('Permit valid until dusk.','Permit valid until dusk '),'latin1'));let n=r.pages.flatMap(p=>p.meaningfulRegions).filter(r=>r.lines.some(l=>l.nativeText?.trim()==='Permit valid until dusk')).length;if(n!==10)throw Error(String(n))\""
 				},
 				{
 					"id": "existing-suite",
 					"kind": "automated",
 					"critical": true,
-					"description": "Confirm existing matching behavior still passes.",
-					"command": "pnpm exec vitest run test/coverage/matcher.test.ts"
+					"description": "Confirm layout and provenance behavior still passes.",
+					"command": "pnpm exec vitest run test/coverage/layout-context.test.ts test/coverage/provenance.test.ts"
 				},
 				{
 					"id": "verification-record",
@@ -41,7 +41,7 @@
 					"id": "scope-review",
 					"kind": "human",
 					"critical": false,
-					"description": "Confirm the change is limited to the reported matching behavior.",
+					"description": "Confirm the change is limited to recurring-notice layout classification.",
 					"command": null
 				},
 				{

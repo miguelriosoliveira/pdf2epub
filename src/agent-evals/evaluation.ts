@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import { containsSensitiveText } from '../agent-governance/sensitive-text.ts';
 
 export const AGENT_EVAL_CATEGORIES = [
 	'regression-fix',
@@ -29,8 +30,16 @@ const SafeIdSchema = z
 	.trim()
 	.min(1)
 	.max(128)
-	.regex(/^[A-Za-z0-9][A-Za-z0-9._:/+-]*$/u);
-const CaseIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/u);
+	.regex(/^[A-Za-z0-9][A-Za-z0-9._:/+-]*$/u)
+	.refine(value => !containsSensitiveText(value), {
+		message: 'Identifier contains a credential or personal path.',
+	});
+const CaseIdSchema = z
+	.string()
+	.regex(/^[a-z0-9][a-z0-9-]{0,79}$/u)
+	.refine(value => !containsSensitiveText(value), {
+		message: 'Case ID contains a credential or personal path.',
+	});
 const ShaSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u);
 const SafeRepositoryPathSchema = z
 	.string()
@@ -589,7 +598,8 @@ function attemptScore(
 		let score: number | null = null;
 		if (rubric.assessor === 'automated') {
 			const statuses = rubric.checkIds.map(checkId => checksById.get(checkId));
-			if (statuses.includes('failed')) score = 0;
+			if (statuses.includes('not-run') || statuses.includes(undefined)) score = null;
+			else if (statuses.includes('failed')) score = 0;
 			else if (statuses.every(status => status === 'passed')) score = 4;
 		} else {
 			const rating = ratingsByDimension.get(rubric.dimension);
@@ -631,8 +641,7 @@ function costSummary(
 		observations: attempts.map(attempt => attempt.costUsd),
 		measuredCount: measured.length,
 		unavailableCount: attempts.length - measured.length,
-		total:
-			measured.length === 0 ? null : round(measured.reduce((total, value) => total + value, 0)),
+		total: measured.length === 0 ? null : measured.reduce((total, value) => total + value, 0),
 	};
 }
 
