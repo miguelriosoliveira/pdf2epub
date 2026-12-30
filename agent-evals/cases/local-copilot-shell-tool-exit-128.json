@@ -1,0 +1,19 @@
+{
+	"version": 1,
+	"caseId": "local-copilot-shell-tool-exit-128",
+	"harness": "GitHub Copilot CLI",
+	"sourceHeadSha": null,
+	"sourceEventType": "tool-call",
+	"sourceEventStatus": "failure",
+	"sourceExitCode": {
+		"status": "reported",
+		"value": 128,
+		"source": "runtime"
+	},
+	"overallRunOutcome": "unknown",
+	"taskSummary": "A local shell tool call returned a nonzero exit code during repository work.",
+	"failureCategory": "shell-tool-failure",
+	"verificationCommand": "pnpm exec vitest run test/agent-governance/telemetry.test.ts -t \"replays a redacted shell tool failure through the telemetry CLI\"",
+	"expectedBehavior": "Preserve the failed tool-call status and exit code; keep the overall run outcome unknown without a run-level event.",
+	"redacted": true
+}

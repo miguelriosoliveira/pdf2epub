@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
 	chmodSync,
 	mkdirSync,
@@ -441,7 +441,7 @@ describe('agent execution telemetry', () => {
 		expect(exported).not.toContain('prompt');
 	});
 
-	it('exports a redacted local subprocess resource exhaustion failure case', () => {
+	it('exports a redacted local shell tool failure case', () => {
 		const failedEvent = {
 			...telemetryEvent(),
 			sessionId: unavailable('The native session identifier was not exported.'),
@@ -462,34 +462,89 @@ describe('agent execution telemetry', () => {
 			exitCode: reported(128, 'runtime'),
 			resultStatus: reported('failure', 'runtime'),
 		};
+		const expectedCase = JSON.parse(
+			readFileSync(
+				join(import.meta.dirname, '../../agent-evals/cases/local-copilot-shell-tool-exit-128.json'),
+				'utf8',
+			),
+		);
 		const evalCase = createRedactedAgentFailureCase(failedEvent, {
-			caseId: 'local-copilot-subprocess-resource-exhaustion',
-			taskSummary: 'A local agent could not start a shell subprocess during repository work.',
-			failureCategory: 'subprocess-resource-exhaustion',
-			verificationCommand:
-				'pnpm exec vitest run test/agent-governance/telemetry.test.ts -t "exports a redacted local subprocess resource exhaustion failure case"',
-			expectedBehavior:
-				'Export a minimal failure case without source run identifiers or raw process output.',
+			caseId: expectedCase.caseId,
+			taskSummary: expectedCase.taskSummary,
+			failureCategory: expectedCase.failureCategory,
+			verificationCommand: expectedCase.verificationCommand,
+			expectedBehavior: expectedCase.expectedBehavior,
 		});
 
-		expect(evalCase).toEqual({
-			version: 1,
-			caseId: 'local-copilot-subprocess-resource-exhaustion',
-			harness: 'GitHub Copilot CLI',
-			sourceHeadSha: null,
-			sourceEventType: 'tool-call',
-			sourceEventStatus: 'failure',
-			sourceExitCode: reported(128, 'runtime'),
-			overallRunOutcome: 'unknown',
-			taskSummary: 'A local agent could not start a shell subprocess during repository work.',
-			failureCategory: 'subprocess-resource-exhaustion',
-			verificationCommand:
-				'pnpm exec vitest run test/agent-governance/telemetry.test.ts -t "exports a redacted local subprocess resource exhaustion failure case"',
-			expectedBehavior:
-				'Export a minimal failure case without source run identifiers or raw process output.',
-			redacted: true,
-		});
+		expect(evalCase).toEqual(expectedCase);
 		expect(JSON.stringify(evalCase)).not.toContain('private-run-identifier');
+	});
+
+	it('replays a redacted shell tool failure through the telemetry CLI', () => {
+		const controlledProcess = spawnSync(process.execPath, ['--eval', 'process.exit(128)'], {
+			stdio: 'ignore',
+		});
+		if (controlledProcess.error || controlledProcess.status !== 128) {
+			throw new Error('The controlled child process did not return exit code 128.');
+		}
+		mkdirSync(storeDirectory, { mode: 0o700 });
+
+		const expectedCase = JSON.parse(
+			readFileSync(
+				join(import.meta.dirname, '../../agent-evals/cases/local-copilot-shell-tool-exit-128.json'),
+				'utf8',
+			),
+		);
+		const sourceEvent = {
+			...telemetryEvent(),
+			eventId: 'private-source-event',
+			sessionId: reported('private-source-session', 'harness'),
+			runId: reported('private-source-run', 'harness'),
+			harness: {
+				...telemetryEvent().harness,
+				name: 'GitHub Copilot CLI',
+				environment: 'local',
+				accountScope: 'unknown',
+			},
+			headSha: unavailable('The controlled subprocess replay has no source commit.'),
+			eventType: 'tool-call',
+			toolName: reported('shell', 'harness'),
+			exitCode: reported(controlledProcess.status, 'runtime'),
+			resultStatus: reported('failure', 'runtime'),
+		};
+		const telemetryCli = join(import.meta.dirname, '../../scripts/agent-telemetry.ts');
+		const cliOptions = ['--store-dir', storeDirectory, '--repository-root', repositoryRoot];
+
+		execFileSync(process.execPath, [telemetryCli, 'record', ...cliOptions], {
+			input: JSON.stringify(sourceEvent),
+			encoding: 'utf8',
+		});
+		const exportedCase = execFileSync(
+			process.execPath,
+			[
+				telemetryCli,
+				'export-failure',
+				...cliOptions,
+				'--event-id',
+				sourceEvent.eventId,
+				'--case-id',
+				expectedCase.caseId,
+				'--task-summary',
+				expectedCase.taskSummary,
+				'--failure-category',
+				expectedCase.failureCategory,
+				'--verification-command',
+				expectedCase.verificationCommand,
+				'--expected-behavior',
+				expectedCase.expectedBehavior,
+			],
+			{ encoding: 'utf8' },
+		);
+
+		expect(JSON.parse(exportedCase)).toEqual(expectedCase);
+		expect(exportedCase).not.toContain('private-source-event');
+		expect(exportedCase).not.toContain('private-source-session');
+		expect(exportedCase).not.toContain('private-source-run');
 	});
 
 	it('preserves tool-call failure scope without asserting a failed overall run', () => {
@@ -711,8 +766,11 @@ describe('agent execution telemetry', () => {
 			'183 days',
 			'only active maintainer',
 			'identified a candidate from a local Copilot CLI session',
+			'agent-evals/cases/local-copilot-shell-tool-exit-128.json',
+			'controlled CLI replay',
 			'unavailable exit codes',
-			'historical replay',
+			'The #64 exportable-case criterion is verified.',
+			'The exact historical cause is',
 		]) {
 			expect(documentation).toContain(item);
 		}
