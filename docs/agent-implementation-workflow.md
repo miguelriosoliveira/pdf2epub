@@ -194,7 +194,8 @@ When a maintainer wants progress visibility, push a draft PR once the first
 coherent slice is ready, even if review and quality gates are still running.
 Mark the PR as draft, identify every pending check and known gap in its body,
 and do not present it as ready to merge. Before a later push with implementation
-changes, run `pnpm test:cov` and then the project-local `pnpm sonar:scan`.
+changes, run `pnpm test:cov` and then the project-local `pnpm sonar:scan`. Apply
+the same checks before the first push that marks a draft PR ready for review.
 Require Sonar to report no new issues, or record the specific accepted
 exception.
 
