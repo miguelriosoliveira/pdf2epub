@@ -546,6 +546,25 @@ describe('agent execution telemetry', () => {
 		).toThrow('credential, email address, or personal path');
 	});
 
+	it('rejects home-directory shorthand in exported failure text', () => {
+		const failedEvent = {
+			...telemetryEvent(),
+			resultStatus: reported('failure', 'harness'),
+		};
+
+		for (const privatePath of ['~/.ssh/id_ed25519', '~maintainer/.ssh/id_ed25519']) {
+			expect(() =>
+				createRedactedAgentFailureCase(failedEvent, {
+					caseId: 'home-shorthand-rejected',
+					taskSummary: `Could not read ${privatePath} after the tool failure.`,
+					failureCategory: 'test-failure',
+					verificationCommand: 'pnpm test',
+					expectedBehavior: 'The case should not retain a private filesystem path.',
+				}),
+			).toThrow('credential, email address, or personal path');
+		}
+	});
+
 	it('redacts session identifiers from unavailable source exit-code reasons', () => {
 		const sourceSessionId = 'private-session-id';
 		const failedEvent = {
