@@ -485,7 +485,9 @@ function containsSensitiveText(value: string): boolean {
 }
 
 function containsEmailAddress(value: string): boolean {
-	return /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/u.test(value);
+	return /(?:^|[^\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/u.test(
+		value,
+	);
 }
 
 function isWithin(parent: string, candidate: string): boolean {
