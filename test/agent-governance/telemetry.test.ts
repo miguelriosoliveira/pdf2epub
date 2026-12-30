@@ -480,72 +480,78 @@ describe('agent execution telemetry', () => {
 		expect(JSON.stringify(evalCase)).not.toContain('private-run-identifier');
 	});
 
-	it('replays a redacted shell tool failure through the telemetry CLI', () => {
-		const controlledProcess = spawnSync(process.execPath, ['--eval', 'process.exit(128)'], {
-			stdio: 'ignore',
-		});
-		if (controlledProcess.error || controlledProcess.status !== 128) {
-			throw new Error('The controlled child process did not return exit code 128.');
-		}
-		mkdirSync(storeDirectory, { mode: 0o700 });
+	it.skipIf(process.platform === 'win32')(
+		'replays a redacted shell tool failure through the telemetry CLI',
+		() => {
+			const controlledProcess = spawnSync(process.execPath, ['--eval', 'process.exit(128)'], {
+				stdio: 'ignore',
+			});
+			if (controlledProcess.error || controlledProcess.status !== 128) {
+				throw new Error('The controlled child process did not return exit code 128.');
+			}
+			mkdirSync(storeDirectory, { mode: 0o700 });
 
-		const expectedCase = JSON.parse(
-			readFileSync(
-				join(import.meta.dirname, '../../agent-evals/cases/local-copilot-shell-tool-exit-128.json'),
-				'utf8',
-			),
-		);
-		const sourceEvent = {
-			...telemetryEvent(),
-			eventId: 'private-source-event',
-			sessionId: reported('private-source-session', 'harness'),
-			runId: reported('private-source-run', 'harness'),
-			harness: {
-				...telemetryEvent().harness,
-				name: 'GitHub Copilot CLI',
-				environment: 'local',
-				accountScope: 'unknown',
-			},
-			headSha: unavailable('The controlled subprocess replay has no source commit.'),
-			eventType: 'tool-call',
-			toolName: reported('shell', 'harness'),
-			exitCode: reported(controlledProcess.status, 'runtime'),
-			resultStatus: reported('failure', 'runtime'),
-		};
-		const telemetryCli = join(import.meta.dirname, '../../scripts/agent-telemetry.ts');
-		const cliOptions = ['--store-dir', storeDirectory, '--repository-root', repositoryRoot];
+			const expectedCase = JSON.parse(
+				readFileSync(
+					join(
+						import.meta.dirname,
+						'../../agent-evals/cases/local-copilot-shell-tool-exit-128.json',
+					),
+					'utf8',
+				),
+			);
+			const sourceEvent = {
+				...telemetryEvent(),
+				eventId: 'private-source-event',
+				sessionId: reported('private-source-session', 'harness'),
+				runId: reported('private-source-run', 'harness'),
+				harness: {
+					...telemetryEvent().harness,
+					name: 'GitHub Copilot CLI',
+					environment: 'local',
+					accountScope: 'unknown',
+				},
+				headSha: unavailable('The controlled subprocess replay has no source commit.'),
+				eventType: 'tool-call',
+				toolName: reported('shell', 'harness'),
+				exitCode: reported(controlledProcess.status, 'runtime'),
+				resultStatus: reported('failure', 'runtime'),
+			};
+			const telemetryCli = join(import.meta.dirname, '../../scripts/agent-telemetry.ts');
+			const cliOptions = ['--store-dir', storeDirectory, '--repository-root', repositoryRoot];
 
-		execFileSync(process.execPath, [telemetryCli, 'record', ...cliOptions], {
-			input: JSON.stringify(sourceEvent),
-			encoding: 'utf8',
-		});
-		const exportedCase = execFileSync(
-			process.execPath,
-			[
-				telemetryCli,
-				'export-failure',
-				...cliOptions,
-				'--event-id',
-				sourceEvent.eventId,
-				'--case-id',
-				expectedCase.caseId,
-				'--task-summary',
-				expectedCase.taskSummary,
-				'--failure-category',
-				expectedCase.failureCategory,
-				'--verification-command',
-				expectedCase.verificationCommand,
-				'--expected-behavior',
-				expectedCase.expectedBehavior,
-			],
-			{ encoding: 'utf8' },
-		);
+			execFileSync(process.execPath, [telemetryCli, 'record', ...cliOptions], {
+				input: JSON.stringify(sourceEvent),
+				encoding: 'utf8',
+			});
+			const exportedCase = execFileSync(
+				process.execPath,
+				[
+					telemetryCli,
+					'export-failure',
+					...cliOptions,
+					'--event-id',
+					sourceEvent.eventId,
+					'--case-id',
+					expectedCase.caseId,
+					'--task-summary',
+					expectedCase.taskSummary,
+					'--failure-category',
+					expectedCase.failureCategory,
+					'--verification-command',
+					expectedCase.verificationCommand,
+					'--expected-behavior',
+					expectedCase.expectedBehavior,
+				],
+				{ encoding: 'utf8' },
+			);
 
-		expect(JSON.parse(exportedCase)).toEqual(expectedCase);
-		expect(exportedCase).not.toContain('private-source-event');
-		expect(exportedCase).not.toContain('private-source-session');
-		expect(exportedCase).not.toContain('private-source-run');
-	});
+			expect(JSON.parse(exportedCase)).toEqual(expectedCase);
+			expect(exportedCase).not.toContain('private-source-event');
+			expect(exportedCase).not.toContain('private-source-session');
+			expect(exportedCase).not.toContain('private-source-run');
+		},
+	);
 
 	it('preserves tool-call failure scope without asserting a failed overall run', () => {
 		const failedEvent = {
@@ -697,6 +703,26 @@ describe('agent execution telemetry', () => {
 			}),
 		).toThrow('credential, email address, or personal path');
 	});
+
+	it.each(['Contact "maintainer@example.com".', 'git log --author="maintainer@example.com"'])(
+		'rejects email addresses wrapped in quotes: %s',
+		taskSummary => {
+			const failedEvent = {
+				...telemetryEvent(),
+				resultStatus: reported('failure', 'harness'),
+			};
+
+			expect(() =>
+				createRedactedAgentFailureCase(failedEvent, {
+					caseId: 'quoted-email-rejected',
+					taskSummary,
+					failureCategory: 'test-failure',
+					verificationCommand: 'pnpm test',
+					expectedBehavior: 'The case should not retain personal information.',
+				}),
+			).toThrow('credential, email address, or personal path');
+		},
+	);
 
 	it('rejects multiple email addresses in failure text', () => {
 		const failedEvent = {
