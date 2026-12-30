@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import {
 	closeSync,
 	constants,
 	fstatSync,
 	fsyncSync,
+	linkSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
@@ -266,12 +268,16 @@ export function writeAgentTelemetryEvent(
 	const event = parseAgentTelemetryEvent(inputEvent);
 	const eventsDirectory = ensurePrivateStore(storeDirectory, repositoryRoot);
 	const filePath = join(eventsDirectory, `${event.eventId}.json`);
-	const fileDescriptor = openSync(
-		filePath,
-		constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
-		0o600,
-	);
+	const stagingPath = join(dirname(eventsDirectory), `.telemetry-${randomUUID()}.tmp`);
+	let fileDescriptor: number | undefined;
+	let operationFailed = false;
+	let operationError: unknown;
 	try {
+		fileDescriptor = openSync(
+			stagingPath,
+			constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+			0o600,
+		);
 		writeFileSync(fileDescriptor, `${JSON.stringify(event)}\n`, { encoding: 'utf8' });
 		const fileStat = fstatSync(fileDescriptor);
 		if (!fileStat.isFile() || fileStat.size > MAX_EVENT_BYTES) {
@@ -279,12 +285,35 @@ export function writeAgentTelemetryEvent(
 		}
 		assertPrivateStat(fileStat, 'telemetry event file', 0o400, 0o600);
 		fsyncSync(fileDescriptor);
+		const completedDescriptor = fileDescriptor;
+		fileDescriptor = undefined;
+		closeSync(completedDescriptor);
+		linkSync(stagingPath, filePath);
 	} catch (error) {
-		closeSync(fileDescriptor);
-		unlinkSync(filePath);
-		throw error;
+		operationFailed = true;
+		operationError = error;
 	}
-	closeSync(fileDescriptor);
+
+	let cleanupFailed = false;
+	let cleanupError: unknown;
+	if (fileDescriptor !== undefined) {
+		try {
+			closeSync(fileDescriptor);
+		} catch (error) {
+			cleanupFailed = true;
+			cleanupError = error;
+		}
+	}
+	try {
+		unlinkSync(stagingPath);
+	} catch (error) {
+		if (!isMissingPath(error) && !cleanupFailed) {
+			cleanupFailed = true;
+			cleanupError = error;
+		}
+	}
+	if (operationFailed) throw operationError;
+	if (cleanupFailed) throw cleanupError;
 }
 
 export function readAgentTelemetryEvents(
@@ -355,31 +384,30 @@ function ensurePrivateStore(storeDirectory: string, repositoryRoot: string): str
 		throw new Error('Telemetry store must be a dedicated directory outside the repository.');
 	}
 
-	let storeStat: Stats | undefined;
-	try {
-		storeStat = lstatSync(requestedStore);
-	} catch (error) {
-		if (!isMissingPath(error)) throw error;
-	}
-	if (!storeStat) {
-		mkdirSync(canonicalStore, { mode: 0o700 });
-		storeStat = lstatSync(canonicalStore);
-	}
-	assertPrivateDirectoryStat(storeStat, 'telemetry store');
+	ensurePrivateDirectory(canonicalStore, 'telemetry store');
 
 	const eventsDirectory = join(canonicalStore, 'events');
-	let eventsStat: Stats | undefined;
+	ensurePrivateDirectory(eventsDirectory, 'telemetry event directory');
+	return eventsDirectory;
+}
+
+function ensurePrivateDirectory(directoryPath: string, description: string): Stats {
+	let directoryStat: Stats | undefined;
 	try {
-		eventsStat = lstatSync(eventsDirectory);
+		directoryStat = lstatSync(directoryPath);
 	} catch (error) {
 		if (!isMissingPath(error)) throw error;
 	}
-	if (!eventsStat) {
-		mkdirSync(eventsDirectory, { mode: 0o700 });
-		eventsStat = lstatSync(eventsDirectory);
+	if (!directoryStat) {
+		try {
+			mkdirSync(directoryPath, { mode: 0o700 });
+		} catch (error) {
+			if (!isAlreadyExists(error)) throw error;
+		}
+		directoryStat = lstatSync(directoryPath);
 	}
-	assertPrivateDirectoryStat(eventsStat, 'telemetry event directory');
-	return eventsDirectory;
+	assertPrivateDirectoryStat(directoryStat, description);
+	return directoryStat;
 }
 
 function assertPrivateDirectoryStat(stat: Stats, description: string): void {
@@ -418,7 +446,9 @@ function containsControlCharacters(value: string): boolean {
 const SensitiveTextPatterns = [
 	/AKIA[A-Z0-9]{16}/u,
 	/AIZA[A-Z0-9_-]{35}/u,
-	/(?:SK|GHP|GITHUB_PAT)-[A-Z0-9_-]{16,}/u,
+	/SK-[A-Z0-9_-]{16,}/u,
+	/GHP_[A-Z0-9]{20,}/u,
+	/GITHUB_PAT_[A-Z0-9_]{20,}/u,
 	/BEARER\s+\S+/u,
 	/[A-Z]:\\USERS\\/u,
 ] as const;
@@ -442,10 +472,9 @@ function containsSensitiveText(value: string): boolean {
 }
 
 function containsEmailAddress(value: string): boolean {
-	const atIndex = value.indexOf('@');
-	if (atIndex <= 0 || atIndex !== value.lastIndexOf('@')) return false;
-	const finalDomainDot = value.lastIndexOf('.');
-	return finalDomainDot > atIndex + 1 && value.length - finalDomainDot - 1 >= 2;
+	return /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?)+/u.test(
+		value,
+	);
 }
 
 function isWithin(parent: string, candidate: string): boolean {
@@ -458,4 +487,8 @@ function isWithin(parent: string, candidate: string): boolean {
 
 function isMissingPath(error: unknown): boolean {
 	return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+function isAlreadyExists(error: unknown): boolean {
+	return typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST';
 }
