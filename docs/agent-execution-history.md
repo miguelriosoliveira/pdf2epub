@@ -1,11 +1,12 @@
 # Agent execution history and telemetry
 
 Issue #64 needs a privacy-safe view of selected agent runs, not a second copy of
-their transcripts. This document records the maintainer inventory reported for
+their transcripts. This document records the harness inventory reported for
 the current work and the history and telemetry surfaces verified on 2026-12-29.
-It covers one maintainer's report; it is not a complete organization-wide
-inventory. Hostnames, account identifiers, model prompts, and private service
-addresses are not recorded here.
+On 2026-12-30, the maintainer confirmed they are the only active maintainer
+for this repository. This inventory is repository-scoped and makes no broader
+organization-wide claim. Hostnames, account identifiers, model prompts, and
+private service addresses are not recorded here.
 
 ## Maintainer inventory
 
