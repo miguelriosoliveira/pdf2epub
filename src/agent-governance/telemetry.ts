@@ -12,6 +12,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	statSync,
 	unlinkSync,
 	writeFileSync,
 } from 'node:fs';
@@ -327,7 +328,10 @@ export function readAgentTelemetryEvents(
 			throw new Error(`Unexpected entry in telemetry event directory: ${name}`);
 		}
 		const filePath = join(eventsDirectory, name);
-		const fileDescriptor = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+		const fileDescriptor = openSync(
+			filePath,
+			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
 		try {
 			const fileStat = fstatSync(fileDescriptor);
 			assertPrivateStat(fileStat, `telemetry event file ${name}`, 0o400, 0o600);
@@ -377,9 +381,18 @@ function ensurePrivateStore(storeDirectory: string, repositoryRoot: string): str
 	const requestedStore = resolve(storeDirectory);
 	const storeParent = realpathSync(dirname(requestedStore));
 	const canonicalStore = join(storeParent, basename(requestedStore));
+	const repositoryStat = statSync(canonicalRepositoryRoot);
+	let storeStat: Stats | undefined;
+	try {
+		storeStat = statSync(canonicalStore);
+	} catch (error) {
+		if (!isMissingPath(error)) throw error;
+	}
 	if (
 		isWithin(canonicalRepositoryRoot, canonicalStore) ||
-		isWithin(canonicalStore, canonicalRepositoryRoot)
+		isWithin(canonicalStore, canonicalRepositoryRoot) ||
+		hasAncestorFilesystemIdentity(storeParent, repositoryStat) ||
+		(storeStat !== undefined && hasAncestorFilesystemIdentity(canonicalRepositoryRoot, storeStat))
 	) {
 		throw new Error('Telemetry store must be a dedicated directory outside the repository.');
 	}
@@ -483,6 +496,17 @@ function isWithin(parent: string, candidate: string): boolean {
 		relativePath === '' ||
 		(!relativePath.startsWith(`..${sep}`) && relativePath !== '..' && !isAbsolute(relativePath))
 	);
+}
+
+function hasAncestorFilesystemIdentity(candidatePath: string, targetStat: Stats): boolean {
+	let currentPath = candidatePath;
+	while (true) {
+		const currentStat = statSync(currentPath);
+		if (currentStat.dev === targetStat.dev && currentStat.ino === targetStat.ino) return true;
+		const parentPath = dirname(currentPath);
+		if (parentPath === currentPath) return false;
+		currentPath = parentPath;
+	}
 }
 
 function isMissingPath(error: unknown): boolean {

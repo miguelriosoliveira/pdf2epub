@@ -1,4 +1,6 @@
+import { execFileSync, spawn } from 'node:child_process';
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -9,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -95,6 +98,18 @@ const { parentPort, workerData } = require('node:worker_threads');
 })().catch(error => parentPort.postMessage({ success: false, error: error.message }));
 `;
 
+const caseInsensitiveFileSystem = (() => {
+	try {
+		statSync(fileURLToPath(import.meta.url).toUpperCase());
+		return true;
+	} catch (error) {
+		if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+			return false;
+		}
+		throw error;
+	}
+})();
+
 function writeTelemetryFromWorker(
 	workerData: Record<string, unknown>,
 ): Promise<{ success: boolean; error?: string }> {
@@ -108,6 +123,50 @@ function writeTelemetryFromWorker(
 		worker.once('error', reject);
 		worker.once('exit', code => {
 			if (!receivedMessage) reject(new Error(`Worker exited before a result with code ${code}.`));
+		});
+	});
+}
+
+function readTelemetryFromChild(
+	storeDirectory: string,
+	repositoryRoot: string,
+): Promise<{ status: 'completed' | 'timed-out'; output: string }> {
+	return new Promise((resolve, reject) => {
+		const telemetryUrl = new URL('../../src/agent-governance/telemetry.ts', import.meta.url).href;
+		const script = `
+			const { readAgentTelemetryEvents } = await import(${JSON.stringify(telemetryUrl)});
+			try {
+				readAgentTelemetryEvents(${JSON.stringify(storeDirectory)}, ${JSON.stringify(repositoryRoot)});
+				process.stdout.write('returned');
+			} catch (error) {
+				process.stdout.write('rejected:' + error.message);
+			}
+		`;
+		const child = spawn(process.execPath, ['--eval', script], {
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+		let output = '';
+		let settled = false;
+		const timeout = setTimeout(() => {
+			settled = true;
+			child.kill('SIGKILL');
+			resolve({ status: 'timed-out', output });
+		}, 5000);
+		child.stdout.setEncoding('utf8');
+		child.stdout.on('data', chunk => {
+			output += chunk;
+		});
+		child.once('error', error => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timeout);
+			reject(error);
+		});
+		child.once('close', () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timeout);
+			resolve({ status: 'completed', output });
 		});
 	});
 }
@@ -231,6 +290,19 @@ describe('agent execution telemetry', () => {
 		},
 	);
 
+	it.runIf(process.platform !== 'win32' && caseInsensitiveFileSystem)(
+		'refuses a case-aliased store path inside the repository',
+		() => {
+			const caseAliasedRepositoryRoot = join(temporaryRoot, 'CHECKOUT');
+			const unsafeStore = join(caseAliasedRepositoryRoot, 'private-store');
+
+			expect(() => writeAgentTelemetryEvent(unsafeStore, repositoryRoot, telemetryEvent())).toThrow(
+				'outside the repository',
+			);
+			expect(() => statSync(unsafeStore)).toThrow();
+		},
+	);
+
 	it.skipIf(process.platform === 'win32')(
 		'refuses a symlink as the telemetry store directory',
 		() => {
@@ -309,6 +381,22 @@ describe('agent execution telemetry', () => {
 			).toThrow();
 			expect(readAgentTelemetryEvents(storeDirectory, repositoryRoot)).toEqual([originalEvent]);
 			expect(readdirSync(storeDirectory)).toEqual(['events']);
+		},
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'rejects a FIFO event entry without blocking',
+		async () => {
+			await writeAgentTelemetryEvent(storeDirectory, repositoryRoot, telemetryEvent());
+			const fifoPath = join(storeDirectory, 'events', 'stalled.json');
+			execFileSync('mkfifo', [fifoPath], { stdio: 'ignore' });
+			chmodSync(fifoPath, 0o600);
+
+			const result = await readTelemetryFromChild(storeDirectory, repositoryRoot);
+
+			expect(result).toMatchObject({ status: 'completed' });
+			expect(result.output).toContain('rejected:');
+			expect(result.output).toContain('not a regular file');
 		},
 	);
 
