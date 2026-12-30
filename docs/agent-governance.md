@@ -2,7 +2,9 @@
 
 Este documento descreve os controles executáveis introduzidos para a Etapa 0 do
 [plano de confiança](agent-quality-plan.md). Ele não habilita auto-merge nem
-shadow review.
+substitui o Environment de aprovação humana. O protocolo de shadow review
+prospectivo está em [agent-shadow-review.md](agent-shadow-review.md); seus
+comandos medem e bloqueiam registros, mas não aprovam nem fazem merge de PRs.
 
 ## Política de risco por paths
 

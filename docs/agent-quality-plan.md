@@ -362,6 +362,11 @@ Antes de habilitar merge automático:
 5. pausar o piloto no primeiro defeito escapado, rollback ou bypass de gate e
    reabrir a análise da camada que falhou.
 
+O protocolo operacional prospectivo e seus limites executáveis estão em
+[agent-shadow-review.md](agent-shadow-review.md). O histórico precisa começar
+antes da primeira decisão humana; PRs já decididos não substituem a amostra de
+20.
+
 Classes de risco:
 
 | Classe       | Escopo inicial                                                                                   | Merge humano                         |

@@ -19,6 +19,11 @@ import {
 	parseAgentChangedPaths,
 	parseAgentRiskPolicy,
 } from '../src/agent-governance/policy.ts';
+import {
+	buildShadowPilotReport,
+	evaluateShadowReview,
+	parseShadowReviewRecord,
+} from '../src/agent-governance/shadow-review.ts';
 
 const program = new Command()
 	.name('agent-governance')
@@ -48,6 +53,11 @@ function readPolicyFromRef(ref: string): {
 	const path = AGENT_RISK_POLICY_PATH;
 	const raw = execFileSync('git', ['show', `${ref}:${path}`]);
 	return { path, raw };
+}
+
+function evaluationCatalogShaForRef(ref: string): string {
+	const raw = execFileSync('git', ['show', `${ref}:agent-evals/task-catalog.json`]);
+	return createHash('sha256').update(raw).digest('hex');
 }
 
 async function readWorkingTreeStatus(): Promise<'clean' | 'dirty'> {
@@ -153,6 +163,129 @@ program
 			});
 		} else {
 			process.stdout.write(serialized);
+		}
+	});
+
+program
+	.command('shadow-check')
+	.description('Check one prospective shadow review against current refs and policy')
+	.requiredOption('--record <file>', 'Normalized shadow review record JSON file')
+	.requiredOption('--base <ref>', 'Current PR base ref or commit')
+	.option('--head <ref>', 'Current PR head ref or commit', 'HEAD')
+	.option('--records <file>', 'Existing shadow/pilot records JSON file')
+	.option('--evaluation-evidence <file>', 'Human-reviewed stable agent evaluation evidence JSON')
+	.action(
+		async (options: {
+			record: string;
+			base: string;
+			head: string;
+			records?: string;
+			evaluationEvidence?: string;
+		}) => {
+			const record = parseShadowReviewRecord(
+				JSON.parse(readFileSync(resolve(options.record), 'utf8')),
+			);
+			const current = await currentState(options.base, options.head);
+			const evaluation = evaluateShadowReview(record, {
+				headSha: current.state.headSha,
+				baseSha: current.state.baseSha,
+				policy: current.policy,
+				policySha256: current.state.policySha256,
+				changedPaths: current.changedPaths,
+			});
+			let pilotReport: ReturnType<typeof buildShadowPilotReport> | undefined;
+			const blockers = [...evaluation.blockers];
+			if (record.phase === 'pilot') {
+				if (!options.records) {
+					blockers.push('pilot checks require the current record ledger');
+				} else {
+					const evaluationEvidence = options.evaluationEvidence
+						? JSON.parse(readFileSync(resolve(options.evaluationEvidence), 'utf8'))
+						: undefined;
+					const priorRecords = JSON.parse(readFileSync(resolve(options.records), 'utf8'));
+					if (!Array.isArray(priorRecords)) {
+						throw new Error('Shadow review records file must contain a JSON array');
+					}
+					const priorReport = buildShadowPilotReport(
+						current.policy,
+						current.state.policySha256,
+						priorRecords,
+						evaluationEvidence,
+						evaluationCatalogShaForRef(options.head),
+					);
+					if (!['ready', 'active'].includes(priorReport.pilot.status)) {
+						blockers.push(`pilot is ${priorReport.pilot.status}`);
+					}
+					if (priorReport.pilot.participatingPullRequests >= 10) {
+						blockers.push('pilot already has ten PRs');
+					}
+					if (
+						priorRecords.some(
+							(item: { pullRequest?: number }) => item.pullRequest === record.pullRequest,
+						)
+					) {
+						blockers.push(`PR #${record.pullRequest} is already in the pilot ledger`);
+					}
+					pilotReport = buildShadowPilotReport(
+						current.policy,
+						current.state.policySha256,
+						[...priorRecords, record],
+						evaluationEvidence,
+						evaluationCatalogShaForRef(options.head),
+					);
+					if (pilotReport.pilot.status === 'paused') {
+						blockers.push(...pilotReport.pilot.pauseReasons);
+					}
+				}
+			}
+			const status = blockers.length > 0 ? 'blocked' : evaluation.status;
+			process.stdout.write(
+				`${JSON.stringify(
+					{
+						pullRequest: record.pullRequest,
+						phase: record.phase,
+						status,
+						blockers,
+						falsePositives: evaluation.falsePositives,
+						falseNegatives: evaluation.falseNegatives,
+						criticalMisses: evaluation.criticalMisses,
+						pilot: pilotReport?.pilot,
+					},
+					null,
+					2,
+				)}\n`,
+			);
+			if (status === 'blocked') process.exitCode = 1;
+		},
+	);
+
+program
+	.command('shadow-report')
+	.description('Report shadow evidence and enforce the ten-PR pilot bounds')
+	.requiredOption('--records <file>', 'JSON array of normalized shadow review records')
+	.option('--head <ref>', 'Trusted ref that supplies the current agent policy', 'HEAD')
+	.option('--evaluation-evidence <file>', 'Human-reviewed stable agent evaluation evidence JSON')
+	.action((options: { records: string; head: string; evaluationEvidence?: string }) => {
+		const records = JSON.parse(readFileSync(resolve(options.records), 'utf8'));
+		if (!Array.isArray(records)) {
+			throw new Error('Shadow review records file must contain a JSON array');
+		}
+		const { raw } = readPolicyFromRef(options.head);
+		const policy = parseAgentRiskPolicy(parse(raw.toString('utf8')));
+		const policySha256 = createHash('sha256').update(raw).digest('hex');
+		const evaluationEvidence = options.evaluationEvidence
+			? JSON.parse(readFileSync(resolve(options.evaluationEvidence), 'utf8'))
+			: undefined;
+		const report = buildShadowPilotReport(
+			policy,
+			policySha256,
+			records,
+			evaluationEvidence,
+			evaluationCatalogShaForRef(options.head),
+		);
+		process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+		if (report.pilot.status === 'blocked' || report.pilot.status === 'paused') {
+			process.exitCode = 1;
 		}
 	});
 
