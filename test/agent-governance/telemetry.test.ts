@@ -529,6 +529,43 @@ describe('agent execution telemetry', () => {
 		).toThrow('credential, email address, or personal path');
 	});
 
+	it('rejects Linux root-home paths in exported failure text', () => {
+		const failedEvent = {
+			...telemetryEvent(),
+			resultStatus: reported('failure', 'harness'),
+		};
+
+		expect(() =>
+			createRedactedAgentFailureCase(failedEvent, {
+				caseId: 'root-home-path-rejected',
+				taskSummary: 'Cannot read /root/.ssh/id_ed25519 after the tool failure.',
+				failureCategory: 'test-failure',
+				verificationCommand: 'pnpm test',
+				expectedBehavior: 'The case should not retain a private filesystem path.',
+			}),
+		).toThrow('credential, email address, or personal path');
+	});
+
+	it('redacts session identifiers from unavailable source exit-code reasons', () => {
+		const sourceSessionId = 'private-session-id';
+		const failedEvent = {
+			...telemetryEvent(),
+			sessionId: reported(sourceSessionId, 'harness'),
+			exitCode: unavailable(`No exit code was collected for ${sourceSessionId}.`),
+			resultStatus: reported('failure', 'harness'),
+		};
+		const evalCase = createRedactedAgentFailureCase(failedEvent, {
+			caseId: 'unavailable-exit-code-reason',
+			taskSummary: 'The run failed before a process exit code was available.',
+			failureCategory: 'test-failure',
+			verificationCommand: 'pnpm test',
+			expectedBehavior: 'Preserve failure status while keeping private identifiers out.',
+		});
+
+		expect(evalCase.sourceExitCode).toEqual(unavailable('The source exit code was unavailable.'));
+		expect(JSON.stringify(evalCase)).not.toContain(sourceSessionId);
+	});
+
 	it.each([
 		`ghp_${'A'.repeat(36)}`,
 		`github_pat_${'A'.repeat(40)}`,
@@ -654,6 +691,7 @@ describe('agent execution telemetry', () => {
 			'ai-memory MCP in this environment',
 			'183 days',
 			'identified a candidate from a local Copilot CLI session',
+			'unavailable exit codes',
 			'historical replay',
 		]) {
 			expect(documentation).toContain(item);

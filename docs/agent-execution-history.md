@@ -93,6 +93,8 @@ For failure export, select a stored failed event and supply an abstract task
 summary, failure category, verification command, and expected behavior. The
 export contains only those fields, harness name, source head SHA, source event
 type and status, the source exit-code observation, and an overall run outcome.
+Reported exit codes retain their value and provenance; unavailable exit codes
+use a fixed reason so source identifiers cannot leak through diagnostic text.
 For a `tool-call` failure, the overall run outcome stays `unknown` unless a
 separate run-level event establishes it. The export omits event, session, and
 run IDs. Review the output before placing it in the evaluation suite. Do not
