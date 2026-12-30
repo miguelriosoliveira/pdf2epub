@@ -370,14 +370,15 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 			verificationIncludesBaseline: true,
 			resourceSamplingIntervalMs: 5,
 			runBaseline: async () => {
-				await wait(30);
+				await wait(80);
 			},
 			runOrdinaryChecks: async () => {
-				await wait(31);
+				// With the baseline included, add 20 ms of checks to the same 80 ms workload.
+				await wait(100);
 				return {};
 			},
 			runRecovery: async () => {
-				await wait(30);
+				await wait(60);
 			},
 		});
 

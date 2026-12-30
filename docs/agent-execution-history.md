@@ -67,6 +67,13 @@ unavailable unless its source can measure it. Resource fields cover process
 CPU, peak/resident memory, and active concurrency. Unknown measurements stay
 unavailable.
 
+The focused telemetry test stores and reads a synthetic normalized run event
+for each inventoried harness: Codex through T3, GitHub Copilot, Google
+Antigravity, Cursor, OpenCode, and Pi. These fixtures verify the shared event
+contract and private store path only. They are not native exports and do not
+claim that every harness exposes the same fields. Unreported values, including
+resource use, tokens, and cost, remain `unavailable` in each fixture.
+
 The CLI has no native harness adapter and installs no hooks. It accepts a
 selected JSON event on stdin and requires an explicit absolute store directory
 outside the repository:

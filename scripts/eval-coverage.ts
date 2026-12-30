@@ -69,8 +69,15 @@ function readPackageVersion(): string {
 }
 
 export function collectSourceRevision(root = ROOT): QualificationSourceRevision {
+	const gitEnvironment = Object.fromEntries(
+		Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')),
+	);
 	const runGit = (...args: string[]) =>
-		execFileSync('/usr/bin/git', args, { cwd: root, maxBuffer: 64 * 1024 * 1024 });
+		execFileSync('/usr/bin/git', args, {
+			cwd: root,
+			env: gitEnvironment,
+			maxBuffer: 64 * 1024 * 1024,
+		});
 	const headSha = runGit('rev-parse', 'HEAD').toString('utf8').trim();
 	const status = runGit('status', '--porcelain', '--untracked-files=all').toString('utf8');
 	const trackedDiff = runGit('diff', '--binary', 'HEAD', '--');

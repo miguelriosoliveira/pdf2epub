@@ -34,14 +34,18 @@ const unavailable = (reason: string) => ({
 	reason,
 });
 
-function telemetryEvent(startedAt = '2026-12-29T10:00:00.000Z', eventId = 'event-public-test') {
+function telemetryEvent(
+	startedAt = '2026-12-29T10:00:00.000Z',
+	eventId = 'event-public-test',
+	harnessName = 'Codex/T3',
+) {
 	return {
 		version: 1,
 		eventId,
 		sessionId: reported('session-public-test', 'harness'),
 		runId: reported('run-public-test', 'harness'),
 		harness: {
-			name: 'Codex/T3',
+			name: harnessName,
 			version: unavailable('T3 does not expose the harness build version here.'),
 			environment: 'cloud',
 			accountScope: 'not-applicable',
@@ -79,6 +83,55 @@ function telemetryEvent(startedAt = '2026-12-29T10:00:00.000Z', eventId = 'event
 		costUsd: unavailable('No provider-billed cost was reported.'),
 	};
 }
+
+function syntheticHarnessEvent(harnessName: string, eventId: string) {
+	const unavailableReason = 'No native value is included in this synthetic harness example.';
+	const unknown = () => unavailable(unavailableReason);
+	return {
+		...telemetryEvent('2026-12-30T10:00:00.000Z', eventId, harnessName),
+		sessionId: unknown(),
+		runId: unknown(),
+		harness: {
+			name: harnessName,
+			version: unknown(),
+			environment: 'unknown',
+			accountScope: 'unknown',
+		},
+		provider: unknown(),
+		model: unknown(),
+		promptRevision: unknown(),
+		skillRevision: unknown(),
+		configurationRevision: unknown(),
+		repositorySlug: unknown(),
+		pullRequestNumber: unknown(),
+		headSha: unknown(),
+		baseSha: unknown(),
+		waitDurationMs: unknown(),
+		executionDurationMs: unknown(),
+		retryCount: unknown(),
+		exitCode: unknown(),
+		resultStatus: unknown(),
+		resources: {
+			cpuUserMs: unknown(),
+			cpuSystemMs: unknown(),
+			peakMemoryBytes: unknown(),
+			residentMemoryBytes: unknown(),
+			concurrency: unknown(),
+			subprocessDurationMs: unknown(),
+		},
+		usage: { inputTokens: unknown(), outputTokens: unknown() },
+		costUsd: unknown(),
+	};
+}
+
+const inventoriedHarnessExamples = [
+	{ harnessName: 'Codex through T3', eventId: 'synthetic-codex-t3' },
+	{ harnessName: 'GitHub Copilot', eventId: 'synthetic-github-copilot' },
+	{ harnessName: 'Google Antigravity', eventId: 'synthetic-google-antigravity' },
+	{ harnessName: 'Cursor', eventId: 'synthetic-cursor' },
+	{ harnessName: 'OpenCode', eventId: 'synthetic-opencode' },
+	{ harnessName: 'Pi', eventId: 'synthetic-pi' },
+] as const;
 
 const telemetryWriterWorker = `
 const { parentPort, workerData } = require('node:worker_threads');
@@ -190,6 +243,43 @@ describe('agent execution telemetry', () => {
 	it('accepts a normalized record when unavailable values have reasons', () => {
 		expect(parseAgentTelemetryEvent(telemetryEvent())).toEqual(telemetryEvent());
 	});
+
+	it.skipIf(process.platform === 'win32')(
+		'records and reads a synthetic normalized event for each inventoried harness without inventing telemetry',
+		() => {
+			const events = inventoriedHarnessExamples.map(({ harnessName, eventId }) =>
+				syntheticHarnessEvent(harnessName, eventId),
+			);
+			const telemetryCli = join(import.meta.dirname, '../../scripts/agent-telemetry.ts');
+			const cliOptions = ['--store-dir', storeDirectory, '--repository-root', repositoryRoot];
+
+			for (const event of events) {
+				const recorded = execFileSync(process.execPath, [telemetryCli, 'record', ...cliOptions], {
+					input: JSON.stringify(event),
+					encoding: 'utf8',
+				});
+				expect(JSON.parse(recorded)).toEqual({ recorded: true, eventId: event.eventId });
+			}
+
+			const listed = execFileSync(process.execPath, [telemetryCli, 'list', ...cliOptions], {
+				encoding: 'utf8',
+			});
+			const storedEvents = JSON.parse(listed) as ReturnType<typeof syntheticHarnessEvent>[];
+			expect(storedEvents).toHaveLength(inventoriedHarnessExamples.length);
+			for (const event of events) expect(storedEvents).toContainEqual(event);
+			for (const event of storedEvents) {
+				expect(event.usage.inputTokens).toEqual(
+					unavailable('No native value is included in this synthetic harness example.'),
+				);
+				expect(event.costUsd).toEqual(
+					unavailable('No native value is included in this synthetic harness example.'),
+				);
+				expect(event.resources.peakMemoryBytes).toEqual(
+					unavailable('No native value is included in this synthetic harness example.'),
+				);
+			}
+		},
+	);
 
 	it('accepts a non-secret task revision containing the letters sk', () => {
 		const event = {
