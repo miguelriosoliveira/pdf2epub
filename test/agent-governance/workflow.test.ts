@@ -75,6 +75,22 @@ describe('agent implementation workflow', () => {
 		expect(workflow).toContain('coderabbit review');
 		expect(workflow).toContain('@coderabbitai review');
 		expect(workflow).toContain('quota');
+		expect(normalizedWorkflow).toContain(
+			'in the current setup, the cli and pr-comment routes have separate short quotas',
+		);
+		expect(normalizedWorkflow).toContain('choose one route—the cli or the pr comment');
+		expect(normalizedWorkflow).toContain(
+			'complete this review before asking a maintainer to approve a protected environment',
+		);
+		expect(normalizedWorkflow).toContain(
+			'wait once for the reported retry interval and then make one review attempt',
+		);
+		expect(normalizedWorkflow).toContain(
+			'do not retry in a loop or use paid credits without explicit authorization',
+		);
+		expect(normalizedWorkflow).toContain(
+			'keep the pr in draft and ask a maintainer whether to proceed without a coderabbit review',
+		);
 		expect(agents).toContain(
 			'docs/agent-implementation-workflow.md#independent-review-and-pre-push-quality-gate',
 		);
