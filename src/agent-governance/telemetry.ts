@@ -504,7 +504,7 @@ function containsSensitiveText(value: string): boolean {
 }
 
 function containsEmailAddress(value: string): boolean {
-	return /(?:^|[^\p{L}\p{N}.!#$%&'*+/=?^_`{|}~"-])(?:[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+|"[^"\r\n]+")@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}[\p{L}\p{N}-]*/u.test(
+	return /(?:^|[^\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])(?:[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+|"[^"\r\n]+")@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}[\p{L}\p{N}-]*/u.test(
 		value,
 	);
 }
