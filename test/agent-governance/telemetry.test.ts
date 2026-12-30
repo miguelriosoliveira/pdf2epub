@@ -191,6 +191,15 @@ describe('agent execution telemetry', () => {
 		expect(parseAgentTelemetryEvent(telemetryEvent())).toEqual(telemetryEvent());
 	});
 
+	it('accepts a non-secret task revision containing the letters sk', () => {
+		const event = {
+			...telemetryEvent(),
+			promptRevision: reported('task-implementation-workflow', 'git'),
+		};
+
+		expect(() => parseAgentTelemetryEvent(event)).not.toThrow();
+	});
+
 	it.each(['prompt', 'messages', 'toolArguments', 'toolOutput'])('rejects raw %s fields', field => {
 		const unsafeEvent = { ...telemetryEvent(), [field]: 'private transcript content' };
 
