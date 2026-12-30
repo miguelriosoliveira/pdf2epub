@@ -44,6 +44,7 @@ describe('agent implementation workflow', () => {
 		expect(workflow).toContain('GREEN');
 		expect(workflow).toContain('pnpm sonar:scan');
 		expect(workflow).toContain('first\ncoherent slice is ready');
+		expect(workflow).toContain('first push that marks a draft PR ready for review');
 		expect(workflow).toContain('sonar.pullrequest.key');
 		expect(workflow).toContain('SONAR_SCANNER_JSON_PARAMS');
 		expect(workflow).toContain('coderabbit review');
