@@ -481,6 +481,7 @@ const SensitiveTextPatterns = [
 	/(?:^|[^A-Z0-9])GITHUB_PAT_[A-Z0-9_]{20,}/u,
 	/BEARER\s+\S+/u,
 	/[A-Z]:\\USERS\\/u,
+	/~(?:[A-Z0-9._-]+)?[\\/]/u,
 ] as const;
 
 const PrivateKeyHeaders = [
