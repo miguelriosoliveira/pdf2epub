@@ -460,7 +460,7 @@ const SensitiveTextPatterns = [
 	/AKIA[A-Z0-9]{16}/u,
 	/AIZA[A-Z0-9_-]{35}/u,
 	/(?:^|[^A-Z0-9])SK-[A-Z0-9_-]{16,}/u,
-	/(?:^|[^A-Z0-9])GHP_[A-Z0-9]{20,}/u,
+	/(?:^|[^A-Z0-9])(?:GHP|GHO|GHU|GHS|GHR)_[A-Z0-9]{20,}/u,
 	/(?:^|[^A-Z0-9])GITHUB_PAT_[A-Z0-9_]{20,}/u,
 	/BEARER\s+\S+/u,
 	/[A-Z]:\\USERS\\/u,
@@ -485,7 +485,7 @@ function containsSensitiveText(value: string): boolean {
 }
 
 function containsEmailAddress(value: string): boolean {
-	return /(?:^|[^\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/u.test(
+	return /(?:^|[^\p{L}\p{N}.!#$%&'*+/=?^_`{|}~"-])(?:[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+|"[^"\r\n]+")@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}][\p{L}\p{N}-]*/u.test(
 		value,
 	);
 }

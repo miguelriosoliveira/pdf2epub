@@ -453,25 +453,63 @@ describe('agent execution telemetry', () => {
 		).toThrow('credential, email address, or personal path');
 	});
 
-	it.each([`ghp_${'A'.repeat(36)}`, `github_pat_${'A'.repeat(40)}`])(
-		'rejects GitHub access token prefixes in failure text',
-		token => {
-			const failedEvent = {
-				...telemetryEvent(),
-				resultStatus: reported('failure', 'harness'),
-			};
+	it.each([
+		`ghp_${'A'.repeat(36)}`,
+		`github_pat_${'A'.repeat(40)}`,
+		`gho_${'A'.repeat(36)}`,
+		`ghu_${'A'.repeat(36)}`,
+		`ghs_${'A'.repeat(36)}`,
+		`ghr_${'A'.repeat(36)}`,
+	])('rejects GitHub access token prefixes in failure text', token => {
+		const failedEvent = {
+			...telemetryEvent(),
+			resultStatus: reported('failure', 'harness'),
+		};
 
-			expect(() =>
-				createRedactedAgentFailureCase(failedEvent, {
-					caseId: 'private-token-rejected',
-					taskSummary: `Investigate the provided credential ${token}`,
-					failureCategory: 'test-failure',
-					verificationCommand: 'pnpm test',
-					expectedBehavior: 'The case should not retain a credential.',
-				}),
-			).toThrow('credential, email address, or personal path');
-		},
-	);
+		expect(() =>
+			createRedactedAgentFailureCase(failedEvent, {
+				caseId: 'private-token-rejected',
+				taskSummary: `Investigate the provided credential ${token}`,
+				failureCategory: 'test-failure',
+				verificationCommand: 'pnpm test',
+				expectedBehavior: 'The case should not retain a credential.',
+			}),
+		).toThrow('credential, email address, or personal path');
+	});
+
+	it('accepts version-pinned package commands in failure cases', () => {
+		const failedEvent = {
+			...telemetryEvent(),
+			resultStatus: reported('failure', 'harness'),
+		};
+
+		expect(() =>
+			createRedactedAgentFailureCase(failedEvent, {
+				caseId: 'pinned-package-command',
+				taskSummary: 'Verify the reported test failure.',
+				failureCategory: 'test-failure',
+				verificationCommand: 'pnpm dlx vitest@3.2.1',
+				expectedBehavior: 'The failure can be reproduced with the pinned test runner.',
+			}),
+		).not.toThrow();
+	});
+
+	it('rejects email addresses with quoted local parts in failure text', () => {
+		const failedEvent = {
+			...telemetryEvent(),
+			resultStatus: reported('failure', 'harness'),
+		};
+
+		expect(() =>
+			createRedactedAgentFailureCase(failedEvent, {
+				caseId: 'quoted-email-rejected',
+				taskSummary: 'Contact "maintainer"@example.com about the failure.',
+				failureCategory: 'test-failure',
+				verificationCommand: 'pnpm test',
+				expectedBehavior: 'The case should not retain personal information.',
+			}),
+		).toThrow('credential, email address, or personal path');
+	});
 
 	it('rejects multiple email addresses in failure text', () => {
 		const failedEvent = {
