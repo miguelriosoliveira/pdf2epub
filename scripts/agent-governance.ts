@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Command } from 'commander';
 import { parse } from 'yaml';
+import { z } from 'zod';
 import {
 	buildAgentBaselineReport,
 	parseAgentBaselineInput,
@@ -22,8 +23,27 @@ import {
 import {
 	buildShadowPilotReport,
 	evaluateShadowReview,
+	evaluateShadowReviewAgainstGitHubState,
 	parseShadowReviewRecord,
+	type ShadowReviewRecord,
+	upsertPilotRecord,
 } from '../src/agent-governance/shadow-review.ts';
+
+const GitHubRepositorySchema = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u);
+const GitHubPullRequestSchema = z.object({
+	state: z.enum(['open', 'closed']),
+	merged_at: z.iso.datetime().nullable(),
+	created_at: z.iso.datetime(),
+	head: z.object({ sha: z.string() }),
+	base: z.object({ sha: z.string() }),
+	changed_files: z.number().int().nonnegative(),
+});
+const GitHubPullRequestFilesSchema = z.array(
+	z.object({
+		filename: z.string().min(1),
+		previous_filename: z.string().min(1).nullable().optional(),
+	}),
+);
 
 const program = new Command()
 	.name('agent-governance')
@@ -58,6 +78,64 @@ function readPolicyFromRef(ref: string): {
 function evaluationCatalogShaForRef(ref: string): string {
 	const raw = execFileSync('git', ['show', `${ref}:agent-evals/task-catalog.json`]);
 	return createHash('sha256').update(raw).digest('hex');
+}
+
+function fetchCurrentGitHubPRStates(
+	repositoryInput: string,
+	records: readonly Pick<ShadowReviewRecord, 'pullRequest'>[],
+) {
+	const repository = GitHubRepositorySchema.parse(repositoryInput);
+	const pullRequests = new Map(records.map(record => [record.pullRequest, record.pullRequest]));
+	return [...pullRequests.values()].map(pullRequest => {
+		const endpoint = `repos/${repository}/pulls/${pullRequest}`;
+		const metadata = GitHubPullRequestSchema.parse(
+			JSON.parse(
+				execFileSync(
+					'gh',
+					[
+						'api',
+						'--jq',
+						'{state, merged_at, created_at, head: {sha: .head.sha}, base: {sha: .base.sha}, changed_files}',
+						endpoint,
+					],
+					{ encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
+				),
+			),
+		);
+		const filePages = JSON.parse(
+			execFileSync(
+				'gh',
+				[
+					'api',
+					'--paginate',
+					'--slurp',
+					'--jq',
+					'[.[][] | {filename, previous_filename}]',
+					`${endpoint}/files?per_page=100`,
+				],
+				{ encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
+			),
+		);
+		const files = GitHubPullRequestFilesSchema.parse(filePages);
+		if (files.length !== metadata.changed_files) {
+			throw new Error(
+				`GitHub returned ${files.length} of ${metadata.changed_files} changed files for PR #${pullRequest}; refusing incomplete evidence`,
+			);
+		}
+		const changedPaths = new Set<string>();
+		for (const file of files) {
+			changedPaths.add(file.filename);
+			if (file.previous_filename) changedPaths.add(file.previous_filename);
+		}
+		return {
+			pullRequest,
+			status: metadata.merged_at !== null ? 'merged' : metadata.state,
+			createdAt: metadata.created_at,
+			headSha: metadata.head.sha,
+			baseSha: metadata.base.sha,
+			changedPaths: [...changedPaths],
+		};
+	});
 }
 
 async function readWorkingTreeStatus(): Promise<'clean' | 'dirty'> {
@@ -168,7 +246,8 @@ program
 
 program
 	.command('shadow-check')
-	.description('Check one prospective shadow review against current refs and policy')
+	.description('Check one prospective review against current refs, policy, and GitHub state')
+	.requiredOption('--repository <owner/repo>', 'GitHub repository that owns the pull request')
 	.requiredOption('--record <file>', 'Normalized shadow review record JSON file')
 	.requiredOption('--base <ref>', 'Current PR base ref or commit')
 	.option('--head <ref>', 'Current PR head ref or commit', 'HEAD')
@@ -176,6 +255,7 @@ program
 	.option('--evaluation-evidence <file>', 'Human-reviewed stable agent evaluation evidence JSON')
 	.action(
 		async (options: {
+			repository: string;
 			record: string;
 			base: string;
 			head: string;
@@ -193,8 +273,16 @@ program
 				policySha256: current.state.policySha256,
 				changedPaths: current.changedPaths,
 			});
+			const livePRStates = fetchCurrentGitHubPRStates(options.repository, [record]);
+			const liveEvaluation = evaluateShadowReviewAgainstGitHubState(
+				record,
+				livePRStates[0],
+				livePRStates.length !== 1,
+				current.policy,
+				current.state.policySha256,
+			);
 			let pilotReport: ReturnType<typeof buildShadowPilotReport> | undefined;
-			const blockers = [...evaluation.blockers];
+			const blockers = [...evaluation.blockers, ...liveEvaluation.blockers];
 			if (record.phase === 'pilot') {
 				if (!options.records) {
 					blockers.push('pilot checks require the current record ledger');
@@ -202,38 +290,50 @@ program
 					const evaluationEvidence = options.evaluationEvidence
 						? JSON.parse(readFileSync(resolve(options.evaluationEvidence), 'utf8'))
 						: undefined;
-					const priorRecords = JSON.parse(readFileSync(resolve(options.records), 'utf8'));
-					if (!Array.isArray(priorRecords)) {
+					const priorRecordsInput: unknown = JSON.parse(
+						readFileSync(resolve(options.records), 'utf8'),
+					);
+					if (!Array.isArray(priorRecordsInput)) {
 						throw new Error('Shadow review records file must contain a JSON array');
 					}
+					const priorRecords = priorRecordsInput;
+					const update = upsertPilotRecord(priorRecords, record);
+					blockers.push(...update.blockers);
+					const proposedRecords = update.records;
+					const reportPRStates = fetchCurrentGitHubPRStates(options.repository, [
+						...priorRecords.map(parseShadowReviewRecord),
+						...proposedRecords,
+					]);
 					const priorReport = buildShadowPilotReport(
 						current.policy,
 						current.state.policySha256,
 						priorRecords,
 						evaluationEvidence,
 						evaluationCatalogShaForRef(options.head),
+						reportPRStates,
 					);
-					if (!['ready', 'active'].includes(priorReport.pilot.status)) {
+					if (priorReport.pilot.status === 'paused') {
+						blockers.push('pilot is paused and cannot be resumed by revalidation');
+					} else if (
+						!update.isRevalidation &&
+						!['ready', 'active'].includes(priorReport.pilot.status)
+					) {
 						blockers.push(`pilot is ${priorReport.pilot.status}`);
 					}
-					if (priorReport.pilot.participatingPullRequests >= 10) {
+					if (!update.isRevalidation && priorReport.pilot.participatingPullRequests >= 10) {
 						blockers.push('pilot already has ten PRs');
-					}
-					if (
-						priorRecords.some(
-							(item: { pullRequest?: number }) => item.pullRequest === record.pullRequest,
-						)
-					) {
-						blockers.push(`PR #${record.pullRequest} is already in the pilot ledger`);
 					}
 					pilotReport = buildShadowPilotReport(
 						current.policy,
 						current.state.policySha256,
-						[...priorRecords, record],
+						proposedRecords,
 						evaluationEvidence,
 						evaluationCatalogShaForRef(options.head),
+						reportPRStates,
 					);
-					if (pilotReport.pilot.status === 'paused') {
+					if (pilotReport.pilot.status === 'blocked') {
+						blockers.push(...pilotReport.pilot.blockers);
+					} else if (pilotReport.pilot.status === 'paused') {
 						blockers.push(...pilotReport.pilot.pauseReasons);
 					}
 				}
@@ -261,32 +361,45 @@ program
 
 program
 	.command('shadow-report')
-	.description('Report shadow evidence and enforce the ten-PR pilot bounds')
+	.description('Report shadow evidence using current GitHub PR state and enforce pilot bounds')
+	.requiredOption('--repository <owner/repo>', 'GitHub repository that owns the pull requests')
 	.requiredOption('--records <file>', 'JSON array of normalized shadow review records')
 	.option('--head <ref>', 'Trusted ref that supplies the current agent policy', 'HEAD')
 	.option('--evaluation-evidence <file>', 'Human-reviewed stable agent evaluation evidence JSON')
-	.action((options: { records: string; head: string; evaluationEvidence?: string }) => {
-		const records = JSON.parse(readFileSync(resolve(options.records), 'utf8'));
-		if (!Array.isArray(records)) {
-			throw new Error('Shadow review records file must contain a JSON array');
-		}
-		const { raw } = readPolicyFromRef(options.head);
-		const policy = parseAgentRiskPolicy(parse(raw.toString('utf8')));
-		const policySha256 = createHash('sha256').update(raw).digest('hex');
-		const evaluationEvidence = options.evaluationEvidence
-			? JSON.parse(readFileSync(resolve(options.evaluationEvidence), 'utf8'))
-			: undefined;
-		const report = buildShadowPilotReport(
-			policy,
-			policySha256,
-			records,
-			evaluationEvidence,
-			evaluationCatalogShaForRef(options.head),
-		);
-		process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-		if (report.pilot.status === 'blocked' || report.pilot.status === 'paused') {
-			process.exitCode = 1;
-		}
-	});
+	.action(
+		(options: {
+			repository: string;
+			records: string;
+			head: string;
+			evaluationEvidence?: string;
+		}) => {
+			const records = JSON.parse(readFileSync(resolve(options.records), 'utf8'));
+			if (!Array.isArray(records)) {
+				throw new Error('Shadow review records file must contain a JSON array');
+			}
+			const { raw } = readPolicyFromRef(options.head);
+			const policy = parseAgentRiskPolicy(parse(raw.toString('utf8')));
+			const policySha256 = createHash('sha256').update(raw).digest('hex');
+			const evaluationEvidence = options.evaluationEvidence
+				? JSON.parse(readFileSync(resolve(options.evaluationEvidence), 'utf8'))
+				: undefined;
+			const currentPRStates = fetchCurrentGitHubPRStates(
+				options.repository,
+				records.map(parseShadowReviewRecord),
+			);
+			const report = buildShadowPilotReport(
+				policy,
+				policySha256,
+				records,
+				evaluationEvidence,
+				evaluationCatalogShaForRef(options.head),
+				currentPRStates,
+			);
+			process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+			if (report.pilot.status === 'blocked' || report.pilot.status === 'paused') {
+				process.exitCode = 1;
+			}
+		},
+	);
 
 await program.parseAsync(process.argv);
