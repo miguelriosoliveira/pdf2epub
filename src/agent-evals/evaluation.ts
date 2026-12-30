@@ -598,9 +598,8 @@ function attemptScore(
 		let score: number | null = null;
 		if (rubric.assessor === 'automated') {
 			const statuses = rubric.checkIds.map(checkId => checksById.get(checkId));
-			if (statuses.includes('not-run') || statuses.includes(undefined)) score = null;
-			else if (statuses.includes('failed')) score = 0;
-			else if (statuses.every(status => status === 'passed')) score = 4;
+			if (statuses.includes('not-run') || statuses.includes(undefined)) return null;
+			score = statuses.includes('failed') ? 0 : 4;
 		} else {
 			const rating = ratingsByDimension.get(rubric.dimension);
 			if (rating?.status === 'scored') score = rating.score;
