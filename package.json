@@ -26,6 +26,7 @@
 		"sonar:scan": "sonar-scanner-npm",
 		"eval:coverage": "node ./scripts/eval-coverage.ts",
 		"agent:governance": "node ./scripts/agent-governance.ts",
+		"agent:telemetry": "node ./scripts/agent-telemetry.ts",
 		"prepare": "husky"
 	},
 	"dependencies": {

@@ -32,4 +32,26 @@ describe('agent implementation workflow', () => {
 		expect(workflow).toContain('"version": 2');
 		expect(workflow).toContain('observed repeated failure');
 	});
+
+	it('documents independent review and pre-push quality gates in the shared workflow', () => {
+		const workflow = readRepositoryFile('docs/agent-implementation-workflow.md');
+		const agents = readRepositoryFile('AGENTS.md');
+
+		expect(workflow).toContain('## Independent review and pre-push quality gate');
+		expect(workflow).toContain('reviewer separate from the implementer');
+		expect(workflow).toContain('regression test');
+		expect(workflow).toContain('RED');
+		expect(workflow).toContain('GREEN');
+		expect(workflow).toContain('pnpm sonar:scan');
+		expect(workflow).toContain('first\ncoherent slice is ready');
+		expect(workflow).toContain('sonar.pullrequest.key');
+		expect(workflow).toContain('SONAR_SCANNER_JSON_PARAMS');
+		expect(workflow).toContain('coderabbit review');
+		expect(workflow).toContain('@coderabbitai review');
+		expect(workflow).toContain('quota');
+		expect(agents).toContain(
+			'docs/agent-implementation-workflow.md#independent-review-and-pre-push-quality-gate',
+		);
+		expect(agents).not.toContain('## Pull request review loop');
+	});
 });

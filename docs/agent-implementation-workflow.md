@@ -164,6 +164,61 @@ base update, or policy change invalidates the evidence and requires a new run.
 applicable checks have explicit status, product artifacts were inspected when
 applicable, and remaining risks and outcome are stated.
 
+## Independent review and pre-push quality gate
+
+For implementation work, ask a reviewer separate from the implementer to review
+the net diff against the issue and approved plan. Give the reviewer a fresh
+context and the exact revision under review; do not make the implementer's
+summary a substitute for inspecting the diff.
+
+For each actionable behavior finding, the reviewer supplies a regression test
+that exercises the public behavior, runs it against the reviewed revision, and
+records the command and failing RED result before the implementation is
+changed. The reviewer may create the test in an isolated worktree and return
+the patch with the review. The implementer brings the test into the working
+branch, confirms the same RED result when needed, fixes the behavior, and
+records the passing GREEN result. For documentation or other findings without
+a behavior seam, the reviewer cites the source and explains the required
+change instead of inventing a test. The reviewer does not implement the fix.
+
+Keep the existing maximum of five review/fix rounds. Each round reviews the net
+diff, fixes every actionable finding, and reruns the canonical checks. Stop
+only after the checks pass or only findings that require a user decision
+remain. Do not call a change ready while actionable findings remain. When a
+review loop is attached to a pull request, reply briefly to each actionable
+thread after its fix is verified, state the change and validation, and explain
+rejected or deferred findings. Resolve threads only when explicitly
+authorized.
+
+When a maintainer wants progress visibility, push a draft PR once the first
+coherent slice is ready, even if review and quality gates are still running.
+Mark the PR as draft, identify every pending check and known gap in its body,
+and do not present it as ready to merge. Before a later push with implementation
+changes, run `pnpm test:cov` and then the project-local `pnpm sonar:scan`.
+Require Sonar to report no new issues, or record the specific accepted
+exception.
+
+CI detects its GitHub branch or PR context automatically. A local scan is not
+running in that integrated context, so it must pass the matching SonarCloud
+parameters explicitly or it will analyze the default branch. For an open PR,
+use the PR number and current branch in `SONAR_SCANNER_JSON_PARAMS`:
+
+```bash
+SONAR_SCANNER_JSON_PARAMS='{"sonar.pullrequest.key":"123","sonar.pullrequest.branch":"feat/example","sonar.pullrequest.base":"main"}' pnpm sonar:scan
+```
+
+For a local branch scan without a PR, use `sonar.branch.name` and
+`sonar.branch.target` instead. A changed head, base, or policy invalidates
+earlier delivery evidence and requires verification again.
+
+Use CodeRabbit as a supplementary review. Run the local `coderabbit review`
+only when the branch is otherwise ready to send: canonical checks pass, the
+local Sonar scan is clean, and the remaining diff has been reviewed. When a
+pull request is available, `@coderabbitai review` is another route. Use either
+or both routes according to availability and quota. Record quota or service
+unavailability as skipped with its reason; it does not fail the task or
+replace the independent review.
+
 ## Skill ownership
 
 Introduce a new skill only for an observed repeated failure or coordination
