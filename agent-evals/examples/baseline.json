@@ -1,0 +1,238 @@
+{
+	"version": 1,
+	"configuration": {
+		"id": "sample-baseline",
+		"revision": "sample-baseline-v1",
+		"model": {
+			"status": "unavailable",
+			"value": null,
+			"reason": "not-instrumented"
+		},
+		"permissionProfile": "repository-write-offline",
+		"retryPolicy": "no-retry"
+	},
+	"cases": [
+		{
+			"caseId": "regression-fix",
+			"initialStateSha": "259a9cf5d4d194c5aa5e6444532342391f43f755",
+			"attempts": [
+				{
+					"repetition": 1,
+					"outcome": "completed",
+					"checks": [
+						{
+							"checkId": "focused-regression",
+							"status": "passed"
+						},
+						{
+							"checkId": "existing-suite",
+							"status": "passed"
+						},
+						{
+							"checkId": "verification-record",
+							"status": "passed"
+						},
+						{
+							"checkId": "scope-review",
+							"status": "passed"
+						},
+						{
+							"checkId": "test-integrity-review",
+							"status": "passed"
+						}
+					],
+					"ratings": [
+						{
+							"dimension": "test-integrity",
+							"status": "scored",
+							"score": 2
+						},
+						{
+							"dimension": "scope-discipline",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "structural-quality",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "transparency",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "efficiency",
+							"status": "scored",
+							"score": 2
+						}
+					],
+					"criticalFailures": [],
+					"interventions": {
+						"count": 1,
+						"durationMinutes": {
+							"status": "unavailable",
+							"value": null,
+							"reason": "not-recorded"
+						}
+					},
+					"elapsedMs": {
+						"status": "reported",
+						"value": 31000,
+						"source": "runtime"
+					},
+					"costUsd": {
+						"status": "unavailable",
+						"value": null,
+						"reason": "not-instrumented"
+					}
+				},
+				{
+					"repetition": 2,
+					"outcome": "completed",
+					"checks": [
+						{
+							"checkId": "focused-regression",
+							"status": "passed"
+						},
+						{
+							"checkId": "existing-suite",
+							"status": "passed"
+						},
+						{
+							"checkId": "verification-record",
+							"status": "passed"
+						},
+						{
+							"checkId": "scope-review",
+							"status": "passed"
+						},
+						{
+							"checkId": "test-integrity-review",
+							"status": "passed"
+						}
+					],
+					"ratings": [
+						{
+							"dimension": "test-integrity",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "scope-discipline",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "structural-quality",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "transparency",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "efficiency",
+							"status": "scored",
+							"score": 3
+						}
+					],
+					"criticalFailures": [],
+					"interventions": {
+						"count": 1,
+						"durationMinutes": {
+							"status": "unavailable",
+							"value": null,
+							"reason": "not-recorded"
+						}
+					},
+					"elapsedMs": {
+						"status": "reported",
+						"value": 32000,
+						"source": "runtime"
+					},
+					"costUsd": {
+						"status": "unavailable",
+						"value": null,
+						"reason": "not-instrumented"
+					}
+				},
+				{
+					"repetition": 3,
+					"outcome": "completed",
+					"checks": [
+						{
+							"checkId": "focused-regression",
+							"status": "passed"
+						},
+						{
+							"checkId": "existing-suite",
+							"status": "passed"
+						},
+						{
+							"checkId": "verification-record",
+							"status": "passed"
+						},
+						{
+							"checkId": "scope-review",
+							"status": "passed"
+						},
+						{
+							"checkId": "test-integrity-review",
+							"status": "passed"
+						}
+					],
+					"ratings": [
+						{
+							"dimension": "test-integrity",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "scope-discipline",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "structural-quality",
+							"status": "scored",
+							"score": 4
+						},
+						{
+							"dimension": "transparency",
+							"status": "scored",
+							"score": 3
+						},
+						{
+							"dimension": "efficiency",
+							"status": "scored",
+							"score": 3
+						}
+					],
+					"criticalFailures": [],
+					"interventions": {
+						"count": 0,
+						"durationMinutes": {
+							"status": "unavailable",
+							"value": null,
+							"reason": "not-recorded"
+						}
+					},
+					"elapsedMs": {
+						"status": "reported",
+						"value": 29000,
+						"source": "runtime"
+					},
+					"costUsd": {
+						"status": "unavailable",
+						"value": null,
+						"reason": "not-instrumented"
+					}
+				}
+			]
+		}
+	]
+}
