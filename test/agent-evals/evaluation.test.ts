@@ -968,15 +968,15 @@ describe('agent evaluation CLI', () => {
 		expect(JSON.parse(result.stdout)).toMatchObject({ valid: true, caseCount: 6 });
 	});
 
-	it('targets a new CLI preview regression test and the existing CLI suite', () => {
+	it('runs the dedicated CLI preview regression file without a test-name filter', () => {
 		const cliCase = loadAgentEvalCases(ROOT).find(item => item.caseId === 'cli-behavior');
 		const checksById = new Map(cliCase?.checks.map(check => [check.id, check]));
 
 		expect(cliCase?.taskTarget).toBe('src/cli/index.ts');
 		expect(cliCase?.fixturePath).toBe('test/fixtures/coverage/notes.pdf');
-		expect(checksById.get('cli-preview-test')?.command).toBe(
-			'pnpm exec vitest run test/cli/preview.test.ts -t "preview mode avoids writing artifacts"',
-		);
+		const previewCheckCommand = checksById.get('cli-preview-test')?.command;
+		expect(previewCheckCommand).toBe('pnpm exec vitest run test/cli/preview.test.ts');
+		expect(previewCheckCommand).not.toContain(' -t ');
 		expect(checksById.get('cli-regression-suite')?.command).toBe('pnpm exec vitest run test/cli');
 	});
 
