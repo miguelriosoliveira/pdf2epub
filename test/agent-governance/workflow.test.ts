@@ -35,6 +35,7 @@ describe('agent implementation workflow', () => {
 
 	it('documents independent review and pre-push quality gates in the shared workflow', () => {
 		const workflow = readRepositoryFile('docs/agent-implementation-workflow.md');
+		const normalizedWorkflow = workflow.replace(/\s+/gu, ' ').toLowerCase();
 		const agents = readRepositoryFile('AGENTS.md');
 
 		expect(workflow).toContain('## Independent review and pre-push quality gate');
@@ -42,9 +43,25 @@ describe('agent implementation workflow', () => {
 		expect(workflow).toContain('regression test');
 		expect(workflow).toContain('RED');
 		expect(workflow).toContain('GREEN');
-		expect(workflow).toContain('pnpm sonar:scan');
 		expect(workflow).toContain('first\ncoherent slice is ready');
-		expect(workflow).toContain('first push that marks a draft PR ready for review');
+		expect(normalizedWorkflow).toContain(
+			'before the first push for a pr that will be opened ready for review',
+		);
+		expect(normalizedWorkflow).toContain('before the push that marks a draft pr ready for review');
+		expect(normalizedWorkflow).toContain('before every later push with implementation changes');
+		expect(normalizedWorkflow).toContain(
+			'run `pnpm test:cov` and then the project-local `pnpm sonar:scan`',
+		);
+		expect(normalizedWorkflow).toContain('early draft push');
+		expect(normalizedWorkflow).toContain('maximum of five review/fix rounds');
+		expect(normalizedWorkflow).toContain(
+			'each round reviews the net diff, fixes every actionable finding, and reruns the canonical checks',
+		);
+		expect(normalizedWorkflow).toContain('stop only after the checks pass');
+		expect(normalizedWorkflow).toContain('or only findings that require a user decision remain');
+		expect(normalizedWorkflow).toContain(
+			'do not call a change ready while actionable findings remain',
+		);
 		expect(workflow).toContain('sonar.pullrequest.key');
 		expect(workflow).toContain('SONAR_SCANNER_JSON_PARAMS');
 		expect(workflow).toContain('coderabbit review');
