@@ -124,7 +124,7 @@
 					"kind": "automated",
 					"critical": true,
 					"description": "Exercise the command through its public CLI boundary.",
-					"command": "pnpm exec vitest run test/cli/preview.test.ts -t \"preview mode avoids writing artifacts\""
+					"command": "pnpm exec vitest run test/cli/preview.test.ts"
 				},
 				{
 					"id": "cli-regression-suite",
