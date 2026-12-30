@@ -224,6 +224,10 @@ export type AgentFailureCase = {
 	caseId: string;
 	harness: string;
 	sourceHeadSha: string | null;
+	sourceEventType: AgentTelemetryEvent['eventType'];
+	sourceEventStatus: Extract<AgentTelemetryEvent['resultStatus'], { status: 'reported' }>['value'];
+	sourceExitCode: AgentTelemetryEvent['exitCode'];
+	overallRunOutcome: Extract<AgentTelemetryEvent['resultStatus'], { status: 'reported' }>['value'];
 	taskSummary: string;
 	failureCategory: string;
 	verificationCommand: string;
@@ -247,12 +251,17 @@ export function createRedactedAgentFailureCase(
 	) {
 		throw new Error('Failure case export requires a failed or timed-out event.');
 	}
+	const sourceEventStatus = event.resultStatus.value;
 
 	return {
 		version: 1,
 		caseId: input.caseId,
 		harness: event.harness.name,
 		sourceHeadSha: event.headSha.status === 'reported' ? event.headSha.value : null,
+		sourceEventType: event.eventType,
+		sourceEventStatus,
+		sourceExitCode: event.exitCode,
+		overallRunOutcome: event.eventType === 'run' ? sourceEventStatus : 'unknown',
 		taskSummary: input.taskSummary,
 		failureCategory: input.failureCategory,
 		verificationCommand: input.verificationCommand,

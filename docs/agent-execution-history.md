@@ -91,19 +91,22 @@ native harness or provider cannot be recovered by this store.
 
 For failure export, select a stored failed event and supply an abstract task
 summary, failure category, verification command, and expected behavior. The
-export contains only those fields, harness name, and the source head SHA; it
-omits event, session, and run IDs. Review the output before placing it in the
-evaluation suite. Do not include private task wording, prompt excerpts, tool
-output, PDFs, derived book content, account identifiers, personal paths, or
-credentials.
+export contains only those fields, harness name, source head SHA, source event
+type and status, the source exit-code observation, and an overall run outcome.
+For a `tool-call` failure, the overall run outcome stays `unknown` unless a
+separate run-level event establishes it. The export omits event, session, and
+run IDs. Review the output before placing it in the evaluation suite. Do not
+include private task wording, prompt excerpts, tool output, PDFs, derived book
+content, account identifiers, personal paths, or credentials.
 
 ## Historical failure evidence
 
-The MCP observations can help find a real candidate when a connected harness
-has captured the run, but no shareable historical failure was supplied or
-identified in this repository's current memory lookup. This branch's test
-fixtures therefore prove the redaction contract only; they do not claim to be
-a real historical agent-run export. To satisfy the historical replay criterion,
-a maintainer must select a failure whose abstract behavior and verification
-command can be shared, then inspect the exported case before adding it to the
-evaluation suite.
+The MCP observations identified a candidate from a local Copilot CLI session:
+a shell subprocess failed to start amid transient resource exhaustion, with a
+nonzero child exit code. The history does not establish that the overall agent
+task failed. Its abstract metadata is safe to export, but no controlled replay
+or independently defined evaluation outcome has been verified. The current
+fixtures prove redaction and event-scope semantics only; they do not claim to
+reproduce the historical resource failure. Keep the historical replay
+criterion pending until a deterministic controlled case verifies the
+subprocess-level behavior without forcing real resource exhaustion.
