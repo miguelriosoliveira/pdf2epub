@@ -436,6 +436,53 @@ describe('agent execution telemetry', () => {
 		expect(exported).not.toContain('prompt');
 	});
 
+	it('exports a redacted local subprocess resource exhaustion failure case', () => {
+		const failedEvent = {
+			...telemetryEvent(),
+			sessionId: unavailable('The native session identifier was not exported.'),
+			runId: reported('private-run-identifier', 'harness'),
+			harness: {
+				...telemetryEvent().harness,
+				name: 'GitHub Copilot CLI',
+				environment: 'local',
+				accountScope: 'unknown',
+			},
+			provider: unavailable('Provider attribution was not recorded for this subprocess event.'),
+			model: unavailable('A model identifier was not recorded for this subprocess event.'),
+			pullRequestNumber: unavailable('Source pull request metadata is omitted from the case.'),
+			headSha: unavailable('Source commit metadata is omitted from the case.'),
+			baseSha: unavailable('Base commit metadata is omitted from the case.'),
+			eventType: 'tool-call',
+			toolName: reported('shell', 'harness'),
+			exitCode: reported(128, 'runtime'),
+			resultStatus: reported('failure', 'runtime'),
+		};
+		const evalCase = createRedactedAgentFailureCase(failedEvent, {
+			caseId: 'local-copilot-subprocess-resource-exhaustion',
+			taskSummary: 'A local agent could not start a shell subprocess during repository work.',
+			failureCategory: 'subprocess-resource-exhaustion',
+			verificationCommand:
+				'pnpm exec vitest run test/agent-governance/telemetry.test.ts -t "exports a redacted local subprocess resource exhaustion failure case"',
+			expectedBehavior:
+				'Export a minimal failure case without source run identifiers or raw process output.',
+		});
+
+		expect(evalCase).toEqual({
+			version: 1,
+			caseId: 'local-copilot-subprocess-resource-exhaustion',
+			harness: 'GitHub Copilot CLI',
+			sourceHeadSha: null,
+			taskSummary: 'A local agent could not start a shell subprocess during repository work.',
+			failureCategory: 'subprocess-resource-exhaustion',
+			verificationCommand:
+				'pnpm exec vitest run test/agent-governance/telemetry.test.ts -t "exports a redacted local subprocess resource exhaustion failure case"',
+			expectedBehavior:
+				'Export a minimal failure case without source run identifiers or raw process output.',
+			redacted: true,
+		});
+		expect(JSON.stringify(evalCase)).not.toContain('private-run-identifier');
+	});
+
 	it('rejects credentials and personal paths in an exported failure case', () => {
 		const failedEvent = {
 			...telemetryEvent(),
