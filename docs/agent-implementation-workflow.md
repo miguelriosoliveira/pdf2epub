@@ -193,11 +193,13 @@ authorized.
 When a maintainer wants progress visibility, push a draft PR once the first
 coherent slice is ready, even if review and quality gates are still running.
 Mark the PR as draft, identify every pending check and known gap in its body,
-and do not present it as ready to merge. Before a later push with implementation
-changes, run `pnpm test:cov` and then the project-local `pnpm sonar:scan`. Apply
-the same checks before the first push that marks a draft PR ready for review.
-Require Sonar to report no new issues, or record the specific accepted
-exception.
+and do not present it as ready to merge. The early draft push that shares this
+first coherent slice is allowed before the gate while checks are still running.
+Before the first push for a PR that will be opened ready for review, before the
+push that marks a draft PR ready for review, and before every later push with
+implementation changes, run `pnpm test:cov` and then the project-local
+`pnpm sonar:scan`. Require Sonar to report no new issues, or record the specific
+accepted exception.
 
 CI detects its GitHub branch or PR context automatically. A local scan is not
 running in that integrated context, so it must pass the matching SonarCloud
