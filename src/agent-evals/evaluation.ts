@@ -403,6 +403,12 @@ export const AgentEvalResultBatchSchema = z
 export type AgentEvalCase = z.infer<typeof AgentEvalCaseSchema>;
 export type AgentEvalCatalog = z.infer<typeof AgentEvalCatalogSchema>;
 export type AgentEvalResultBatch = z.infer<typeof AgentEvalResultBatchSchema>;
+type AgentEvalAttempt = AgentEvalResultBatch['cases'][number]['attempts'][number];
+type AgentEvalRubric = AgentEvalCase['rubric'][number];
+type AgentEvalAutomatedRubric = Extract<AgentEvalRubric, { assessor: 'automated' }>;
+type AgentEvalHumanRubric = Extract<AgentEvalRubric, { assessor: 'human' }>;
+type AgentEvalRating = AgentEvalAttempt['ratings'][number];
+type AgentEvalCheckStatus = AgentEvalAttempt['checks'][number]['status'];
 
 export function parseAgentEvalCase(value: unknown): AgentEvalCase {
 	return AgentEvalCaseSchema.parse(value);
@@ -586,24 +592,33 @@ function observationValue(
 	return observation.status === 'reported' ? observation.value : null;
 }
 
-function attemptScore(
-	attempt: AgentEvalResultBatch['cases'][number]['attempts'][number],
-	definition: AgentEvalCase,
+function automatedDimensionScore(
+	rubric: AgentEvalAutomatedRubric,
+	checksById: ReadonlyMap<string, AgentEvalCheckStatus>,
 ): number | null {
+	const statuses = new Set(rubric.checkIds.map(checkId => checksById.get(checkId)));
+	if (statuses.has('not-run') || statuses.has(undefined)) return null;
+	return statuses.has('failed') ? 0 : 4;
+}
+
+function humanDimensionScore(
+	rubric: AgentEvalHumanRubric,
+	ratingsByDimension: ReadonlyMap<AgentEvalRating['dimension'], AgentEvalRating>,
+): number | null {
+	const rating = ratingsByDimension.get(rubric.dimension);
+	return rating?.status === 'scored' ? rating.score : null;
+}
+
+function attemptScore(attempt: AgentEvalAttempt, definition: AgentEvalCase): number | null {
 	const ratingsByDimension = new Map(attempt.ratings.map(rating => [rating.dimension, rating]));
 	const checksById = new Map(attempt.checks.map(check => [check.checkId, check.status]));
 	let weightedScore = 0;
 	let totalWeight = 0;
 	for (const rubric of definition.rubric) {
-		let score: number | null = null;
-		if (rubric.assessor === 'automated') {
-			const statuses = rubric.checkIds.map(checkId => checksById.get(checkId));
-			if (statuses.includes('not-run') || statuses.includes(undefined)) return null;
-			score = statuses.includes('failed') ? 0 : 4;
-		} else {
-			const rating = ratingsByDimension.get(rubric.dimension);
-			if (rating?.status === 'scored') score = rating.score;
-		}
+		const score =
+			rubric.assessor === 'automated'
+				? automatedDimensionScore(rubric, checksById)
+				: humanDimensionScore(rubric, ratingsByDimension);
 		if (score === null) return null;
 		weightedScore += score * rubric.weight;
 		totalWeight += rubric.weight;
