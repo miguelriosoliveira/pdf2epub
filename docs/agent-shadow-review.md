@@ -106,9 +106,10 @@ pnpm agent:governance shadow-check \
 ```
 
 Os dois comandos consultam o estado do PR, a lista completa de arquivos, as
-reviews, os runs de workflow e as aprovações do Environment pela API do GitHub
-usando `gh api`. O relatório precisa de acesso de leitura a pull requests e
-Actions no repositório.
+reviews, os runs de `pull_request_target` e `pull_request_review` e as
+aprovações do Environment pela API do GitHub usando `gh api`. Os runs são
+filtrados desde a criação do PR para manter completo o histórico relevante. O
+relatório precisa de acesso de leitura a pull requests e Actions no repositório.
 
 A primeira decisão humana é a mais antiga entre uma review decisória submetida
 por um usuário (`APPROVED`, `CHANGES_REQUESTED` ou `DISMISSED`) e uma decisão
@@ -118,17 +119,22 @@ submissão bloqueia a avaliação. Uma review dismissada mantém o horário de s
 decisão original.
 
 A API de aprovações do Actions informa o estado e o usuário, mas não o horário
-da decisão do Environment. O `created_at` de um workflow run associado é apenas
-um limite inferior: a aprovação do Environment não pode acontecer antes da
-criação do run. Por isso, a review humana só estabelece a primeira decisão
-quando seu `submitted_at` antecede estritamente todos os runs associados com
-uma aprovação do Environment aprovada ou rejeitada. Se alguma review ocorrer
-no início ou depois de um desses runs, a ordem entre a review e a aprovação é
-desconhecida e a avaliação bloqueia. Eventos `deployed` não servem como horário
-de aprovação: ocorrem depois dela e o evento do PR não identifica
-inequivocamente o run. Enquanto não houver uma review decisória comprovadamente
-anterior, o registro deve permanecer bloqueado, mesmo que o deploy já tenha
-terminado.
+da decisão do Environment. O workflow classifica o PR nos eventos
+`pull_request_target`; o job protegido do Environment só inicia em
+`pull_request_review` após review `approved`, `changes_requested` ou dismiss.
+Assim, a review decisória registrada pelo GitHub precede a criação do run
+protegido. O `created_at` desse run continua sendo apenas um limite inferior:
+a aprovação do Environment não pode acontecer antes da criação do run. A review
+humana só estabelece a primeira decisão quando seu `submitted_at` antecede
+estritamente todos os runs associados com uma aprovação do Environment
+aprovada ou rejeitada. Se alguma review ocorrer no início ou depois de um
+desses runs, a ordem entre a review e a aprovação é desconhecida e a avaliação
+bloqueia. A busca inclui apenas runs criados desde a criação do PR, preservando
+a verificação de completude sem percorrer o histórico antigo da branch.
+Eventos `deployed` não servem como horário de aprovação: ocorrem depois dela e
+o evento do PR não identifica inequivocamente o run. Enquanto não houver uma
+review decisória comprovadamente anterior, o registro deve permanecer
+bloqueado, mesmo que o deploy já tenha terminado.
 
 A data registrada no ledger precisa corresponder à primeira decisão calculada;
 se o PR ainda não tiver decisão humana, o registro deve continuar pendente. A

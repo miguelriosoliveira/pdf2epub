@@ -46,19 +46,25 @@ passa pelo Environment `agent-governance-review` e exige uma decisão do
 maintainer. A classificação por risco orienta o histórico e a etapa futura de
 shadow review; ela não concede bypass no controle atual.
 
-O workflow confiável de governança usa `pull_request_target`, faz checkout apenas
-da branch padrão e lê os arquivos alterados pela API do GitHub. Ele não executa
-código, policy, lockfile ou scripts do PR. Assim, alterar o classificador,
-`agent-policy.yml` ou o próprio workflow na proposta não muda o gate que avalia
-a proposta.
+O workflow confiável de governança usa `pull_request_target` para classificar
+mudanças e `pull_request_review` para iniciar o Environment somente depois de
+uma review decisória (`approved`, `changes_requested` ou dismiss). O job de
+classificação faz checkout apenas da branch padrão e lê os arquivos alterados
+pela API do GitHub; ele não executa código, policy, lockfile ou scripts do PR.
+Assim, alterar o classificador, `agent-policy.yml` ou o próprio workflow na
+proposta não muda o gate que avalia a proposta.
 
-Repositórios públicos precisam permitir `pull_request_target` explicitamente
-por uma política de Actions. A política efetiva deve atingir apenas
-`.github/workflows/agent-governance.yaml` e liberar somente esse evento:
+Repositórios públicos precisam permitir `pull_request_target` e
+`pull_request_review` explicitamente por uma política de Actions. A política
+efetiva deve atingir apenas `.github/workflows/agent-governance.yaml` e liberar
+somente esses dois eventos:
 
 ```bash
-gh api --method POST \
-  repos/miguelriosoliveira/pdf2epub/actions/policies \
+policy_id="$(gh api repos/miguelriosoliveira/pdf2epub/actions/policies --jq \
+  'map(select(.conditions.workflow_path.include == [".github/workflows/agent-governance.yaml"] and .conditions.workflow_path.exclude == [])) | if length == 1 then .[0].id else error("expected exactly one policy scoped to agent-governance.yaml") end')"
+test -n "$policy_id"
+gh api --method PUT \
+  "repos/miguelriosoliveira/pdf2epub/actions/policies/${policy_id}" \
   -H "X-GitHub-Api-Version: 2026-03-10" \
   --input - <<'JSON'
 {
@@ -74,7 +80,7 @@ gh api --method POST \
     {
       "type": "restrict_action_events",
       "parameters": {
-        "allowed_events": ["pull_request_target"]
+        "allowed_events": ["pull_request_target", "pull_request_review"]
       }
     }
   ]

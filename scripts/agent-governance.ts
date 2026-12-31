@@ -253,45 +253,56 @@ function fetchEnvironmentDecisionEvidence(
 		throw new TypeError(`invalid creation time for PR #${pullRequest}`);
 	}
 	const branchQuery = headBranch === undefined ? '' : `&branch=${encodeURIComponent(headBranch)}`;
-	const workflowRunPages = GitHubWorkflowRunPagesSchema.parse(
-		runGitHubAPI(githubCliPath, [
-			'--paginate',
-			'--slurp',
-			'repos/' +
-				repository +
-				'/actions/runs?event=pull_request_target' +
-				branchQuery +
-				'&per_page=100',
-		]),
-	);
-	const workflowRuns = workflowRunPages.flatMap(page => page.workflow_runs);
-	const reportedRunCount = workflowRunPages[0]?.total_count ?? 0;
-	if (reportedRunCount > workflowRuns.length) {
-		throw new Error(
-			'GitHub returned ' +
-				workflowRuns.length +
-				' of ' +
-				reportedRunCount +
-				' workflow runs for PR #' +
-				pullRequest +
-				'; refusing incomplete Environment history',
+	const creationRange = `>=${pullRequestCreatedAt}`;
+	const creationQuery = `&created=${encodeURIComponent(creationRange)}`;
+	const governanceWorkflowPath = '.github/workflows/agent-governance.yaml';
+	const runsForPullRequest: z.infer<typeof GitHubWorkflowRunSchema>[] = [];
+	for (const event of ['pull_request_target', 'pull_request_review'] as const) {
+		const workflowRunPages = GitHubWorkflowRunPagesSchema.parse(
+			runGitHubAPI(githubCliPath, [
+				'--paginate',
+				'--slurp',
+				'repos/' +
+					repository +
+					`/actions/runs?event=${event}` +
+					branchQuery +
+					creationQuery +
+					'&per_page=100',
+			]),
+		);
+		const workflowRuns = workflowRunPages.flatMap(page => page.workflow_runs);
+		const reportedRunCount = workflowRunPages[0]?.total_count ?? 0;
+		if (reportedRunCount > workflowRuns.length) {
+			throw new Error(
+				'GitHub returned ' +
+					workflowRuns.length +
+					' of ' +
+					reportedRunCount +
+					` ${event} workflow runs for PR #` +
+					pullRequest +
+					'; refusing incomplete Environment history',
+			);
+		}
+		runsForPullRequest.push(
+			...workflowRuns.filter(run => {
+				if (run.event !== event) return false;
+				if (
+					run.path !== governanceWorkflowPath &&
+					!run.path.startsWith(`${governanceWorkflowPath}@`)
+				) {
+					return false;
+				}
+				if (run.pull_requests && run.pull_requests.length > 0) {
+					return run.pull_requests.some(candidate => candidate.number === pullRequest);
+				}
+				return (
+					headBranch !== undefined &&
+					run.head_branch === headBranch &&
+					Date.parse(run.created_at) >= pullRequestCreatedAtMs
+				);
+			}),
 		);
 	}
-	const runsForPullRequest = workflowRuns.filter(run => {
-		if (run.event !== 'pull_request_target') return false;
-		const governanceWorkflowPath = '.github/workflows/agent-governance.yaml';
-		if (run.path !== governanceWorkflowPath && !run.path.startsWith(`${governanceWorkflowPath}@`)) {
-			return false;
-		}
-		if (run.pull_requests && run.pull_requests.length > 0) {
-			return run.pull_requests.some(candidate => candidate.number === pullRequest);
-		}
-		return (
-			headBranch !== undefined &&
-			run.head_branch === headBranch &&
-			Date.parse(run.created_at) >= pullRequestCreatedAtMs
-		);
-	});
 	const decisions: GitHubEnvironmentDecisionEvidence[] = [];
 	for (const run of runsForPullRequest) {
 		const approvals = GitHubEnvironmentApprovalPagesSchema.parse(
