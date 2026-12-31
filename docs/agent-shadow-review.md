@@ -91,18 +91,35 @@ pnpm agent:governance shadow-check \
   --head origin/branch-do-pr
 ```
 
-Os dois comandos consultam o estado do PR, a lista completa de arquivos e as
-reviews submetidas pela API do GitHub usando `gh api`. O relatório precisa de
-acesso de leitura a pull requests no repositório. O primeiro registro de decisão
-humana é a review mais antiga com estado `APPROVED` ou `CHANGES_REQUESTED` feita
-por um usuário humano. A data registrada no ledger precisa corresponder a essa
-review; se o PR ainda não tiver decisão humana, o registro deve continuar
-pendente. Isso impede que o ledger mova a primeira decisão para depois dos
-pareceres dos agentes. A base, o head, a data de criação e os paths registrados
-precisam corresponder ao estado atual do PR, inclusive em PRs fechados ou
-merged. Para PRs merged, a primeira decisão humana precisa anteceder `merged_at`
-e `recordedAt` não pode antecedê-lo. Se a API não devolver todos os arquivos ou
-reviews, a avaliação falha fechada.
+Os dois comandos consultam o estado do PR, a lista completa de arquivos, as
+reviews, os runs de workflow, as aprovações do Environment e os eventos do PR
+pela API do GitHub usando `gh api`. O relatório precisa de acesso de leitura a
+pull requests, Actions e eventos de issues no repositório.
+
+A primeira decisão humana é a mais antiga entre uma review decisória submetida
+por um usuário (`APPROVED`, `CHANGES_REQUESTED` ou `DISMISSED`) e uma decisão
+registrada no Environment `agent-governance-review`. Reviews de comentário sem
+autor identificável são ignoradas; uma review decisória sem autor ou horário de
+submissão bloqueia a avaliação. Uma review dismissada mantém o horário de sua
+decisão original.
+
+A API de aprovações do Actions não fornece o horário da decisão do Environment.
+Por isso, o comando usa como aproximação o evento `deployed` mais antigo do
+GitHub Actions que cai entre a criação e a última atualização de um workflow
+run associado ao PR cuja aprovação do Environment foi aprovada ou rejeitada.
+O horário aproximado é comparado com as reviews para selecionar a primeira
+decisão humana. Se não houver um evento correlacionável, a avaliação bloqueia,
+a menos que uma review humana já tenha ocorrido antes da criação de todos os
+runs decisórios do Environment. Essa aproximação pode ocorrer depois da
+aprovação real; ela segue a decisão do maintainer para este piloto.
+
+A data registrada no ledger precisa corresponder à primeira decisão calculada;
+se o PR ainda não tiver decisão humana, o registro deve continuar pendente. A
+base, o head, a data de criação e os paths registrados precisam corresponder ao
+estado atual do PR, inclusive em PRs fechados ou merged. Para PRs merged, a
+primeira decisão humana precisa anteceder `merged_at` e `recordedAt` não pode
+antecedê-lo. Se a API não devolver todos os arquivos, reviews, runs ou eventos,
+a avaliação falha fechada.
 
 O runner procura `gh` somente nestes caminhos absolutos: `/opt/homebrew/bin/gh`,
 `/usr/local/bin/gh` e `/usr/bin/gh`. Para uma instalação em outro caminho,

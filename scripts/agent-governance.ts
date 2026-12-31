@@ -37,7 +37,7 @@ const GitHubPullRequestSchema = z.object({
 	state: z.enum(['open', 'closed']),
 	merged_at: z.iso.datetime().nullable(),
 	created_at: z.iso.datetime(),
-	head: z.object({ sha: z.string() }),
+	head: z.object({ sha: z.string(), ref: z.string().trim().min(1).optional() }),
 	base: z.object({ sha: z.string() }),
 	changed_files: z.number().int().nonnegative(),
 });
@@ -51,9 +51,42 @@ const GitHubPullRequestFilePagesSchema = z.array(GitHubPullRequestFilesSchema);
 const GitHubPullRequestReviewSchema = z.object({
 	state: z.string().trim().min(1),
 	submitted_at: z.iso.datetime().nullable().optional(),
-	user: z.object({ type: z.string().trim().min(1) }),
+	user: z.object({ type: z.string().trim().min(1) }).nullable(),
 });
 const GitHubPullRequestReviewPagesSchema = z.array(z.array(GitHubPullRequestReviewSchema));
+const HUMAN_DECISION_REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
+const GitHubWorkflowRunSchema = z.object({
+	id: z.number().int().positive(),
+	event: z.string().trim().min(1),
+	path: z.string().trim().min(1),
+	head_branch: z.string().trim().min(1).nullable().optional(),
+	created_at: z.iso.datetime(),
+	updated_at: z.iso.datetime(),
+	pull_requests: z
+		.array(z.object({ number: z.number().int().positive() }))
+		.nullable()
+		.optional(),
+});
+const GitHubWorkflowRunsPageSchema = z.object({
+	total_count: z.number().int().nonnegative(),
+	workflow_runs: z.array(GitHubWorkflowRunSchema),
+});
+const GitHubWorkflowRunPagesSchema = z.array(GitHubWorkflowRunsPageSchema);
+const GitHubEnvironmentApprovalSchema = z.object({
+	state: z.enum(['approved', 'rejected', 'pending']),
+	environments: z.array(z.object({ name: z.string().trim().min(1) })),
+});
+const GitHubEnvironmentApprovalPagesSchema = z.array(GitHubEnvironmentApprovalSchema);
+const GitHubIssueEventSchema = z.object({
+	event: z.string().trim().min(1),
+	created_at: z.iso.datetime(),
+	performed_via_github_app: z
+		.object({ slug: z.string().trim().min(1) })
+		.nullable()
+		.optional(),
+});
+const GitHubIssueEventPagesSchema = z.array(z.array(GitHubIssueEventSchema));
+const ENVIRONMENT_NAME = 'agent-governance-review';
 const GITHUB_CLI_CANDIDATES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'];
 const GITHUB_CLI_PATH_ENV = 'AGENT_GOVERNANCE_GH_PATH';
 const GIT_CLI_PATH_ENV = 'AGENT_GOVERNANCE_GIT_PATH';
@@ -147,6 +180,191 @@ export function resolveGitCLIPath(
 	throw new Error('Git was not found in a supported absolute location');
 }
 
+export function firstHumanDecisionAtFromReviews(
+	reviews: readonly z.infer<typeof GitHubPullRequestReviewSchema>[],
+	pullRequest: number,
+): string | null {
+	const decisionReviews = reviews.filter(review =>
+		HUMAN_DECISION_REVIEW_STATES.has(review.state.toUpperCase()),
+	);
+	for (const review of decisionReviews) {
+		if (review.user === null) {
+			throw new Error(`decision review for PR #${pullRequest} has no identifiable author`);
+		}
+	}
+	const humanDecisionReviews = decisionReviews.filter(review => review.user?.type === 'User');
+	for (const review of humanDecisionReviews) {
+		if (review.submitted_at === undefined || review.submitted_at === null) {
+			throw new Error(`decision review for PR #${pullRequest} has no submission timestamp`);
+		}
+	}
+	const firstDecisionAt = humanDecisionReviews
+		.map(review => Date.parse(review.submitted_at ?? ''))
+		.sort((left, right) => left - right)[0];
+	return firstDecisionAt === undefined ? null : new Date(firstDecisionAt).toISOString();
+}
+
+export type GitHubEnvironmentDecisionEvidence = {
+	runCreatedAt: string;
+	runUpdatedAt: string;
+	deployedAt: string | null;
+};
+
+export function firstHumanDecisionEvidenceFromGitHub(
+	reviews: readonly z.infer<typeof GitHubPullRequestReviewSchema>[],
+	pullRequest: number,
+	environmentDecisions: readonly GitHubEnvironmentDecisionEvidence[],
+): {
+	firstHumanDecisionAt: string | null;
+	environmentDecisionTimestampUnknown: boolean;
+} {
+	const firstReviewAt = firstHumanDecisionAtFromReviews(reviews, pullRequest);
+	const knownDecisionTimes = firstReviewAt === null ? [] : [Date.parse(firstReviewAt)];
+	const unresolvedEnvironmentDecisions: GitHubEnvironmentDecisionEvidence[] = [];
+
+	for (const decision of environmentDecisions) {
+		const runCreatedAt = Date.parse(decision.runCreatedAt);
+		const runUpdatedAt = Date.parse(decision.runUpdatedAt);
+		if (
+			!Number.isFinite(runCreatedAt) ||
+			!Number.isFinite(runUpdatedAt) ||
+			runUpdatedAt < runCreatedAt
+		) {
+			throw new Error(`invalid Environment workflow run interval for PR #${pullRequest}`);
+		}
+		if (decision.deployedAt === null) {
+			unresolvedEnvironmentDecisions.push(decision);
+			continue;
+		}
+		const deployedAt = Date.parse(decision.deployedAt);
+		if (!Number.isFinite(deployedAt) || deployedAt < runCreatedAt || deployedAt > runUpdatedAt) {
+			unresolvedEnvironmentDecisions.push(decision);
+			continue;
+		}
+		knownDecisionTimes.push(deployedAt);
+	}
+
+	knownDecisionTimes.sort((left, right) => left - right);
+	const earliestKnownDecisionAt = knownDecisionTimes[0];
+	if (
+		unresolvedEnvironmentDecisions.some(
+			decision =>
+				earliestKnownDecisionAt === undefined ||
+				Date.parse(decision.runCreatedAt) <= earliestKnownDecisionAt,
+		)
+	) {
+		return {
+			firstHumanDecisionAt: null,
+			environmentDecisionTimestampUnknown: true,
+		};
+	}
+	return {
+		firstHumanDecisionAt:
+			earliestKnownDecisionAt === undefined
+				? null
+				: new Date(earliestKnownDecisionAt).toISOString(),
+		environmentDecisionTimestampUnknown: false,
+	};
+}
+
+function runGitHubAPI(githubCliPath: string, args: string[]): unknown {
+	return JSON.parse(
+		execFileSync(githubCliPath, ['api', ...args], {
+			encoding: 'utf8',
+			maxBuffer: 8 * 1024 * 1024,
+		}),
+	) as unknown;
+}
+
+function fetchEnvironmentDecisionEvidence(
+	repository: string,
+	pullRequest: number,
+	headBranch: string | undefined,
+	githubCliPath: string,
+): GitHubEnvironmentDecisionEvidence[] {
+	const branchQuery = headBranch === undefined ? '' : `&branch=${encodeURIComponent(headBranch)}`;
+	const workflowRunPages = GitHubWorkflowRunPagesSchema.parse(
+		runGitHubAPI(githubCliPath, [
+			'--paginate',
+			'--slurp',
+			'repos/' +
+				repository +
+				'/actions/runs?event=pull_request_target' +
+				branchQuery +
+				'&per_page=100',
+		]),
+	);
+	const workflowRuns = workflowRunPages.flatMap(page => page.workflow_runs);
+	const reportedRunCount = workflowRunPages[0]?.total_count ?? 0;
+	if (reportedRunCount > workflowRuns.length) {
+		throw new Error(
+			'GitHub returned ' +
+				workflowRuns.length +
+				' of ' +
+				reportedRunCount +
+				' workflow runs for PR #' +
+				pullRequest +
+				'; refusing incomplete Environment history',
+		);
+	}
+	const runsForPullRequest = workflowRuns.filter(run => {
+		if (run.event !== 'pull_request_target') return false;
+		const governanceWorkflowPath = '.github/workflows/agent-governance.yaml';
+		if (run.path !== governanceWorkflowPath && !run.path.startsWith(`${governanceWorkflowPath}@`)) {
+			return false;
+		}
+		if (run.pull_requests && run.pull_requests.length > 0) {
+			return run.pull_requests.some(candidate => candidate.number === pullRequest);
+		}
+		return headBranch !== undefined && run.head_branch === headBranch;
+	});
+	const decisions: GitHubEnvironmentDecisionEvidence[] = [];
+	for (const run of runsForPullRequest) {
+		const approvals = GitHubEnvironmentApprovalPagesSchema.parse(
+			runGitHubAPI(githubCliPath, [`repos/${repository}/actions/runs/${run.id}/approvals`]),
+		);
+		if (
+			!approvals.some(
+				approval =>
+					approval.state !== 'pending' &&
+					approval.environments.some(environment => environment.name === ENVIRONMENT_NAME),
+			)
+		) {
+			continue;
+		}
+		decisions.push({
+			runCreatedAt: run.created_at,
+			runUpdatedAt: run.updated_at,
+			deployedAt: null,
+		});
+	}
+	if (decisions.length === 0) return decisions;
+
+	const issueEventPages = GitHubIssueEventPagesSchema.parse(
+		runGitHubAPI(githubCliPath, [
+			'--paginate',
+			'--slurp',
+			`repos/${repository}/issues/${pullRequest}/events?per_page=100`,
+		]),
+	);
+	const deployedEvents = issueEventPages
+		.flat()
+		.filter(event => event.event === 'deployed')
+		.filter(event => event.performed_via_github_app?.slug === 'github-actions')
+		.map(event => Date.parse(event.created_at));
+	return decisions.map(decision => {
+		const runCreatedAt = Date.parse(decision.runCreatedAt);
+		const runUpdatedAt = Date.parse(decision.runUpdatedAt);
+		const deployedAt = deployedEvents
+			.filter(eventAt => eventAt >= runCreatedAt && eventAt <= runUpdatedAt)
+			.sort((left, right) => left - right)[0];
+		return {
+			...decision,
+			deployedAt: deployedAt === undefined ? null : new Date(deployedAt).toISOString(),
+		};
+	});
+}
+
 export function fetchCurrentGitHubPRStates(
 	repositoryInput: string,
 	records: readonly Pick<ShadowReviewRecord, 'pullRequest'>[],
@@ -166,7 +384,7 @@ export function fetchCurrentGitHubPRStates(
 					[
 						'api',
 						'--jq',
-						'{state, merged_at, created_at, head: {sha: .head.sha}, base: {sha: .base.sha}, changed_files}',
+						'{state, merged_at, created_at, head: {sha: .head.sha, ref: .head.ref}, base: {sha: .base.sha}, changed_files}',
 						endpoint,
 					],
 					{ encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
@@ -201,23 +419,23 @@ export function fetchCurrentGitHubPRStates(
 			),
 		);
 		const reviews = GitHubPullRequestReviewPagesSchema.parse(reviewPages).flat();
-		const firstHumanDecisionAt = reviews
-			.filter(
-				review =>
-					review.user.type === 'User' &&
-					review.submitted_at !== undefined &&
-					review.submitted_at !== null &&
-					['APPROVED', 'CHANGES_REQUESTED'].includes(review.state.toUpperCase()),
-			)
-			.map(review => Date.parse(review.submitted_at ?? ''))
-			.sort((left, right) => left - right)[0];
+		const environmentDecisionEvidence = fetchEnvironmentDecisionEvidence(
+			repository,
+			pullRequest,
+			metadata.head.ref,
+			githubCliPath,
+		);
+		const decisionEvidence = firstHumanDecisionEvidenceFromGitHub(
+			reviews,
+			pullRequest,
+			environmentDecisionEvidence,
+		);
 		return {
 			pullRequest,
 			status: metadata.merged_at !== null ? 'merged' : metadata.state,
 			createdAt: metadata.created_at,
 			mergedAt: metadata.merged_at,
-			firstHumanDecisionAt:
-				firstHumanDecisionAt === undefined ? null : new Date(firstHumanDecisionAt).toISOString(),
+			...decisionEvidence,
 			headSha: metadata.head.sha,
 			baseSha: metadata.base.sha,
 			changedPaths: [...changedPaths],
