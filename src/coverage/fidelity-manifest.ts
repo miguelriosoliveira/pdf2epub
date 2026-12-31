@@ -48,90 +48,113 @@ const FidelityAnnotationKindSchema = z.enum([
 	'figure',
 	'visual-mark',
 ]);
+const TEXT_BEARING_ANNOTATION_KINDS = new Set([
+	'prose',
+	'heading',
+	'footnote',
+	'caption',
+	'code',
+	'equation',
+]);
 
-const FidelityAnnotationSchema = z
-	.strictObject({
-		id: z.string().min(1),
-		page: z.number().int().positive(),
-		order: z.number().int().nonnegative(),
-		sample: z.enum(['random', 'difficult']),
-		kind: FidelityAnnotationKindSchema,
-		bbox: NormalizedBBoxSchema,
-		referenceText: z.string().optional(),
-		programmingLanguage: z.string().min(1).optional(),
-		column: z.number().int().nonnegative().optional(),
-		tableCells: z
-			.array(
-				z.strictObject({
-					row: z.number().int().nonnegative(),
-					column: z.number().int().nonnegative(),
-					referenceText: z.string(),
-					empty: z.boolean(),
-					rowSpan: z.number().int().positive().default(1),
-					colSpan: z.number().int().positive().default(1),
-				}),
-			)
-			.optional(),
-		marks: z
-			.array(
-				z.strictObject({
-					kind: z.string().min(1),
-					bbox: NormalizedBBoxSchema,
-				}),
-			)
-			.optional(),
-	})
-	.superRefine((annotation, context) => {
-		if (
-			['prose', 'heading', 'footnote', 'caption', 'code', 'equation'].includes(annotation.kind) &&
-			annotation.referenceText === undefined
-		) {
+const FidelityAnnotationBaseSchema = z.strictObject({
+	id: z.string().min(1),
+	page: z.number().int().positive(),
+	order: z.number().int().nonnegative(),
+	sample: z.enum(['random', 'difficult']),
+	kind: FidelityAnnotationKindSchema,
+	bbox: NormalizedBBoxSchema,
+	referenceText: z.string().optional(),
+	programmingLanguage: z.string().min(1).optional(),
+	column: z.number().int().nonnegative().optional(),
+	tableCells: z
+		.array(
+			z.strictObject({
+				row: z.number().int().nonnegative(),
+				column: z.number().int().nonnegative(),
+				referenceText: z.string(),
+				empty: z.boolean(),
+				rowSpan: z.number().int().positive().default(1),
+				colSpan: z.number().int().positive().default(1),
+			}),
+		)
+		.optional(),
+	marks: z
+		.array(
+			z.strictObject({
+				kind: z.string().min(1),
+				bbox: NormalizedBBoxSchema,
+			}),
+		)
+		.optional(),
+});
+
+type FidelityAnnotationValue = z.infer<typeof FidelityAnnotationBaseSchema>;
+
+function validateTableAnnotationCells(
+	annotation: FidelityAnnotationValue,
+	context: z.RefinementCtx,
+): void {
+	if (annotation.kind !== 'table' || !annotation.tableCells) return;
+	const cells = new Set<string>();
+	for (const [index, cell] of annotation.tableCells.entries()) {
+		const key = `${cell.row}:${cell.column}`;
+		if (cells.has(key)) {
 			context.addIssue({
 				code: 'custom',
-				path: ['referenceText'],
-				message: 'Text-bearing annotations require referenceText.',
+				path: ['tableCells', index],
+				message: 'Table cell coordinates must be unique.',
 			});
 		}
-		if (annotation.kind === 'code' && annotation.programmingLanguage === undefined) {
+		cells.add(key);
+		if (cell.empty !== (cell.referenceText.length === 0)) {
 			context.addIssue({
 				code: 'custom',
-				path: ['programmingLanguage'],
-				message: 'Code annotations require programmingLanguage.',
+				path: ['tableCells', index, 'empty'],
+				message:
+					'Empty table cells must have empty referenceText, and nonempty cells must have text.',
 			});
 		}
-		if (
-			annotation.kind === 'table' &&
-			(!annotation.tableCells || annotation.tableCells.length === 0)
-		) {
-			context.addIssue({
-				code: 'custom',
-				path: ['tableCells'],
-				message: 'Table annotations require at least one annotated cell.',
-			});
-		}
-		if (annotation.kind === 'table' && annotation.tableCells) {
-			const cells = new Set<string>();
-			for (const [index, cell] of annotation.tableCells.entries()) {
-				const key = `${cell.row}:${cell.column}`;
-				if (cells.has(key)) {
-					context.addIssue({
-						code: 'custom',
-						path: ['tableCells', index],
-						message: 'Table cell coordinates must be unique.',
-					});
-				}
-				cells.add(key);
-				if (cell.empty !== (cell.referenceText.length === 0)) {
-					context.addIssue({
-						code: 'custom',
-						path: ['tableCells', index, 'empty'],
-						message:
-							'Empty table cells must have empty referenceText, and nonempty cells must have text.',
-					});
-				}
-			}
-		}
-	});
+	}
+}
+
+function validateFidelityAnnotation(
+	annotation: FidelityAnnotationValue,
+	context: z.RefinementCtx,
+): void {
+	if (
+		TEXT_BEARING_ANNOTATION_KINDS.has(annotation.kind) &&
+		annotation.referenceText === undefined
+	) {
+		context.addIssue({
+			code: 'custom',
+			path: ['referenceText'],
+			message: 'Text-bearing annotations require referenceText.',
+		});
+	}
+	if (annotation.kind === 'code' && annotation.programmingLanguage === undefined) {
+		context.addIssue({
+			code: 'custom',
+			path: ['programmingLanguage'],
+			message: 'Code annotations require programmingLanguage.',
+		});
+	}
+	if (
+		annotation.kind === 'table' &&
+		(!annotation.tableCells || annotation.tableCells.length === 0)
+	) {
+		context.addIssue({
+			code: 'custom',
+			path: ['tableCells'],
+			message: 'Table annotations require at least one annotated cell.',
+		});
+	}
+	validateTableAnnotationCells(annotation, context);
+}
+
+const FidelityAnnotationSchema = FidelityAnnotationBaseSchema.superRefine(
+	validateFidelityAnnotation,
+);
 
 const FidelityChapterSchema = z.strictObject({
 	id: z.string().min(1),
@@ -148,410 +171,502 @@ const FidelityPageAuditSchema = z.strictObject({
 	ambiguousTextSecondReviewed: z.literal(true),
 });
 
-const FidelityBookSchema = z
-	.strictObject({
-		id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
-		role: z.enum(['development', 'holdout']),
-		holdoutKind: FidelityBenchmarkHoldoutKindSchema.optional(),
-		pdfPath: z.string().refine(isAbsolute, 'PDF path must be absolute.'),
-		pdfSha256: z.string().regex(/^[a-f0-9]{64}$/),
-		totalPages: z.number().int().positive(),
-		language: z.enum(['en', 'pt']),
-		features: z
-			.array(FidelityBenchmarkFeatureSchema)
-			.min(1)
-			.refine(features => new Set(features).size === features.length, 'Features must be unique.'),
-		codeLanguages: z
-			.array(z.string().min(1))
-			.default([])
-			.refine(
-				languages => new Set(languages).size === languages.length,
-				'Code languages must be unique.',
-			),
-		chapters: z.array(FidelityChapterSchema).min(1),
-		chapterListSecondReviewed: z.literal(true),
-		randomCandidatePages: z
-			.array(z.number().int().positive())
-			.min(20)
-			.refine(
-				pages => new Set(pages).size === pages.length,
-				'Random candidate pages must be unique.',
-			),
-		randomCandidatePagesSecondReviewed: z.literal(true),
-		pageAudits: z.array(FidelityPageAuditSchema).min(20),
-		annotations: z.array(FidelityAnnotationSchema).min(1),
-		authorization: z.strictObject({
-			basis: z.enum(['public-domain', 'open-license', 'written-permission']),
-			evidenceUrl: z.url(),
-			automatedProcessingAllowed: z.literal(true),
-		}),
-		reviewMinutes: z.number().nonnegative(),
-	})
-	.superRefine((book, context) => {
-		if (book.role === 'holdout' && !book.holdoutKind) {
-			context.addIssue({
-				code: 'custom',
-				path: ['holdoutKind'],
-				message: 'Holdout books require a holdout kind.',
-			});
-		}
-		if (book.role === 'development' && book.holdoutKind) {
-			context.addIssue({
-				code: 'custom',
-				path: ['holdoutKind'],
-				message: 'Development books cannot have a holdout kind.',
-			});
-		}
-		if (
-			book.holdoutKind === 'technical-scan' &&
-			(!book.features.includes('scanned') ||
-				(!book.features.includes('mathematics') && !book.features.includes('code')))
-		) {
-			context.addIssue({
-				code: 'custom',
-				path: ['holdoutKind'],
-				message: 'The technical-scan holdout needs a scanned math or code book.',
-			});
-		}
-		if (
-			book.holdoutKind === 'prose-scan' &&
-			(!book.features.includes('scanned') ||
-				(!book.features.includes('fiction') && !book.features.includes('prose-nonfiction')))
-		) {
-			context.addIssue({
-				code: 'custom',
-				path: ['holdoutKind'],
-				message: 'The prose-scan holdout needs a scanned fiction or prose nonfiction book.',
-			});
-		}
-		if (book.holdoutKind === 'native-or-mixed' && !book.features.includes('native-text')) {
-			context.addIssue({
-				code: 'custom',
-				path: ['holdoutKind'],
-				message: 'The native-or-mixed holdout needs a native-text feature.',
-			});
-		}
+const FidelityBookBaseSchema = z.strictObject({
+	id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+	role: z.enum(['development', 'holdout']),
+	holdoutKind: FidelityBenchmarkHoldoutKindSchema.optional(),
+	pdfPath: z.string().refine(isAbsolute, 'PDF path must be absolute.'),
+	pdfSha256: z.string().regex(/^[a-f0-9]{64}$/),
+	totalPages: z.number().int().positive(),
+	language: z.enum(['en', 'pt']),
+	features: z
+		.array(FidelityBenchmarkFeatureSchema)
+		.min(1)
+		.refine(features => new Set(features).size === features.length, 'Features must be unique.'),
+	codeLanguages: z
+		.array(z.string().min(1))
+		.default([])
+		.refine(
+			languages => new Set(languages).size === languages.length,
+			'Code languages must be unique.',
+		),
+	chapters: z.array(FidelityChapterSchema).min(1),
+	chapterListSecondReviewed: z.literal(true),
+	randomCandidatePages: z
+		.array(z.number().int().positive())
+		.min(20)
+		.refine(
+			pages => new Set(pages).size === pages.length,
+			'Random candidate pages must be unique.',
+		),
+	randomCandidatePagesSecondReviewed: z.literal(true),
+	pageAudits: z.array(FidelityPageAuditSchema).min(20),
+	annotations: z.array(FidelityAnnotationSchema).min(1),
+	authorization: z.strictObject({
+		basis: z.enum(['public-domain', 'open-license', 'written-permission']),
+		evidenceUrl: z.url(),
+		automatedProcessingAllowed: z.literal(true),
+	}),
+	reviewMinutes: z.number().nonnegative(),
+});
 
-		for (const [index, chapter] of book.chapters.entries()) {
-			if (chapter.endPage < chapter.startPage) {
-				context.addIssue({
-					code: 'custom',
-					path: ['chapters', index, 'endPage'],
-					message: 'Chapter endPage must not precede startPage.',
-				});
-			}
-			if (chapter.endPage > book.totalPages) {
-				context.addIssue({
-					code: 'custom',
-					path: ['chapters', index, 'endPage'],
-					message: 'Chapter endPage must fall within the PDF.',
-				});
-			}
-		}
-		for (const [index, page] of book.randomCandidatePages.entries()) {
-			if (page > book.totalPages) {
-				context.addIssue({
-					code: 'custom',
-					path: ['randomCandidatePages', index],
-					message: 'Random body-page candidates must fall within the PDF.',
-				});
-			}
-		}
-		const chapterIds = new Set<string>();
-		let previousChapterStart = 0;
-		for (const [index, chapter] of book.chapters.entries()) {
-			if (chapterIds.has(chapter.id)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['chapters', index, 'id'],
-					message: 'Chapter IDs must be unique within a book.',
-				});
-			}
-			chapterIds.add(chapter.id);
-			if (chapter.startPage < previousChapterStart) {
-				context.addIssue({
-					code: 'custom',
-					path: ['chapters', index, 'startPage'],
-					message: 'Chapter entries must be ordered by startPage.',
-				});
-			}
-			previousChapterStart = chapter.startPage;
-		}
-		for (const [index, annotation] of book.annotations.entries()) {
-			if (annotation.page > book.totalPages) {
-				context.addIssue({
-					code: 'custom',
-					path: ['annotations', index, 'page'],
-					message: 'Annotation page must fall within the PDF.',
-				});
-			}
-		}
-		const auditPages = new Map<number, 'random' | 'difficult'>();
-		for (const [index, audit] of book.pageAudits.entries()) {
-			if (audit.page > book.totalPages) {
-				context.addIssue({
-					code: 'custom',
-					path: ['pageAudits', index, 'page'],
-					message: 'Audited page must fall within the PDF.',
-				});
-			}
-			if (auditPages.has(audit.page)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['pageAudits', index, 'page'],
-					message: 'Audited page numbers must be unique.',
-				});
-			}
-			auditPages.set(audit.page, audit.sample);
-		}
-		for (const sample of ['random', 'difficult'] as const) {
-			const count = book.pageAudits.filter(audit => audit.sample === sample).length;
-			if (count !== 10) {
-				context.addIssue({
-					code: 'custom',
-					path: ['pageAudits'],
-					message: `Each book needs exactly ten ${sample} page audits.`,
-				});
-			}
-		}
-		for (const [index, annotation] of book.annotations.entries()) {
-			if (auditPages.get(annotation.page) !== annotation.sample) {
-				context.addIssue({
-					code: 'custom',
-					path: ['annotations', index, 'sample'],
-					message: 'Every annotation must match an audited page and its sample category.',
-				});
-			}
-		}
-		const annotationIds = new Set<string>();
-		const pageOrders = new Set<string>();
-		for (const [index, annotation] of book.annotations.entries()) {
-			if (annotationIds.has(annotation.id)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['annotations', index, 'id'],
-					message: 'Annotation IDs must be unique within a book.',
-				});
-			}
-			annotationIds.add(annotation.id);
-			const pageOrder = `${annotation.page}:${annotation.order}`;
-			if (pageOrders.has(pageOrder)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['annotations', index, 'order'],
-					message: 'Annotation order values must be unique on each page.',
-				});
-			}
-			pageOrders.add(pageOrder);
-		}
+type FidelityBookValue = z.infer<typeof FidelityBookBaseSchema>;
+type FidelityIssueContext = z.RefinementCtx;
+type FidelityIssuePath = (string | number)[];
 
-		const sampleByPage = new Map<number, 'random' | 'difficult'>();
-		for (const annotation of book.annotations) {
-			const existingSample = sampleByPage.get(annotation.page);
-			if (existingSample && existingSample !== annotation.sample) {
-				context.addIssue({
-					code: 'custom',
-					path: ['annotations'],
-					message: 'A sampled page cannot be both random and difficult.',
-				});
-			}
-			sampleByPage.set(annotation.page, annotation.sample);
-		}
+function addFidelityIssue(
+	context: FidelityIssueContext,
+	path: FidelityIssuePath,
+	message: string,
+): void {
+	context.addIssue({ code: 'custom', path, message });
+}
 
-		const distinctPages = (sample: 'random' | 'difficult') =>
-			new Set(book.annotations.filter(annotation => annotation.sample === sample).map(a => a.page));
-		for (const sample of ['random', 'difficult'] as const) {
-			if (distinctPages(sample).size < 10) {
-				context.addIssue({
-					code: 'custom',
-					path: ['annotations'],
-					message: `Each book needs ten distinct ${sample} pages.`,
-				});
-			}
-		}
-		for (const [index, audit] of book.pageAudits.entries()) {
-			if (!book.annotations.some(annotation => annotation.page === audit.page)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['pageAudits', index, 'page'],
-					message: 'Every audited page needs at least one source-region annotation.',
-				});
-			}
-		}
+function validateBookRole(book: FidelityBookValue, context: FidelityIssueContext): void {
+	if (book.role === 'holdout' && !book.holdoutKind) {
+		addFidelityIssue(context, ['holdoutKind'], 'Holdout books require a holdout kind.');
+	}
+	if (book.role === 'development' && book.holdoutKind) {
+		addFidelityIssue(context, ['holdoutKind'], 'Development books cannot have a holdout kind.');
+	}
+}
 
-		const proseKinds = new Set(['prose', 'heading', 'footnote', 'caption']);
-		const proseCharacters = book.annotations.reduce((count, annotation) => {
-			if (!proseKinds.has(annotation.kind) || annotation.referenceText === undefined) return count;
-			return (
-				count +
-				Array.from(annotation.referenceText.normalize('NFC').replace(/\s+/gu, ' ').trim()).length
-			);
-		}, 0);
-		if (proseCharacters < 10_000) {
-			context.addIssue({
-				code: 'custom',
-				path: ['annotations'],
-				message: 'Each book needs at least 10,000 annotated prose characters.',
-			});
-		}
-		for (const feature of book.features) {
-			const requiredKind =
-				feature === 'code'
-					? 'code'
-					: feature === 'mathematics'
-						? 'equation'
-						: feature === 'footnotes'
-							? 'footnote'
-							: undefined;
-			if (requiredKind && !book.annotations.some(annotation => annotation.kind === requiredKind)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['annotations'],
-					message: `The ${feature} category needs at least one ${requiredKind} annotation.`,
-				});
-			}
-		}
-		for (const language of book.codeLanguages) {
-			if (
-				!book.annotations.some(
-					annotation => annotation.kind === 'code' && annotation.programmingLanguage === language,
-				)
-			) {
-				context.addIssue({
-					code: 'custom',
-					path: ['codeLanguages'],
-					message: `Code language ${language} needs an annotated code region.`,
-				});
-			}
-		}
-		if (
-			book.features.includes('multiple-columns') &&
-			![...new Set(book.annotations.map(annotation => annotation.page))].some(page => {
-				const columns = new Set(
-					book.annotations
-						.filter(annotation => annotation.page === page && annotation.column !== undefined)
-						.map(annotation => annotation.column),
-				);
-				return columns.size >= 2;
-			})
-		) {
-			context.addIssue({
-				code: 'custom',
-				path: ['annotations'],
-				message: 'The multiple-columns category needs annotations for two columns on one page.',
-			});
-		}
-	});
-
-export const FidelityBenchmarkManifestSchema = z
-	.strictObject({
-		version: z.literal(2),
-		splitId: z.string().min(1),
-		frozenAt: z.iso.datetime(),
-		randomSeed: z.string().min(1),
-		runtimeLock: FidelityRuntimeLockSchema,
-		books: z.array(FidelityBookSchema).min(8),
-	})
-	.superRefine((manifest, context) => {
-		const ids = new Set<string>();
-		const paths = new Set<string>();
-		for (const [index, book] of manifest.books.entries()) {
-			if (ids.has(book.id)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['books', index, 'id'],
-					message: 'Book IDs must be unique.',
-				});
-			}
-			ids.add(book.id);
-			if (paths.has(book.pdfPath)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['books', index, 'pdfPath'],
-					message: 'Each book must use a distinct PDF path.',
-				});
-			}
-			paths.add(book.pdfPath);
-		}
-
-		const holdouts = manifest.books.filter(book => book.role === 'holdout');
-		for (const [index, book] of manifest.books.entries()) {
-			const selectedRandomPages = book.pageAudits
-				.filter(audit => audit.sample === 'random')
-				.map(audit => audit.page)
-				.sort((left, right) => left - right);
-			const expectedRandomPages = selectSeededRandomBodyPages(
-				manifest.randomSeed,
-				book.id,
-				book.randomCandidatePages,
-			);
-			if (
-				selectedRandomPages.length !== expectedRandomPages.length ||
-				selectedRandomPages.some((page, pageIndex) => page !== expectedRandomPages[pageIndex])
-			) {
-				context.addIssue({
-					code: 'custom',
-					path: ['books', index, 'pageAudits'],
-					message:
-						'Random pages must equal the ten deterministic selections from reviewed body-page candidates.',
-				});
-			}
-		}
-
-		const holdoutKinds = new Set(
-			holdouts.flatMap(book => (book.holdoutKind ? [book.holdoutKind] : [])),
+function validateHoldoutFeatures(book: FidelityBookValue, context: FidelityIssueContext): void {
+	const features = new Set(book.features);
+	if (
+		book.holdoutKind === 'technical-scan' &&
+		(!features.has('scanned') || (!features.has('mathematics') && !features.has('code')))
+	) {
+		addFidelityIssue(
+			context,
+			['holdoutKind'],
+			'The technical-scan holdout needs a scanned math or code book.',
 		);
-		for (const kind of FidelityBenchmarkHoldoutKindSchema.options) {
-			if (!holdoutKinds.has(kind)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['books'],
-					message: `The frozen holdout split needs a ${kind} book.`,
-				});
-			}
-		}
-
-		const allFeatures = new Set(manifest.books.flatMap(book => book.features));
-		for (const feature of FidelityBenchmarkFeatureSchema.options) {
-			if (!allFeatures.has(feature)) {
-				context.addIssue({
-					code: 'custom',
-					path: ['books'],
-					message: `The corpus is missing the ${feature} category.`,
-				});
-			}
-		}
-		if (!manifest.books.some(book => book.language === 'en')) {
-			context.addIssue({
-				code: 'custom',
-				path: ['books'],
-				message: 'Corpus needs an English book.',
-			});
-		}
-		if (!manifest.books.some(book => book.language === 'pt')) {
-			context.addIssue({
-				code: 'custom',
-				path: ['books'],
-				message: 'Corpus needs a Portuguese book.',
-			});
-		}
-		const codeLanguages = new Set(
-			manifest.books.flatMap(book =>
-				book.annotations.flatMap(annotation =>
-					annotation.kind === 'code' && annotation.programmingLanguage
-						? [annotation.programmingLanguage]
-						: [],
-				),
-			),
+	}
+	if (
+		book.holdoutKind === 'prose-scan' &&
+		(!features.has('scanned') || (!features.has('fiction') && !features.has('prose-nonfiction')))
+	) {
+		addFidelityIssue(
+			context,
+			['holdoutKind'],
+			'The prose-scan holdout needs a scanned fiction or prose nonfiction book.',
 		);
-		if (codeLanguages.size < 2) {
-			context.addIssue({
-				code: 'custom',
-				path: ['books'],
-				message: 'Corpus needs code annotations in at least two programming languages.',
-			});
+	}
+	if (book.holdoutKind === 'native-or-mixed' && !features.has('native-text')) {
+		addFidelityIssue(
+			context,
+			['holdoutKind'],
+			'The native-or-mixed holdout needs a native-text feature.',
+		);
+	}
+}
+
+function validateBookChapters(book: FidelityBookValue, context: FidelityIssueContext): void {
+	const chapterIds = new Set<string>();
+	let previousChapterStart = 0;
+	for (const [index, chapter] of book.chapters.entries()) {
+		if (chapter.endPage < chapter.startPage) {
+			addFidelityIssue(
+				context,
+				['chapters', index, 'endPage'],
+				'Chapter endPage must not precede startPage.',
+			);
 		}
-	});
+		if (chapter.endPage > book.totalPages) {
+			addFidelityIssue(
+				context,
+				['chapters', index, 'endPage'],
+				'Chapter endPage must fall within the PDF.',
+			);
+		}
+		if (chapterIds.has(chapter.id)) {
+			addFidelityIssue(
+				context,
+				['chapters', index, 'id'],
+				'Chapter IDs must be unique within a book.',
+			);
+		}
+		chapterIds.add(chapter.id);
+		if (chapter.startPage < previousChapterStart) {
+			addFidelityIssue(
+				context,
+				['chapters', index, 'startPage'],
+				'Chapter entries must be ordered by startPage.',
+			);
+		}
+		previousChapterStart = chapter.startPage;
+	}
+}
+
+function validateBookPageBounds(book: FidelityBookValue, context: FidelityIssueContext): void {
+	for (const [index, page] of book.randomCandidatePages.entries()) {
+		if (page > book.totalPages) {
+			addFidelityIssue(
+				context,
+				['randomCandidatePages', index],
+				'Random body-page candidates must fall within the PDF.',
+			);
+		}
+	}
+	for (const [index, annotation] of book.annotations.entries()) {
+		if (annotation.page > book.totalPages) {
+			addFidelityIssue(
+				context,
+				['annotations', index, 'page'],
+				'Annotation page must fall within the PDF.',
+			);
+		}
+	}
+}
+
+function collectAuditPages(
+	book: FidelityBookValue,
+	context: FidelityIssueContext,
+): Map<number, 'random' | 'difficult'> {
+	const auditPages = new Map<number, 'random' | 'difficult'>();
+	for (const [index, audit] of book.pageAudits.entries()) {
+		if (audit.page > book.totalPages) {
+			addFidelityIssue(
+				context,
+				['pageAudits', index, 'page'],
+				'Audited page must fall within the PDF.',
+			);
+		}
+		if (auditPages.has(audit.page)) {
+			addFidelityIssue(
+				context,
+				['pageAudits', index, 'page'],
+				'Audited page numbers must be unique.',
+			);
+		}
+		auditPages.set(audit.page, audit.sample);
+	}
+	return auditPages;
+}
+
+function validateAuditSampleCounts(book: FidelityBookValue, context: FidelityIssueContext): void {
+	for (const sample of ['random', 'difficult'] as const) {
+		const count = book.pageAudits.filter(audit => audit.sample === sample).length;
+		if (count !== 10) {
+			addFidelityIssue(
+				context,
+				['pageAudits'],
+				`Each book needs exactly ten ${sample} page audits.`,
+			);
+		}
+	}
+}
+
+function validateAnnotationAuditLinks(
+	book: FidelityBookValue,
+	auditPages: ReadonlyMap<number, 'random' | 'difficult'>,
+	context: FidelityIssueContext,
+): void {
+	for (const [index, annotation] of book.annotations.entries()) {
+		if (auditPages.get(annotation.page) !== annotation.sample) {
+			addFidelityIssue(
+				context,
+				['annotations', index, 'sample'],
+				'Every annotation must match an audited page and its sample category.',
+			);
+		}
+	}
+}
+
+function validateAnnotationIdentity(book: FidelityBookValue, context: FidelityIssueContext): void {
+	const annotationIds = new Set<string>();
+	const pageOrders = new Set<string>();
+	for (const [index, annotation] of book.annotations.entries()) {
+		if (annotationIds.has(annotation.id)) {
+			addFidelityIssue(
+				context,
+				['annotations', index, 'id'],
+				'Annotation IDs must be unique within a book.',
+			);
+		}
+		annotationIds.add(annotation.id);
+		const pageOrder = `${annotation.page}:${annotation.order}`;
+		if (pageOrders.has(pageOrder)) {
+			addFidelityIssue(
+				context,
+				['annotations', index, 'order'],
+				'Annotation order values must be unique on each page.',
+			);
+		}
+		pageOrders.add(pageOrder);
+	}
+}
+
+function validateAnnotationSampleCounts(
+	book: FidelityBookValue,
+	context: FidelityIssueContext,
+): void {
+	const sampleByPage = new Map<number, 'random' | 'difficult'>();
+	for (const annotation of book.annotations) {
+		const existingSample = sampleByPage.get(annotation.page);
+		if (existingSample && existingSample !== annotation.sample) {
+			addFidelityIssue(
+				context,
+				['annotations'],
+				'A sampled page cannot be both random and difficult.',
+			);
+		}
+		sampleByPage.set(annotation.page, annotation.sample);
+	}
+	for (const sample of ['random', 'difficult'] as const) {
+		const distinctPages = new Set(
+			book.annotations
+				.filter(annotation => annotation.sample === sample)
+				.map(annotation => annotation.page),
+		);
+		if (distinctPages.size < 10) {
+			addFidelityIssue(context, ['annotations'], `Each book needs ten distinct ${sample} pages.`);
+		}
+	}
+}
+
+function validateAuditedPagesHaveAnnotations(
+	book: FidelityBookValue,
+	context: FidelityIssueContext,
+): void {
+	for (const [index, audit] of book.pageAudits.entries()) {
+		if (!book.annotations.some(annotation => annotation.page === audit.page)) {
+			addFidelityIssue(
+				context,
+				['pageAudits', index, 'page'],
+				'Every audited page needs at least one source-region annotation.',
+			);
+		}
+	}
+}
+
+function validateProseCharacterMinimum(
+	book: FidelityBookValue,
+	context: FidelityIssueContext,
+): void {
+	const proseKinds = new Set(['prose', 'heading', 'footnote', 'caption']);
+	const proseCharacters = book.annotations.reduce((count, annotation) => {
+		if (!proseKinds.has(annotation.kind) || annotation.referenceText === undefined) return count;
+		return (
+			count +
+			Array.from(annotation.referenceText.normalize('NFC').replace(/\s+/gu, ' ').trim()).length
+		);
+	}, 0);
+	if (proseCharacters < 10_000) {
+		addFidelityIssue(
+			context,
+			['annotations'],
+			'Each book needs at least 10,000 annotated prose characters.',
+		);
+	}
+}
+
+const REQUIRED_KIND_BY_FEATURE: Partial<
+	Record<z.infer<typeof FidelityBenchmarkFeatureSchema>, string>
+> = {
+	code: 'code',
+	mathematics: 'equation',
+	footnotes: 'footnote',
+};
+
+function validateFeatureAnnotations(book: FidelityBookValue, context: FidelityIssueContext): void {
+	for (const feature of book.features) {
+		const requiredKind = REQUIRED_KIND_BY_FEATURE[feature];
+		if (!requiredKind) continue;
+		if (!book.annotations.some(annotation => annotation.kind === requiredKind)) {
+			addFidelityIssue(
+				context,
+				['annotations'],
+				`The ${feature} category needs at least one ${requiredKind} annotation.`,
+			);
+		}
+	}
+}
+
+function validateCodeLanguages(book: FidelityBookValue, context: FidelityIssueContext): void {
+	for (const language of book.codeLanguages) {
+		const languageIsAnnotated = book.annotations.some(
+			annotation => annotation.kind === 'code' && annotation.programmingLanguage === language,
+		);
+		if (!languageIsAnnotated) {
+			addFidelityIssue(
+				context,
+				['codeLanguages'],
+				`Code language ${language} needs an annotated code region.`,
+			);
+		}
+	}
+}
+
+function pageHasTwoAnnotatedColumns(book: FidelityBookValue, page: number): boolean {
+	const columns = new Set(
+		book.annotations
+			.filter(annotation => annotation.page === page && annotation.column !== undefined)
+			.map(annotation => annotation.column),
+	);
+	return columns.size >= 2;
+}
+
+function validateMultipleColumns(book: FidelityBookValue, context: FidelityIssueContext): void {
+	if (!book.features.includes('multiple-columns')) return;
+	const pages = new Set(book.annotations.map(annotation => annotation.page));
+	const hasTwoColumns = [...pages].some(page => pageHasTwoAnnotatedColumns(book, page));
+	if (!hasTwoColumns) {
+		addFidelityIssue(
+			context,
+			['annotations'],
+			'The multiple-columns category needs annotations for two columns on one page.',
+		);
+	}
+}
+
+function validateFidelityBook(book: FidelityBookValue, context: FidelityIssueContext): void {
+	validateBookRole(book, context);
+	validateHoldoutFeatures(book, context);
+	validateBookChapters(book, context);
+	validateBookPageBounds(book, context);
+	const auditPages = collectAuditPages(book, context);
+	validateAuditSampleCounts(book, context);
+	validateAnnotationAuditLinks(book, auditPages, context);
+	validateAnnotationIdentity(book, context);
+	validateAnnotationSampleCounts(book, context);
+	validateAuditedPagesHaveAnnotations(book, context);
+	validateProseCharacterMinimum(book, context);
+	validateFeatureAnnotations(book, context);
+	validateCodeLanguages(book, context);
+	validateMultipleColumns(book, context);
+}
+
+const FidelityBookSchema = FidelityBookBaseSchema.superRefine(validateFidelityBook);
+
+const FidelityBenchmarkManifestBaseSchema = z.strictObject({
+	version: z.literal(2),
+	splitId: z.string().min(1),
+	frozenAt: z.iso.datetime(),
+	randomSeed: z.string().min(1),
+	runtimeLock: FidelityRuntimeLockSchema,
+	books: z.array(FidelityBookSchema).min(8),
+});
+
+type FidelityManifestValue = z.infer<typeof FidelityBenchmarkManifestBaseSchema>;
+
+function validateUniqueManifestBooks(
+	manifest: FidelityManifestValue,
+	context: FidelityIssueContext,
+): void {
+	const ids = new Set<string>();
+	const paths = new Set<string>();
+	for (const [index, book] of manifest.books.entries()) {
+		if (ids.has(book.id))
+			addFidelityIssue(context, ['books', index, 'id'], 'Book IDs must be unique.');
+		ids.add(book.id);
+		if (paths.has(book.pdfPath)) {
+			addFidelityIssue(
+				context,
+				['books', index, 'pdfPath'],
+				'Each book must use a distinct PDF path.',
+			);
+		}
+		paths.add(book.pdfPath);
+	}
+}
+
+function samePageList(left: readonly number[], right: readonly number[]): boolean {
+	return left.length === right.length && left.every((page, index) => page === right[index]);
+}
+
+function validateRandomPageSelections(
+	manifest: FidelityManifestValue,
+	context: FidelityIssueContext,
+): void {
+	for (const [index, book] of manifest.books.entries()) {
+		const selectedRandomPages = book.pageAudits
+			.filter(audit => audit.sample === 'random')
+			.map(audit => audit.page)
+			.sort((left, right) => left - right);
+		const expectedRandomPages = selectSeededRandomBodyPages(
+			manifest.randomSeed,
+			book.id,
+			book.randomCandidatePages,
+		);
+		if (!samePageList(selectedRandomPages, expectedRandomPages)) {
+			addFidelityIssue(
+				context,
+				['books', index, 'pageAudits'],
+				'Random pages must equal the ten deterministic selections from reviewed body-page candidates.',
+			);
+		}
+	}
+}
+
+function validateHoldoutKinds(
+	manifest: FidelityManifestValue,
+	context: FidelityIssueContext,
+): void {
+	const holdouts = manifest.books.filter(book => book.role === 'holdout');
+	const holdoutKinds = new Set(
+		holdouts.flatMap(book => (book.holdoutKind ? [book.holdoutKind] : [])),
+	);
+	for (const kind of FidelityBenchmarkHoldoutKindSchema.options) {
+		if (!holdoutKinds.has(kind)) {
+			addFidelityIssue(context, ['books'], `The frozen holdout split needs a ${kind} book.`);
+		}
+	}
+}
+
+function validateCorpusFeatures(
+	manifest: FidelityManifestValue,
+	context: FidelityIssueContext,
+): void {
+	const allFeatures = new Set(manifest.books.flatMap(book => book.features));
+	for (const feature of FidelityBenchmarkFeatureSchema.options) {
+		if (!allFeatures.has(feature)) {
+			addFidelityIssue(context, ['books'], `The corpus is missing the ${feature} category.`);
+		}
+	}
+}
+
+function validateCorpusLanguagesAndCode(
+	manifest: FidelityManifestValue,
+	context: FidelityIssueContext,
+): void {
+	if (!manifest.books.some(book => book.language === 'en')) {
+		addFidelityIssue(context, ['books'], 'Corpus needs an English book.');
+	}
+	if (!manifest.books.some(book => book.language === 'pt')) {
+		addFidelityIssue(context, ['books'], 'Corpus needs a Portuguese book.');
+	}
+	const codeLanguages = new Set(
+		manifest.books.flatMap(book =>
+			book.annotations.flatMap(annotation => {
+				if (annotation.kind !== 'code' || !annotation.programmingLanguage) return [];
+				return [annotation.programmingLanguage];
+			}),
+		),
+	);
+	if (codeLanguages.size < 2) {
+		addFidelityIssue(
+			context,
+			['books'],
+			'Corpus needs code annotations in at least two programming languages.',
+		);
+	}
+}
+
+function validateFidelityManifest(
+	manifest: FidelityManifestValue,
+	context: FidelityIssueContext,
+): void {
+	validateUniqueManifestBooks(manifest, context);
+	validateRandomPageSelections(manifest, context);
+	validateHoldoutKinds(manifest, context);
+	validateCorpusFeatures(manifest, context);
+	validateCorpusLanguagesAndCode(manifest, context);
+}
+
+export const FidelityBenchmarkManifestSchema =
+	FidelityBenchmarkManifestBaseSchema.superRefine(validateFidelityManifest);
 
 export type FidelityBenchmarkManifest = z.infer<typeof FidelityBenchmarkManifestSchema>;
 export type FidelityRuntimeLock = z.infer<typeof FidelityRuntimeLockSchema>;

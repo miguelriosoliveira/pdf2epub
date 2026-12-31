@@ -68,6 +68,24 @@ export type FidelityBuildResult = FidelityCliResult & {
 	artifactPath: string;
 };
 
+function maxKnownPeakRss(normal: number | null, draft: number | null): number | null {
+	if (normal === null) return draft;
+	if (draft === null) return normal;
+	return Math.max(normal, draft);
+}
+
+function characterAccuracy(
+	hasReferenceText: boolean,
+	zeroTextFailure: boolean,
+	scoredReferenceCharacters: number,
+	editDistance: number,
+): number | null {
+	if (!hasReferenceText) return null;
+	if (zeroTextFailure) return 0;
+	if (scoredReferenceCharacters <= 0) return null;
+	return Math.max(0, 1 - editDistance / scoredReferenceCharacters);
+}
+
 /** Bind a report to the tracked working diff and the exact untracked implementation files. */
 export function fingerprintImplementation(
 	trackedDiff: string,
@@ -103,12 +121,7 @@ export async function buildFidelityArtifact(
 	const draft = await run(['build', workspace, '--out', draftEpubPath, '--draft']);
 	return {
 		exitCode: draft.exitCode,
-		peakRssBytes:
-			normal.peakRssBytes === null
-				? draft.peakRssBytes
-				: draft.peakRssBytes === null
-					? normal.peakRssBytes
-					: Math.max(normal.peakRssBytes, draft.peakRssBytes),
+		peakRssBytes: maxKnownPeakRss(normal.peakRssBytes, draft.peakRssBytes),
 		normalBuildSucceeded: false,
 		usedDraftForDiagnostics: draft.exitCode === 0,
 		artifactPath: draftEpubPath,
@@ -253,13 +266,12 @@ function scoreProseGroup(segments: readonly ProseFidelitySegment[]): ProseFideli
 		textRenderedReferenceCharacters,
 		verifiedImageFallbackReferenceCharacters,
 		editDistance,
-		characterAccuracy: hasReferenceText
-			? zeroTextFailure
-				? 0
-				: scoredReferenceCharacters > 0
-					? Math.max(0, 1 - editDistance / scoredReferenceCharacters)
-					: null
-			: null,
+		characterAccuracy: characterAccuracy(
+			hasReferenceText,
+			zeroTextFailure,
+			scoredReferenceCharacters,
+			editDistance,
+		),
 		selectableProseCoverage: hasReferenceText
 			? textRenderedReferenceCharacters / referenceCharacters
 			: null,

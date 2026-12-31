@@ -51,6 +51,7 @@ const IMPLEMENTATION_FINGERPRINT_FILES = [
 	'pnpm-lock.yaml',
 	'scripts/fidelity-benchmark.ts',
 	'src/cli/index.ts',
+	'scripts/pdf-ocr.py',
 	'src/coverage/fidelity-benchmark.ts',
 	'src/coverage/fidelity-evaluation.ts',
 	'src/coverage/fidelity-manifest.ts',
@@ -68,6 +69,23 @@ const OCR_RUNTIME_OVERRIDES = [
 	'PYTHONHOME',
 	'PYTHONPATH',
 ] as const;
+const SYSTEM_COMMAND_DIRECTORIES = ['/usr/bin', '/bin'] as const;
+
+function fixedSystemExecutable(name: 'git' | 'ps'): string | undefined {
+	for (const directory of SYSTEM_COMMAND_DIRECTORIES) {
+		const candidate = join(directory, name);
+		try {
+			accessSync(candidate, constants.X_OK);
+			return candidate;
+		} catch {
+			// Continue through fixed system directories, never PATH.
+		}
+	}
+	return undefined;
+}
+
+const GIT_EXECUTABLE = fixedSystemExecutable('git');
+const PS_EXECUTABLE = fixedSystemExecutable('ps');
 
 type FidelityManifest = ReturnType<typeof parseFidelityBenchmarkManifest>;
 type FidelityBook = FidelityManifest['books'][number];
@@ -198,8 +216,9 @@ function cleanOcrOverrides(workspace: string): NodeJS.ProcessEnv {
 }
 
 function sampleProcessTreeRss(rootPid: number): number | null {
+	if (!PS_EXECUTABLE) return null;
 	try {
-		const output = execFileSync('ps', ['-axo', 'pid=,ppid=,rss='], {
+		const output = execFileSync(PS_EXECUTABLE, ['-axo', 'pid=,ppid=,rss='], {
 			encoding: 'utf8',
 			stdio: ['ignore', 'pipe', 'ignore'],
 			timeout: 2_000,
@@ -267,8 +286,9 @@ async function runCli(
 
 function collectSourceRevision() {
 	try {
+		if (!GIT_EXECUTABLE) throw new Error('Git executable is unavailable in fixed system paths.');
 		const git = (args: string[]) =>
-			execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
+			execFileSync(GIT_EXECUTABLE, ['-c', 'core.fsmonitor=false', ...args], {
 				cwd: ROOT,
 				encoding: 'utf8',
 				stdio: ['ignore', 'pipe', 'ignore'],
@@ -291,31 +311,19 @@ function collectSourceRevision() {
 	}
 }
 
-function mineruRuntimeIdentity(): {
-	executableSource: 'project-local' | 'PATH' | 'unavailable';
-	version: string | null;
-} {
+type MineruExecutableSource = 'project-local' | 'PATH' | 'unavailable';
+
+function findMineruExecutable(): {
+	executable: string;
+	source: Exclude<MineruExecutableSource, 'unavailable'>;
+} | null {
 	const local = join(ROOT, '.cache', 'mineru', 'bin', 'mineru-kit');
-	let executable: string | undefined;
-	let executableSource: 'project-local' | 'PATH' | 'unavailable' = 'unavailable';
-	if (existsSync(local)) {
-		executable = local;
-		executableSource = 'project-local';
-	} else {
-		for (const directory of (process.env.PATH ?? '').split(delimiter)) {
-			if (!directory) continue;
-			const candidate = join(directory, 'mineru-kit');
-			try {
-				accessSync(candidate, constants.X_OK);
-				executable = candidate;
-				executableSource = 'PATH';
-				break;
-			} catch {
-				// Continue searching PATH in the same order used by process spawning.
-			}
-		}
-	}
-	if (!executable) return { executableSource, version: null };
+	if (existsSync(local)) return { executable: local, source: 'project-local' };
+	const executable = executableFromPath('mineru-kit');
+	return executable ? { executable, source: 'PATH' } : null;
+}
+
+function queryMineruVersion(executable: string): string | null {
 	for (const args of [['--version'], ['-V'], ['version', '--json'], ['version']]) {
 		try {
 			const output = execFileSync(executable, args, {
@@ -324,12 +332,21 @@ function mineruRuntimeIdentity(): {
 				timeout: 5_000,
 				maxBuffer: 16 * 1024,
 			}).trim();
-			if (output) return { executableSource, version: output.slice(0, 500) };
+			if (output) return output.slice(0, 500);
 		} catch {
 			// Older MinerU CLIs may implement only one of the documented version forms.
 		}
 	}
-	return { executableSource, version: null };
+	return null;
+}
+
+function mineruRuntimeIdentity(): {
+	executableSource: MineruExecutableSource;
+	version: string | null;
+} {
+	const selected = findMineruExecutable();
+	if (!selected) return { executableSource: 'unavailable', version: null };
+	return { executableSource: selected.source, version: queryMineruVersion(selected.executable) };
 }
 
 function executableFromPath(name: string): string | undefined {
@@ -385,7 +402,7 @@ function glmRuntimeIdentity(): {
 		).trim();
 		const identity = JSON.parse(output) as { pythonVersion?: unknown; mlxVlmVersion?: unknown };
 		if (typeof identity.pythonVersion !== 'string' || typeof identity.mlxVlmVersion !== 'string') {
-			throw new Error('Python runtime identity response is incomplete.');
+			throw new TypeError('Python runtime identity response is incomplete.');
 		}
 		return {
 			executableSource,
@@ -661,5 +678,5 @@ async function main() {
 }
 
 if (resolve(process.argv[1] ?? '') === resolve(fileURLToPath(import.meta.url))) {
-	void main();
+	await main();
 }

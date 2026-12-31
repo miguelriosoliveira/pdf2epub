@@ -49,10 +49,11 @@ pnpm eval:fidelity --manifest /private/pdf2epub-fidelity/manifest.json \
 After the implementation is committed and the local MinerU runtime is installed,
 run `pnpm eval:fidelity --print-runtime` and copy its JSON object to the version-2
 manifest's `runtimeLock`. The runner rejects a
-changed checkout, implementation hash, Node version, MinerU executable/version,
-GLM Python executable source/version, `mlx-vlm` version, or GLM model revision
-before it reads any PDF. This locks the conversion and scoring implementation
-before the baseline starts.
+changed checkout, implementation hash, pdf2epub/Node versions, platform,
+architecture, MinerU executable source/version, GLM Python executable
+source/version, `mlx-vlm` version, or GLM model/revision before it reads any
+PDF. This locks the conversion and scoring implementation before the baseline
+starts.
 
 Use opaque book IDs; do not put titles in them because IDs appear in the report.
 The JSON report contains book IDs, file hashes, per-book measurements, and
@@ -95,8 +96,8 @@ reviewer confirms the relevant pages.
 | _Calculus Made Easy_                                | English technical scan and mathematics; 296-page scan                          | [Wikisource text and public-domain statement](https://en.wikisource.org/wiki/Calculus_Made_Easy), [Wikisource PDF file](https://en.wikisource.org/wiki/File:Calculus_Made_Easy.pdf)      |
 | _Cálculo I_                                         | Portuguese mathematics PDF; 180 pages                                          | [Commons file and CC BY-SA 3.0/GFDL license notices](https://commons.wikimedia.org/wiki/File:C%C3%A1lculo_I.pdf)                                                                         |
 | _A Byte of Python_                                  | Python code; current official PDF release                                      | [Official book page, CC BY-SA 4.0, and PDF release link](https://python.swaroopch.com/)                                                                                                  |
-| _JavaScript_ (Wikibooks print version)              | JavaScript code; PDF edition                                                   | [PDF with CC BY-SA 3.0 terms](https://upload.wikimedia.org/wikipedia/commons/d/d0/JavaScript.pdf)                                                                                        |
-| _A First Course in Linear Algebra_ (2023-B-D)       | English mathematics and a candidate native-text PDF                            | [BCcampus record, PDF link, and CC BY 4.0 terms](https://collection.bccampus.ca/textbook/ELnyC3cw/)                                                                                      |
+| _JavaScript_ (Wikibooks print version)              | JavaScript code; PDF edition                                                   | [Commons file and CC BY-SA 4.0 license](https://commons.wikimedia.org/wiki/File:JavaScript.pdf)                                                                                          |
+| _A First Course in Linear Algebra_ (2021A)          | English mathematics and a candidate native-text PDF                            | [eCampusOntario 2021A record, PDF, and CC BY 4.0 terms](https://openlibrary-repo.ecampusontario.ca/xmlui/handle/123456789/896?show=full)                                                 |
 | _The Book of Nature_ (1837)                         | English nonfiction scan; sample pages show bottom notes and low-contrast paper | [Commons scan and public-domain status](https://commons.wikimedia.org/wiki/File:The_book_of_nature_(IA_0036764.nlm.nih.gov).pdf)                                                         |
 | _The Works of William Paley_                        | English nonfiction scan; sample pages show two columns and discolored paper    | [Commons scan, two-column description, condition notes, and public-domain status](https://commons.wikimedia.org/wiki/File:The_works_of_William_Paley_(IA_worksofwilliampal00inpale).pdf) |
 

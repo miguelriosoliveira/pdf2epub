@@ -35,6 +35,89 @@ const RELEASE_BLOCKING_FINDING_CATEGORIES = new Set([
 	'uncertain',
 ]);
 
+type ContentErrorCounts = {
+	comparedRegions: number;
+	mismatchedRegions: number;
+	flaggedErrors: number;
+	missedErrors: number;
+	falsePositiveFlags: number;
+};
+
+function countVisualMarks(annotation: FidelityAnnotation): number {
+	if (annotation.kind === 'visual-mark') return Math.max(1, annotation.marks?.length ?? 0);
+	return annotation.marks?.length ?? 0;
+}
+
+function proseMismatch(
+	annotation: FidelityAnnotation,
+	observation: ReturnType<typeof collectPackagedRegionText>[number] | undefined,
+): boolean | null {
+	if (observation?.verifiedImageFallback) return null;
+	if (!observation || observation.outputText === null) return true;
+	return (
+		normalizeProseForScoring(annotation.referenceText ?? '') !==
+		normalizeProseForScoring(observation.outputText)
+	);
+}
+
+function exactRegionMismatch(exactRegion: ExactFidelityRegion | undefined): boolean | null {
+	if (exactRegion?.verifiedImageFallback) return null;
+	if (exactRegion?.outputText === undefined) return true;
+	return (
+		normalizeExactRegionForScoring(exactRegion.referenceText) !==
+		normalizeExactRegionForScoring(exactRegion.outputText)
+	);
+}
+
+function contentMismatch(
+	annotation: FidelityAnnotation,
+	observation: ReturnType<typeof collectPackagedRegionText>[number] | undefined,
+	exactRegion: ExactFidelityRegion | undefined,
+): boolean | null {
+	if (PROSE_KINDS.has(annotation.kind) && annotation.referenceText !== undefined) {
+		return proseMismatch(annotation, observation);
+	}
+	if (annotation.kind === 'code' || annotation.kind === 'equation' || annotation.kind === 'table') {
+		return exactRegionMismatch(exactRegion);
+	}
+	return null;
+}
+
+function scoreContentErrorsForSample(
+	book: FidelityBook,
+	sample: FidelitySampleKind,
+	observationById: ReadonlyMap<string, ReturnType<typeof collectPackagedRegionText>[number]>,
+	exactById: ReadonlyMap<string, ExactFidelityRegion>,
+	workspacePages: readonly PageDocument[],
+): ContentErrorCounts {
+	const counts: ContentErrorCounts = {
+		comparedRegions: 0,
+		mismatchedRegions: 0,
+		flaggedErrors: 0,
+		missedErrors: 0,
+		falsePositiveFlags: 0,
+	};
+	for (const annotation of book.annotations) {
+		if (annotation.sample !== sample) continue;
+		const mismatch = contentMismatch(
+			annotation,
+			observationById.get(annotation.id),
+			exactById.get(annotation.id),
+		);
+		if (mismatch === null) continue;
+		counts.comparedRegions += 1;
+		const flagged = isFlaggedAnnotation(annotation, workspacePages);
+		if (mismatch) {
+			counts.mismatchedRegions += 1;
+			if (flagged) counts.flaggedErrors += 1;
+			else counts.missedErrors += 1;
+		} else if (flagged) {
+			counts.falsePositiveFlags += 1;
+		}
+	}
+	return counts;
+}
+
 function coverageKind(
 	annotation: FidelityAnnotation,
 ): SourceInventoryInput['regions'][number]['kind'] {
@@ -135,7 +218,7 @@ function tableCellText(raw: string): string {
 }
 
 function readPositiveSpan(attrs: string, name: 'rowspan' | 'colspan'): number {
-	const match = new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']?(\\d+)`, 'iu').exec(attrs);
+	const match = new RegExp(String.raw`(?:^|\s)${name}\s*=\s*["']?(\d+)`, 'iu').exec(attrs);
 	const value = Number.parseInt(match?.[1] ?? '1', 10);
 	return Number.isSafeInteger(value) && value > 0 ? value : 1;
 }
@@ -689,42 +772,24 @@ export function evaluatePackagedFidelity(
 		}
 	}
 	const expectedVisualMarks = book.annotations.reduce(
-		(count, annotation) =>
-			count +
-			(annotation.kind === 'visual-mark'
-				? Math.max(1, annotation.marks?.length ?? 0)
-				: (annotation.marks?.length ?? 0)),
+		(count, annotation) => count + countVisualMarks(annotation),
 		0,
 	);
 	const failedVisualMarks = markAnnotations.reduce(
 		(count, annotation) =>
-			count +
-			(markFailureIds.has(annotation.id)
-				? annotation.kind === 'visual-mark'
-					? Math.max(1, annotation.marks?.length ?? 0)
-					: (annotation.marks?.length ?? 0)
-				: 0),
+			count + (markFailureIds.has(annotation.id) ? countVisualMarks(annotation) : 0),
 		0,
 	);
 	const visualMarksBySample = Object.fromEntries(
 		(['random', 'difficult'] as const).map(sample => {
 			const annotations = markAnnotations.filter(annotation => annotation.sample === sample);
 			const expected = annotations.reduce(
-				(count, annotation) =>
-					count +
-					(annotation.kind === 'visual-mark'
-						? Math.max(1, annotation.marks?.length ?? 0)
-						: (annotation.marks?.length ?? 0)),
+				(count, annotation) => count + countVisualMarks(annotation),
 				0,
 			);
 			const failed = annotations.reduce(
 				(count, annotation) =>
-					count +
-					(markFailureIds.has(annotation.id)
-						? annotation.kind === 'visual-mark'
-							? Math.max(1, annotation.marks?.length ?? 0)
-							: (annotation.marks?.length ?? 0)
-						: 0),
+					count + (markFailureIds.has(annotation.id) ? countVisualMarks(annotation) : 0),
 				0,
 			);
 			return [sample, { expected, failed, preserved: expected - failed }];
@@ -732,51 +797,10 @@ export function evaluatePackagedFidelity(
 	) as FidelityBookEvaluation['structure']['visualMarks']['bySample'];
 
 	const contentErrorScoresBySample = Object.fromEntries(
-		(['random', 'difficult'] as const).map(sample => {
-			const counts = {
-				comparedRegions: 0,
-				mismatchedRegions: 0,
-				flaggedErrors: 0,
-				missedErrors: 0,
-				falsePositiveFlags: 0,
-			};
-			for (const annotation of book.annotations) {
-				if (annotation.sample !== sample) continue;
-				let mismatch: boolean | undefined;
-				const observation = observationById.get(annotation.id);
-				if (PROSE_KINDS.has(annotation.kind) && annotation.referenceText !== undefined) {
-					if (observation?.verifiedImageFallback) continue;
-					mismatch =
-						observation?.outputText === null || observation === undefined
-							? true
-							: normalizeProseForScoring(annotation.referenceText) !==
-								normalizeProseForScoring(observation.outputText);
-				} else if (
-					annotation.kind === 'code' ||
-					annotation.kind === 'equation' ||
-					annotation.kind === 'table'
-				) {
-					const exactRegion = exactById.get(annotation.id);
-					if (exactRegion?.verifiedImageFallback) continue;
-					mismatch =
-						exactRegion?.outputText === undefined ||
-						normalizeExactRegionForScoring(exactRegion.referenceText) !==
-							normalizeExactRegionForScoring(exactRegion.outputText);
-				} else {
-					continue;
-				}
-				counts.comparedRegions += 1;
-				const flagged = isFlaggedAnnotation(annotation, workspacePages);
-				if (mismatch) {
-					counts.mismatchedRegions += 1;
-					if (flagged) counts.flaggedErrors += 1;
-					else counts.missedErrors += 1;
-				} else if (flagged) {
-					counts.falsePositiveFlags += 1;
-				}
-			}
-			return [sample, counts];
-		}),
+		(['random', 'difficult'] as const).map(sample => [
+			sample,
+			scoreContentErrorsForSample(book, sample, observationById, exactById, workspacePages),
+		]),
 	) as FidelityBookEvaluation['contentErrors']['bySample'];
 	const contentErrors = {
 		overall: (['random', 'difficult'] as const).reduce(
