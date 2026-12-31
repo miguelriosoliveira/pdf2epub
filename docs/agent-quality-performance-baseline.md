@@ -79,7 +79,7 @@ execuções no mesmo SHA passaram e produziram pacote válido sem erros:
 | Scan sintético                             |    42 ms |       41–45 ms |
 | Status                                     |     1 ms |           1 ms |
 | Inicialização e checagens do review server |    13 ms |       13–20 ms |
-| Build do EPUB                              |  11,5 ms |       11–12 ms |
+| Build do EPUB                              |    11 ms |       11–12 ms |
 | Invocação externa `pnpm verify:pdf2epub`   | 622,3 ms | 562,5–640,1 ms |
 
 O tempo externo inclui inicialização de `pnpm` e Node, portanto não é tempo de
@@ -163,7 +163,7 @@ prévio de cinco páginas. Os caminhos de código de OCR, coverage, CLI, web e
 verificador não diferem entre o head dessa qualificação (`36007ec`) e este
 SHA. O log registra três pares: sem verificação em 2,996–3,085 s, com
 verificação em 3,582–3,653 s, overhead de 16,3–21,9%, RSS Node de 253,7–261,3
-MB, heap de até 101,9 MB, armazenamento de coverage de 474.029 bytes e zero
+MiB, heap de até 101,9 MiB, armazenamento de coverage de 474.029 bytes e zero
 scratch observado na amostragem. Os 170 regions foram contabilizados; o EPUB
 draft passou validação, mas reteve dez alertas de OCR e não era publicável
 normalmente.
