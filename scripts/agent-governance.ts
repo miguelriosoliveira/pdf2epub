@@ -48,16 +48,17 @@ const GitHubPullRequestFilesSchema = z.array(
 	}),
 );
 const GITHUB_CLI_CANDIDATES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'];
+const GIT_CLI_PATH = '/usr/bin/git';
 const program = new Command()
 	.name('agent-governance')
 	.description('Classify pull request risk and validate agent verification evidence');
 
 function runGit(args: string[]): string {
-	return execFileSync('git', args, { encoding: 'utf8' }).trim();
+	return execFileSync(GIT_CLI_PATH, args, { encoding: 'utf8' }).trim();
 }
 
 function changedPathsForRefs(baseRef: string, headRef: string): string[] {
-	return execFileSync('git', [
+	return execFileSync(GIT_CLI_PATH, [
 		'diff',
 		'--name-only',
 		'-z',
@@ -74,12 +75,12 @@ function readPolicyFromRef(ref: string): {
 	raw: Uint8Array;
 } {
 	const path = AGENT_RISK_POLICY_PATH;
-	const raw = execFileSync('git', ['show', `${ref}:${path}`]);
+	const raw = execFileSync(GIT_CLI_PATH, ['show', `${ref}:${path}`]);
 	return { path, raw };
 }
 
 function evaluationCatalogShaForRef(ref: string): string {
-	const raw = execFileSync('git', ['show', `${ref}:agent-evals/task-catalog.json`]);
+	const raw = execFileSync(GIT_CLI_PATH, ['show', `${ref}:agent-evals/task-catalog.json`]);
 	return createHash('sha256').update(raw).digest('hex');
 }
 
@@ -162,9 +163,13 @@ export function fetchCurrentGitHubPRStates(
 
 async function readWorkingTreeStatus(): Promise<'clean' | 'dirty'> {
 	return new Promise((resolveStatus, reject) => {
-		const gitStatus = spawn('git', ['status', '--porcelain=v1', '--untracked-files=all', '-z'], {
-			stdio: ['ignore', 'pipe', 'inherit'],
-		});
+		const gitStatus = spawn(
+			GIT_CLI_PATH,
+			['status', '--porcelain=v1', '--untracked-files=all', '-z'],
+			{
+				stdio: ['ignore', 'pipe', 'inherit'],
+			},
+		);
 		let dirty = false;
 		gitStatus.stdout.on('data', () => {
 			dirty = true;
@@ -232,6 +237,11 @@ type ShadowCheckDependencies = {
 	evaluationCatalogShaForRef: typeof evaluationCatalogShaForRef;
 };
 
+const DEFAULT_SHADOW_CHECK_DEPENDENCIES: ShadowCheckDependencies = {
+	fetchCurrentGitHubPRStates,
+	evaluationCatalogShaForRef,
+};
+
 type ShadowCheckPilotResult = {
 	blockers: string[];
 	report?: ReturnType<typeof buildShadowPilotReport>;
@@ -263,10 +273,7 @@ export function evaluatePilotShadowCheck(
 	options: ShadowCheckOptions,
 	record: ShadowReviewRecord,
 	current: ShadowCheckCurrentState,
-	dependencies: ShadowCheckDependencies = {
-		fetchCurrentGitHubPRStates,
-		evaluationCatalogShaForRef,
-	},
+	dependencies: ShadowCheckDependencies = DEFAULT_SHADOW_CHECK_DEPENDENCIES,
 ): ShadowCheckPilotResult {
 	if (record.phase !== 'pilot') return { blockers: [] };
 	if (!options.records) {
