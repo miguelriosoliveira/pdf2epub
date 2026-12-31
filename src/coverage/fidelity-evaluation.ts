@@ -53,7 +53,7 @@ function proseMismatch(
 	observation: ReturnType<typeof collectPackagedRegionText>[number] | undefined,
 ): boolean | null {
 	if (observation?.verifiedImageFallback) return null;
-	if (!observation || observation.outputText === null) return true;
+	if (observation?.outputText == null) return true;
 	return (
 		normalizeProseForScoring(annotation.referenceText ?? '') !==
 		normalizeProseForScoring(observation.outputText)
