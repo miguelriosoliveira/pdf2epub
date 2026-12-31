@@ -1696,4 +1696,50 @@ describe('Bounded local recovery coordinator & fallback handoff (01.08)', () => 
 			text: 'Compilers verify every source region before publishing.',
 		});
 	});
+
+	it('uses a full-page crop only after smaller fallback scopes are unavailable', async () => {
+		const inventory = makeTwoRegionPage1Inventory();
+		const input = makeMissingSecondRegionInput();
+		const scopes: Array<FallbackHandoffRequest['cropScope']> = [];
+		const result = await coordinateLocalRecovery({
+			checkpoint: 'extraction',
+			inventory,
+			input,
+			executor: {
+				async runStrategy() {
+					return { observations: [] };
+				},
+			},
+			fallback: {
+				async requestFallback(request) {
+					scopes.push(request.cropScope);
+					if (request.cropScope !== 'page') return null;
+					return {
+						asset: {
+							src: 'fallbacks/full-page.png',
+							present: true,
+							bytes: new Uint8Array([137, 80, 78, 71]),
+							width: 1200,
+							height: 1800,
+						},
+						bbox: { x: 0, y: 0, width: 1, height: 1 },
+					};
+				},
+			},
+		});
+
+		expect(scopes).toEqual(['region', 'logical-block', 'page']);
+		expect(result.regionReports.find(report => report.regionId === 'p1-missing')).toMatchObject({
+			finalState: 'preserved',
+			requiresHumanApproval: false,
+			fallback: { status: 'accepted-preserved' },
+		});
+		expect(result.updatedInput.items).toHaveLength(1);
+		expect(result.updatedInput.items[0]).toMatchObject({
+			location: 'fallback:extraction:p1:p1-missing',
+			kind: 'figure',
+			bbox: { x: 0, y: 0, width: 1, height: 1 },
+			asset: { src: 'fallbacks/full-page.png', sourceKind: 'prose' },
+		});
+	});
 });
