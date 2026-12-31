@@ -196,6 +196,55 @@ export interface CapturedObservation {
 	text: string;
 }
 
+export type CapturedSubstitution = {
+	blockId: string;
+	priorReading: string;
+	selectedOutput: string;
+	rule: string;
+	evidence: string[];
+};
+
+export type TransformationPhase = {
+	rule: string;
+	evidence: string[];
+};
+
+export type TextSnapshot = Map<string, string>;
+
+export function snapshotText(documents: readonly PageDocument[]): TextSnapshot {
+	const snapshot: TextSnapshot = new Map();
+	for (const document of documents) {
+		for (const block of document.blocks) {
+			snapshot.set(`${document.frontmatter.page}:${block.id}`, block.text);
+		}
+	}
+	return snapshot;
+}
+
+export function recordSubstitutions(
+	snapshot: TextSnapshot,
+	documents: readonly PageDocument[],
+	phase: TransformationPhase,
+	into: Map<string, CapturedSubstitution[]>,
+): void {
+	for (const document of documents) {
+		for (const block of document.blocks) {
+			const prior = snapshot.get(`${document.frontmatter.page}:${block.id}`);
+			if (prior === undefined || prior === block.text) continue;
+			const entry: CapturedSubstitution = {
+				blockId: block.id,
+				priorReading: prior,
+				selectedOutput: block.text,
+				rule: phase.rule,
+				evidence: phase.evidence,
+			};
+			const list = into.get(block.id) ?? [];
+			list.push(entry);
+			into.set(block.id, list);
+		}
+	}
+}
+
 export interface CapturedBlockProvenance {
 	blockId: string;
 	kind: CoverageRegion['kind'];
@@ -205,6 +254,8 @@ export interface CapturedBlockProvenance {
 	observations: CapturedObservation[];
 	/** Verbatim block text produced by OCR at initial extraction time. */
 	extractedText: string;
+	/** Automated changes to the initial extraction, recorded for local audit. */
+	substitutions?: CapturedSubstitution[];
 }
 
 export interface CapturedPageProvenance {
@@ -399,6 +450,17 @@ const OriginalOcrMarginReadingSchema = z
 		'Expected a nonempty OCR reading with measured bounds',
 	);
 
+const SubstitutionRecordSchema = z.strictObject({
+	page: z.number().int().positive(),
+	blockId: z.string().min(1),
+	regionId: z.string().min(1).optional(),
+	priorReading: z.string(),
+	selectedOutput: z.string(),
+	rule: z.string().min(1),
+	evidence: z.array(z.string().min(1)),
+});
+type SubstitutionRecord = z.infer<typeof SubstitutionRecordSchema>;
+
 const WorkspaceStateSchema = z.strictObject({
 	version: z.literal(1),
 	manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -422,6 +484,7 @@ const WorkspaceStateSchema = z.strictObject({
 				)
 				.optional(),
 			originalOcrMarginReadings: z.array(OriginalOcrMarginReadingSchema).optional(),
+			substitutions: z.array(SubstitutionRecordSchema).optional(),
 		}),
 	),
 });
@@ -1069,6 +1132,7 @@ export async function persistOcrProvenance(
 		const blockMap = new Map<number, CoverageRegion>();
 		const capturedBlocks = captured?.blocks ?? [];
 		const stateRegions: Record<string, RegionOutputState> = {};
+		const pageSubstitutions: SubstitutionRecord[] = [];
 		const originalOcrOutputs: NonNullable<WorkspaceState['pages'][string]['originalOcrOutputs']> =
 			[];
 
@@ -1154,6 +1218,17 @@ export async function persistOcrProvenance(
 				blockIndex: idx,
 				headingLevel: normalizedHeadingLevel(block),
 			};
+			for (const substitution of prov?.substitutions ?? []) {
+				pageSubstitutions.push({
+					page,
+					blockId: substitution.blockId,
+					regionId,
+					priorReading: substitution.priorReading,
+					selectedOutput: substitution.selectedOutput,
+					rule: substitution.rule,
+					evidence: substitution.evidence,
+				});
+			}
 		}
 
 		pageRegions.set(page, regions);
@@ -1174,6 +1249,7 @@ export async function persistOcrProvenance(
 		nextState.pages[String(page)] = {
 			continuations: extractContinuationFlags(doc),
 			regions: stateRegions,
+			...(pageSubstitutions.length > 0 ? { substitutions: pageSubstitutions } : {}),
 			...(doc &&
 			captured &&
 			capturedAssetsMatch &&
@@ -1781,6 +1857,7 @@ export function reconcileWorkspaceEdits(
 			...(prevPageState?.originalOcrMarginReadings
 				? { originalOcrMarginReadings: prevPageState.originalOcrMarginReadings }
 				: {}),
+			...(prevPageState?.substitutions ? { substitutions: prevPageState.substitutions } : {}),
 		};
 
 		// Preserve extraction-level unmeasured findings and record newly inserted unmatched blocks.

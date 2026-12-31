@@ -9,7 +9,10 @@ import {
 	type CapturedBlockProvenance,
 	type CapturedObservation,
 	type CapturedPageProvenance,
+	type CapturedSubstitution,
 	isValidMeasuredBBox,
+	recordSubstitutions,
+	snapshotText,
 } from '../coverage/provenance.ts';
 import { unionMeasuredBBoxes } from '../geometry.ts';
 import { linkCodeContinuations } from '../nlp/code-structure.ts';
@@ -80,6 +83,7 @@ export function attachMineruGlmProvenance(options: {
 	cropBoxes: ReadonlyMap<string, NormalizedBBox>;
 	readings: ReadonlyMap<string, string | null>;
 	codeLineOwners?: ReadonlyMap<string, string>;
+	substitutions?: ReadonlyMap<string, readonly CapturedSubstitution[]>;
 }): CapturedPageProvenance[] {
 	// Clone provenance blocks so caller-owned arrays are never mutated in place.
 	const blockProvById = new Map<string, CapturedBlockProvenance>();
@@ -149,11 +153,13 @@ export function attachMineruGlmProvenance(options: {
 					finalKind === 'table' && existing.kind === 'code' && leftBox && rightBox
 						? (unionMeasuredBBoxes([existing.bbox, leftBox, rightBox]) ?? existing.bbox)
 						: existing.bbox;
+				const substitutions = options.substitutions?.get(block.id) ?? [];
 				return {
 					...existing,
 					kind: finalKind,
 					bbox: updatedBox,
 					extractedText: block.text,
+					...(substitutions.length > 0 ? { substitutions: [...substitutions] } : {}),
 				};
 			}
 
@@ -328,6 +334,13 @@ export class MineruOcrProvider {
 				requested === 'all',
 			);
 			correctContextualComplexity(documents);
+			const substitutions = new Map<string, CapturedSubstitution[]>();
+			let textSnapshot = snapshotText(documents);
+			const capturePhase = (rule: string, evidence: string[]): void => {
+				recordSubstitutions(textSnapshot, documents, { rule, evidence }, substitutions);
+				textSnapshot = snapshotText(documents);
+			};
+			capturePhase('contextual-complexity-review', ['complexity-context']);
 			options.onPageProgress?.(documents.length, pages.length);
 
 			const findings = await this.inspectLayout(pdfPath, documents, dir);
@@ -390,8 +403,21 @@ export class MineruOcrProvider {
 					applyGlmReading(block, codeReadings.get(block.id) ?? glmReadings.get(block.id) ?? null);
 				applyCodeLineReadings(documents, codeLines, glmReadings);
 			}
+			capturePhase('layout-and-code-readings', [
+				'source-geometry',
+				'glm-ocr',
+				'printed-line-numbers',
+				'pdf-text-layer',
+			]);
 
 			applyCodeIndentation(documents, codeIndentation);
+			capturePhase('code-indentation', [
+				'source-rows',
+				'printed-line-numbers',
+				'glm-ocr',
+				'pdf-text-layer',
+			]);
+
 			const headings = findings.filter(finding => finding.kind === 'heading');
 			const priorPages = headingContextPages(documents, headings);
 			let headingDocuments = documents;
@@ -412,7 +438,11 @@ export class MineruOcrProvider {
 				findings.filter(finding => finding.kind === 'prose-style'),
 				headings,
 			);
+			capturePhase('structure-and-style', ['layout-findings', 'source-geometry']);
+
 			formatInlineIdentifiers(documents);
+			capturePhase('inline-identifier-formatting', ['code-context', 'identifier-syntax']);
+
 			for (const { blocks, frontmatter } of documents) {
 				frontmatter.flaggedBlocks = blocks.filter(block => block.confidence.flagged).length;
 				if (frontmatter.flaggedBlocks) {
@@ -428,6 +458,7 @@ export class MineruOcrProvider {
 				cropBoxes,
 				readings: glmReadings,
 				codeLineOwners,
+				substitutions,
 			});
 			return {
 				totalPages,
