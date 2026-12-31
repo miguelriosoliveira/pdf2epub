@@ -125,6 +125,7 @@ export const ShadowReviewCurrentPRStateSchema = z.strictObject({
 	status: z.enum(['open', 'closed', 'merged']),
 	createdAt: z.iso.datetime(),
 	mergedAt: z.iso.datetime().nullable(),
+	firstHumanDecisionAt: z.iso.datetime().nullable(),
 	headSha: GitShaSchema,
 	baseSha: GitShaSchema,
 	changedPaths: z.array(
@@ -326,7 +327,9 @@ function compareVerdicts(
 	falsePositives: number;
 	falseNegatives: number;
 } {
-	if (agent === human) return { falsePositives: 0, falseNegatives: 0 };
+	if (agent === 'inconclusive' || agent === human) {
+		return { falsePositives: 0, falseNegatives: 0 };
+	}
 	return agent === 'fail'
 		? { falsePositives: 1, falseNegatives: 0 }
 		: { falsePositives: 0, falseNegatives: 1 };
@@ -389,6 +392,11 @@ function sameTimestamp(left: string, right: string): boolean {
 	return Date.parse(left) === Date.parse(right);
 }
 
+function sameOptionalTimestamp(left: string | null, right: string | null): boolean {
+	if (left === null || right === null) return left === right;
+	return sameTimestamp(left, right);
+}
+
 function blockedShadowReview(blocker: string): ShadowReviewEvaluation {
 	return {
 		status: 'blocked',
@@ -436,6 +444,111 @@ export function upsertPilotRecord(
 	};
 }
 
+function getCurrentGitHubStateBlocker(
+	record: ShadowReviewRecord,
+	currentState: ShadowReviewCurrentPRState,
+): string | undefined {
+	if (!sameTimestamp(currentState.createdAt, record.createdAt)) {
+		return `PR creation time changed for PR #${record.pullRequest}`;
+	}
+	if (!sameChangedPaths(currentState.changedPaths, record.changedPaths)) {
+		return `changed paths are stale for PR #${record.pullRequest}`;
+	}
+	const recordedDecisionAt =
+		record.humanReference.status === 'completed' ? record.humanReference.firstDecisionAt : null;
+	if (!sameOptionalTimestamp(currentState.firstHumanDecisionAt, recordedDecisionAt)) {
+		return `first human decision does not match GitHub review history for PR #${record.pullRequest}`;
+	}
+	return undefined;
+}
+
+function evaluateOpenPullRequest(
+	record: ShadowReviewRecord,
+	currentState: ShadowReviewCurrentPRState,
+	policy: AgentRiskPolicy,
+	policySha256: string,
+): ShadowReviewEvaluation {
+	const hasResolvedOutcome = new Set(['clean', 'not-merged', 'escaped-defect', 'rollback']).has(
+		record.outcome.status,
+	);
+	if (hasResolvedOutcome) {
+		return blockedShadowReview(`resolved outcome conflicts with open PR #${record.pullRequest}`);
+	}
+	return evaluateShadowReview(record, {
+		headSha: currentState.headSha,
+		baseSha: currentState.baseSha,
+		policy,
+		policySha256,
+		changedPaths: currentState.changedPaths,
+	});
+}
+
+function getClosedPullRequestOutcomeBlocker(
+	record: ShadowReviewRecord,
+	currentState: ShadowReviewCurrentPRState,
+): string | undefined {
+	if (record.outcome.status === 'clean' && currentState.status !== 'merged') {
+		return `clean outcome requires a merged PR #${record.pullRequest}`;
+	}
+	if (record.outcome.status === 'not-merged' && currentState.status === 'merged') {
+		return `not-merged outcome conflicts with merged PR #${record.pullRequest}`;
+	}
+	if (
+		(record.outcome.status === 'escaped-defect' || record.outcome.status === 'rollback') &&
+		currentState.status !== 'merged'
+	) {
+		return `${record.outcome.status} outcome requires a merged PR #${record.pullRequest}`;
+	}
+	return undefined;
+}
+
+function getMergedPullRequestTimestampBlocker(
+	record: ShadowReviewRecord,
+	currentState: ShadowReviewCurrentPRState,
+): string | undefined {
+	if (currentState.status !== 'merged') return undefined;
+	if (currentState.mergedAt === null) {
+		return `merged PR #${record.pullRequest} has no GitHub merge timestamp`;
+	}
+	if (
+		record.humanReference.status === 'completed' &&
+		Date.parse(record.humanReference.firstDecisionAt) >= Date.parse(currentState.mergedAt)
+	) {
+		return `first human decision must precede the GitHub merge timestamp for PR #${record.pullRequest}`;
+	}
+	if (
+		record.outcome.status !== 'pending' &&
+		Date.parse(record.outcome.recordedAt) < Date.parse(currentState.mergedAt)
+	) {
+		return `outcome record predates the GitHub merge timestamp for PR #${record.pullRequest}`;
+	}
+	return undefined;
+}
+
+function evaluateClosedPullRequest(
+	record: ShadowReviewRecord,
+	currentState: ShadowReviewCurrentPRState,
+	policy: AgentRiskPolicy,
+	policySha256: string,
+): ShadowReviewEvaluation {
+	if (record.humanReference.status !== 'completed' || record.outcome.status === 'pending') {
+		return blockedShadowReview(
+			`closed PR #${record.pullRequest} has incomplete human or outcome evidence`,
+		);
+	}
+	const outcomeBlocker = getClosedPullRequestOutcomeBlocker(record, currentState);
+	if (outcomeBlocker) return blockedShadowReview(outcomeBlocker);
+	const timestampBlocker = getMergedPullRequestTimestampBlocker(record, currentState);
+	if (timestampBlocker) return blockedShadowReview(timestampBlocker);
+	return evaluateShadowReview(record, {
+		headSha: currentState.headSha,
+		baseSha: currentState.baseSha,
+		policy,
+		policySha256,
+		changedPaths: currentState.changedPaths,
+	});
+}
+
 export function evaluateShadowReviewAgainstGitHubState(
 	record: ShadowReviewRecord,
 	currentState: ShadowReviewCurrentPRState | undefined,
@@ -449,67 +562,11 @@ export function evaluateShadowReviewAgainstGitHubState(
 	if (duplicateCurrentState) {
 		return blockedShadowReview(`duplicate current GitHub states for PR #${record.pullRequest}`);
 	}
-	if (!sameTimestamp(currentState.createdAt, record.createdAt)) {
-		return blockedShadowReview(`PR creation time changed for PR #${record.pullRequest}`);
-	}
-	if (!sameChangedPaths(currentState.changedPaths, record.changedPaths)) {
-		return blockedShadowReview(`changed paths are stale for PR #${record.pullRequest}`);
-	}
-	if (currentState.status === 'open') {
-		if (
-			record.outcome.status === 'clean' ||
-			record.outcome.status === 'not-merged' ||
-			record.outcome.status === 'escaped-defect' ||
-			record.outcome.status === 'rollback'
-		) {
-			return blockedShadowReview(`resolved outcome conflicts with open PR #${record.pullRequest}`);
-		}
-		return evaluateShadowReview(record, {
-			headSha: currentState.headSha,
-			baseSha: currentState.baseSha,
-			policy,
-			policySha256,
-			changedPaths: currentState.changedPaths,
-		});
-	}
-	if (record.humanReference.status !== 'completed' || record.outcome.status === 'pending') {
-		return blockedShadowReview(
-			`closed PR #${record.pullRequest} has incomplete human or outcome evidence`,
-		);
-	}
-	if (record.outcome.status === 'clean' && currentState.status !== 'merged') {
-		return blockedShadowReview(`clean outcome requires a merged PR #${record.pullRequest}`);
-	}
-	if (record.outcome.status === 'not-merged' && currentState.status === 'merged') {
-		return blockedShadowReview(
-			`not-merged outcome conflicts with merged PR #${record.pullRequest}`,
-		);
-	}
-	if (
-		(record.outcome.status === 'escaped-defect' || record.outcome.status === 'rollback') &&
-		currentState.status !== 'merged'
-	) {
-		return blockedShadowReview(
-			`${record.outcome.status} outcome requires a merged PR #${record.pullRequest}`,
-		);
-	}
-	if (currentState.status === 'merged') {
-		if (currentState.mergedAt === null) {
-			return blockedShadowReview(`merged PR #${record.pullRequest} has no GitHub merge timestamp`);
-		}
-		if (Date.parse(record.outcome.recordedAt) < Date.parse(currentState.mergedAt)) {
-			return blockedShadowReview(
-				`outcome record predates the GitHub merge timestamp for PR #${record.pullRequest}`,
-			);
-		}
-	}
-	return evaluateShadowReview(record, {
-		headSha: currentState.headSha,
-		baseSha: record.context.baseSha,
-		policy,
-		policySha256,
-		changedPaths: currentState.changedPaths,
-	});
+	const stateBlocker = getCurrentGitHubStateBlocker(record, currentState);
+	if (stateBlocker) return blockedShadowReview(stateBlocker);
+	return currentState.status === 'open'
+		? evaluateOpenPullRequest(record, currentState, policy, policySha256)
+		: evaluateClosedPullRequest(record, currentState, policy, policySha256);
 }
 
 function getRecordScopeBlockers(
@@ -566,7 +623,7 @@ function getAgentVerdictBlockers(record: ShadowReviewRecord): string[] {
 	}
 	if (record.phase === 'pilot' && record.admittedAt !== null) {
 		const admittedAt = Date.parse(record.admittedAt);
-		if (Date.parse(record.createdAt) < admittedAt) {
+		if (Date.parse(record.createdAt) <= admittedAt) {
 			blockers.push('pilot PR must be created after pilot admission');
 		}
 		if (
@@ -585,9 +642,14 @@ function getAgentVerdictBlockers(record: ShadowReviewRecord): string[] {
 	return blockers;
 }
 
-function getHumanReferenceBlockers(
+type CompletedHumanReference = Extract<
+	ShadowReviewRecord['humanReference'],
+	{ status: 'completed' }
+>;
+
+function getHumanCriticalFindingBlockers(
 	record: ShadowReviewRecord,
-	human: Extract<ShadowReviewRecord['humanReference'], { status: 'completed' }>,
+	human: CompletedHumanReference,
 ): string[] {
 	const blockers: string[] = [];
 	if (
@@ -608,6 +670,14 @@ function getHumanReferenceBlockers(
 	if (human.standardsResult === 'pass' && human.standardsCriticalFindings > 0) {
 		blockers.push('standards human result cannot pass with critical findings');
 	}
+	return blockers;
+}
+
+function getHumanDecisionBlockers(
+	record: ShadowReviewRecord,
+	human: CompletedHumanReference,
+): string[] {
+	const blockers: string[] = [];
 	if (!human.scopeConfirmed) blockers.push('human reference did not confirm Class A scope');
 	if (
 		human.reviewerId === record.requirementsReview.reviewerId ||
@@ -634,6 +704,14 @@ function getHumanReferenceBlockers(
 	) {
 		blockers.push('pilot human decision must follow pilot admission');
 	}
+	return blockers;
+}
+
+function getHumanOutcomeTimingBlockers(
+	record: ShadowReviewRecord,
+	human: CompletedHumanReference,
+): string[] {
+	const blockers: string[] = [];
 	if (
 		record.outcome.status !== 'pending' &&
 		Date.parse(record.outcome.recordedAt) < Date.parse(human.reviewedAt)
@@ -649,6 +727,17 @@ function getHumanReferenceBlockers(
 		blockers.push('pilot outcome must follow pilot admission');
 	}
 	return blockers;
+}
+
+function getHumanReferenceBlockers(
+	record: ShadowReviewRecord,
+	human: CompletedHumanReference,
+): string[] {
+	return [
+		...getHumanCriticalFindingBlockers(record, human),
+		...getHumanDecisionBlockers(record, human),
+		...getHumanOutcomeTimingBlockers(record, human),
+	];
 }
 
 export function evaluateShadowReview(
@@ -907,23 +996,23 @@ function getPilotAdmissionThreshold(
 	return Math.max(Date.parse(evaluation.evidence.reviewedAt), ...evidenceTimestamps);
 }
 
-function buildPilotBlockers(
-	pilotRecords: readonly EvaluatedShadowReview[],
-	shadowSummary: ShadowReviewSummary,
-	evaluation: StableEvaluationSummary,
-): string[] {
-	const blockers = pilotRecords.flatMap(({ record, result }) =>
-		result.blockers.map(blocker => `PR #${record.pullRequest}: ${blocker}`),
-	);
+function getPilotDistinctBlockers(pilotRecords: readonly EvaluatedShadowReview[]): string[] {
+	const blockers: string[] = [];
 	const participatingPullRequests = new Set(pilotRecords.map(({ record }) => record.pullRequest))
 		.size;
 	if (participatingPullRequests !== pilotRecords.length) {
 		blockers.push('pilot records must refer to distinct PRs');
 	}
-	if (evaluation.blockers.length > 0) blockers.push(...evaluation.blockers);
-	if (!shadowSummary.ready && pilotRecords.length > 0) {
-		blockers.push('pilot records exist before all shadow evidence thresholds are met');
-	}
+	return blockers;
+}
+
+function getPilotLimitBlockers(
+	pilotRecords: readonly EvaluatedShadowReview[],
+	shadowSummary: ShadowReviewSummary,
+): string[] {
+	const blockers: string[] = [];
+	const participatingPullRequests = new Set(pilotRecords.map(({ record }) => record.pullRequest))
+		.size;
 	if (participatingPullRequests > PILOT_MAXIMUM) {
 		blockers.push(`pilot exceeds its ${PILOT_MAXIMUM}-PR limit`);
 	}
@@ -941,6 +1030,27 @@ function buildPilotBlockers(
 			.join(', ');
 		blockers.push(`pilot PRs cannot be reused from the shadow sample: ${overlapList}`);
 	}
+	return blockers;
+}
+
+function getPilotPrerequisiteBlockers(
+	pilotRecords: readonly EvaluatedShadowReview[],
+	shadowSummary: ShadowReviewSummary,
+	evaluation: StableEvaluationSummary,
+): string[] {
+	const blockers = [...evaluation.blockers];
+	if (!shadowSummary.ready && pilotRecords.length > 0) {
+		blockers.push('pilot records exist before all shadow evidence thresholds are met');
+	}
+	return blockers;
+}
+
+function getPilotAdmissionBlockers(
+	pilotRecords: readonly EvaluatedShadowReview[],
+	shadowSummary: ShadowReviewSummary,
+	evaluation: StableEvaluationSummary,
+): string[] {
+	const blockers: string[] = [];
 	const admissionThreshold = getPilotAdmissionThreshold(shadowSummary, evaluation);
 	if (admissionThreshold !== undefined) {
 		for (const { record } of pilotRecords) {
@@ -951,6 +1061,11 @@ function buildPilotBlockers(
 			}
 		}
 	}
+	return blockers;
+}
+
+function getPilotOutcomeBlockers(pilotRecords: readonly EvaluatedShadowReview[]): string[] {
+	const blockers: string[] = [];
 	if (pilotRecords.some(({ result }) => result.status === 'blocked')) {
 		blockers.push('every pilot PR must have current, conclusive, human-labeled evidence');
 	}
@@ -960,6 +1075,23 @@ function buildPilotBlockers(
 		}
 	}
 	return blockers;
+}
+
+function buildPilotBlockers(
+	pilotRecords: readonly EvaluatedShadowReview[],
+	shadowSummary: ShadowReviewSummary,
+	evaluation: StableEvaluationSummary,
+): string[] {
+	return [
+		...pilotRecords.flatMap(({ record, result }) =>
+			result.blockers.map(blocker => `PR #${record.pullRequest}: ${blocker}`),
+		),
+		...getPilotDistinctBlockers(pilotRecords),
+		...getPilotPrerequisiteBlockers(pilotRecords, shadowSummary, evaluation),
+		...getPilotLimitBlockers(pilotRecords, shadowSummary),
+		...getPilotAdmissionBlockers(pilotRecords, shadowSummary, evaluation),
+		...getPilotOutcomeBlockers(pilotRecords),
+	];
 }
 
 function getPilotStatus(

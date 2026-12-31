@@ -170,6 +170,8 @@ function currentPRStates(records: readonly ShadowReviewRecord[]): ShadowReviewCu
 					: 'closed',
 		createdAt: record.createdAt,
 		mergedAt: record.outcome.status === 'clean' ? record.outcome.recordedAt : null,
+		firstHumanDecisionAt:
+			record.humanReference.status === 'completed' ? record.humanReference.firstDecisionAt : null,
 		headSha: record.context.headSha,
 		baseSha: record.context.baseSha,
 		changedPaths: record.changedPaths,
@@ -323,6 +325,71 @@ describe('agent shadow review', () => {
 		expect(afterMerge.status).toBe('eligible');
 	});
 
+	it('blocks a merged PR whose recorded first human decision follows the GitHub merge time', () => {
+		const record = reviewRecord(119, {
+			humanReference: humanReference({
+				firstDecisionAt: '2026-12-31T10:09:00.000Z',
+				reviewedAt: '2026-12-31T10:10:00.000Z',
+			}),
+			outcome: { status: 'clean', auditRef: null, recordedAt: '2026-12-31T10:11:00.000Z' },
+		});
+		const current = currentPRStates([record])[0];
+		if (current === undefined) throw new Error('test PR state is missing');
+
+		const result = evaluateShadowReviewAgainstGitHubState(
+			record,
+			{ ...current, mergedAt: '2026-12-31T10:08:00.000Z' },
+			false,
+			POLICY,
+			POLICY_SHA,
+		);
+
+		expect(result.status).toBe('blocked');
+		expect(result.blockers).toContain(
+			'first human decision must precede the GitHub merge timestamp for PR #119',
+		);
+	});
+
+	it('requires the recorded first human decision to match current GitHub review history', () => {
+		const record = reviewRecord(120);
+		const current = currentPRStates([record])[0];
+		if (current === undefined) throw new Error('test PR state is missing');
+		const staleDecisionState = {
+			...current,
+			firstHumanDecisionAt: '2026-12-31T10:09:00.000Z',
+		} as ShadowReviewCurrentPRState;
+
+		const result = evaluateShadowReviewAgainstGitHubState(
+			record,
+			staleDecisionState,
+			false,
+			POLICY,
+			POLICY_SHA,
+		);
+
+		expect(result.status).toBe('blocked');
+		expect(result.blockers).toContain(
+			'first human decision does not match GitHub review history for PR #120',
+		);
+	});
+
+	it('blocks a closed PR when its live base SHA changed after review', () => {
+		const record = reviewRecord(121);
+		const current = currentPRStates([record])[0];
+		if (current === undefined) throw new Error('test PR state is missing');
+
+		const result = evaluateShadowReviewAgainstGitHubState(
+			record,
+			{ ...current, baseSha: 'd'.repeat(40) },
+			false,
+			POLICY,
+			POLICY_SHA,
+		);
+
+		expect(result.status).toBe('blocked');
+		expect(result.blockers).toContain('record is stale for the recorded head, base, or policy');
+	});
+
 	it('counts false positives and false negatives against separate human requirement and standards labels', () => {
 		const record = reviewRecord(107, {
 			requirementsReview: { ...reviewRecord(107).requirementsReview, result: 'fail' },
@@ -336,6 +403,22 @@ describe('agent shadow review', () => {
 			falseNegatives: 1,
 			criticalMisses: 0,
 		});
+	});
+
+	it('does not count inconclusive verdicts as false positives or false negatives', () => {
+		const record = reviewRecord(122, {
+			requirementsReview: { ...reviewRecord(122).requirementsReview, result: 'inconclusive' },
+			standardsReview: { ...reviewRecord(122).standardsReview, result: 'inconclusive' },
+		});
+
+		const result = evaluateShadowReview(record, currentState(record));
+
+		expect(result).toMatchObject({
+			status: 'blocked',
+			falsePositives: 0,
+			falseNegatives: 0,
+		});
+		expect(result.blockers).toContain('a review verdict is inconclusive');
 	});
 
 	it('counts human-confirmed critical omissions even when aggregate critical totals match', () => {
@@ -497,6 +580,13 @@ describe('agent shadow review', () => {
 			...shadow,
 			pilotRecord(22, { createdAt: '2026-12-31T10:09:59.000Z' }),
 		]);
+		const createdAtAdmission = report([
+			...shadow,
+			pilotRecord(23, {
+				createdAt: '2026-12-31T10:11:00.000Z',
+				admittedAt: '2026-12-31T10:11:00.000Z',
+			}),
+		]);
 
 		expect(overlapsShadow.pilot.status).toBe('blocked');
 		expect(overlapsShadow.pilot.blockers.join(' ')).toContain(
@@ -507,6 +597,9 @@ describe('agent shadow review', () => {
 			'admitted before all shadow and evaluation evidence was completed',
 		);
 		expect(createdBeforeAdmission.pilot.status).toBe('blocked');
+		expect(createdAtAdmission.pilot.blockers).toContain(
+			'PR #23: pilot PR must be created after pilot admission',
+		);
 	});
 
 	it('blocks when a live GitHub state is missing or duplicated', () => {
@@ -770,7 +863,7 @@ describe('agent shadow review', () => {
 			mkdirSync(fakeBinDirectory, { recursive: true });
 			writeFileSync(
 				fakeGhPath,
-				`#!/bin/sh\ncase "$*" in\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
+				`#!/bin/sh\ncase "$*" in\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */reviews?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 46\n    case "$4" in\n      *"/pulls/321/reviews?per_page=100") printf '%s\\n' '[[{"state":"COMMENTED","submitted_at":"2026-12-31T10:03:00.000Z","user":{"type":"User"}},{"state":"APPROVED","submitted_at":"2026-12-31T10:05:00.000Z","user":{"type":"User"}},{"state":"CHANGES_REQUESTED","submitted_at":"2026-12-31T10:06:00.000Z","user":{"type":"Bot"}}]]' ;;\n      *) exit 47 ;;\n    esac\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
 			);
 			chmodSync(fakeGhPath, 0o755);
 			const previousGhPath = process.env.AGENT_GOVERNANCE_GH_PATH;
@@ -820,6 +913,7 @@ describe('agent shadow review', () => {
 					status: 'merged',
 					createdAt: '2026-12-31T09:00:00.000Z',
 					mergedAt: '2026-12-31T10:08:00.000Z',
+					firstHumanDecisionAt: '2026-12-31T10:05:00.000Z',
 					headSha: HEAD_SHA,
 					baseSha: BASE_SHA,
 					changedPaths: ['docs/guide.md', 'docs/new-name.md', 'docs/old-name.md'],
