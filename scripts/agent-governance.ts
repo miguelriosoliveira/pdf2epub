@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { accessSync, constants, readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, isAbsolute, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Command } from 'commander';
 import { parse } from 'yaml';
 import { z } from 'zod';
@@ -25,6 +26,7 @@ import {
 	evaluateShadowReview,
 	evaluateShadowReviewAgainstGitHubState,
 	parseShadowReviewRecord,
+	type ShadowReviewCurrentPRState,
 	type ShadowReviewRecord,
 	upsertPilotRecord,
 } from '../src/agent-governance/shadow-review.ts';
@@ -44,7 +46,6 @@ const GitHubPullRequestFilesSchema = z.array(
 		previous_filename: z.string().min(1).nullable().optional(),
 	}),
 );
-
 const program = new Command()
 	.name('agent-governance')
 	.description('Classify pull request risk and validate agent verification evidence');
@@ -80,10 +81,28 @@ function evaluationCatalogShaForRef(ref: string): string {
 	return createHash('sha256').update(raw).digest('hex');
 }
 
-function fetchCurrentGitHubPRStates(
+function resolveGitHubCLIPath(): string {
+	const pathEntries = (process.env.PATH ?? '').split(delimiter);
+	for (const entry of pathEntries) {
+		const candidate = resolve(entry || '.', 'gh');
+		try {
+			accessSync(candidate, constants.X_OK);
+			return candidate;
+		} catch {
+			// Check the next fixed system location.
+		}
+	}
+	throw new Error('GitHub CLI was not found in a supported system location');
+}
+
+export function fetchCurrentGitHubPRStates(
 	repositoryInput: string,
 	records: readonly Pick<ShadowReviewRecord, 'pullRequest'>[],
-) {
+	githubCliPath = resolveGitHubCLIPath(),
+): ShadowReviewCurrentPRState[] {
+	if (!isAbsolute(githubCliPath)) {
+		throw new TypeError('GitHub CLI path must be absolute');
+	}
 	const repository = GitHubRepositorySchema.parse(repositoryInput);
 	const pullRequests = new Map(records.map(record => [record.pullRequest, record.pullRequest]));
 	return [...pullRequests.values()].map(pullRequest => {
@@ -91,7 +110,7 @@ function fetchCurrentGitHubPRStates(
 		const metadata = GitHubPullRequestSchema.parse(
 			JSON.parse(
 				execFileSync(
-					'gh',
+					githubCliPath,
 					[
 						'api',
 						'--jq',
@@ -104,7 +123,7 @@ function fetchCurrentGitHubPRStates(
 		);
 		const filePages = JSON.parse(
 			execFileSync(
-				'gh',
+				githubCliPath,
 				[
 					'api',
 					'--paginate',
@@ -164,7 +183,7 @@ async function readWorkingTreeStatus(): Promise<'clean' | 'dirty'> {
 
 async function currentState(baseRef: string, headRef: string) {
 	const { raw } = readPolicyFromRef(headRef);
-	const policy = parseAgentRiskPolicy(parse(raw.toString('utf8')));
+	const policy = parseAgentRiskPolicy(parse(Buffer.from(raw).toString('utf8')));
 	const changedPaths = changedPathsForRefs(baseRef, headRef);
 	return {
 		policy,
@@ -178,6 +197,98 @@ async function currentState(baseRef: string, headRef: string) {
 			workingTreeStatus: await readWorkingTreeStatus(),
 			checkedOutHeadSha: runGit(['rev-parse', 'HEAD']),
 		},
+	};
+}
+
+function readJsonFile(filePath: string): unknown {
+	return JSON.parse(readFileSync(resolve(filePath), 'utf8'));
+}
+
+function readShadowReviewRecords(filePath: string): unknown[] {
+	const records = readJsonFile(filePath);
+	if (!Array.isArray(records)) {
+		throw new TypeError('Shadow review records file must contain a JSON array');
+	}
+	return records;
+}
+
+type ShadowCheckOptions = {
+	repository: string;
+	head: string;
+	records?: string;
+	evaluationEvidence?: string;
+};
+
+type ShadowCheckPilotResult = {
+	blockers: string[];
+	report?: ReturnType<typeof buildShadowPilotReport>;
+};
+
+function getPilotAdmissionBlockers(
+	isRevalidation: boolean,
+	priorReport: ReturnType<typeof buildShadowPilotReport>,
+): string[] {
+	const blockers: string[] = [];
+	if (priorReport.pilot.status === 'paused') {
+		blockers.push('pilot is paused and cannot be resumed by revalidation');
+	} else if (!isRevalidation && !['ready', 'active'].includes(priorReport.pilot.status)) {
+		blockers.push(`pilot is ${priorReport.pilot.status}`);
+	}
+	if (!isRevalidation && priorReport.pilot.participatingPullRequests >= 10) {
+		blockers.push('pilot already has ten PRs');
+	}
+	return blockers;
+}
+
+function getPilotReportBlockers(report: ReturnType<typeof buildShadowPilotReport>): string[] {
+	if (report.pilot.status === 'blocked') return report.pilot.blockers;
+	if (report.pilot.status === 'paused') return report.pilot.pauseReasons;
+	return [];
+}
+
+function evaluatePilotShadowCheck(
+	options: ShadowCheckOptions,
+	record: ShadowReviewRecord,
+	current: Awaited<ReturnType<typeof currentState>>,
+): ShadowCheckPilotResult {
+	if (record.phase !== 'pilot') return { blockers: [] };
+	if (!options.records) {
+		return { blockers: ['pilot checks require the current record ledger'] };
+	}
+
+	const evaluationEvidence = options.evaluationEvidence
+		? readJsonFile(options.evaluationEvidence)
+		: undefined;
+	const priorRecords = readShadowReviewRecords(options.records);
+	const update = upsertPilotRecord(priorRecords, record);
+	const reportPRStates = fetchCurrentGitHubPRStates(options.repository, [
+		...priorRecords.map(parseShadowReviewRecord),
+		...update.records,
+	]);
+	const currentCaseCatalogSha256 = evaluationCatalogShaForRef(options.head);
+	const priorReport = buildShadowPilotReport(
+		current.policy,
+		current.state.policySha256,
+		priorRecords,
+		evaluationEvidence,
+		currentCaseCatalogSha256,
+		reportPRStates,
+	);
+	const report = buildShadowPilotReport(
+		current.policy,
+		current.state.policySha256,
+		update.records,
+		evaluationEvidence,
+		currentCaseCatalogSha256,
+		reportPRStates,
+	);
+	return {
+		blockers: [
+			...update.blockers,
+			...getPilotAdmissionBlockers(update.isRevalidation, priorReport),
+			...getPilotReportBlockers(report),
+		],
+		report,
 	};
 }
 
@@ -262,9 +373,7 @@ program
 			records?: string;
 			evaluationEvidence?: string;
 		}) => {
-			const record = parseShadowReviewRecord(
-				JSON.parse(readFileSync(resolve(options.record), 'utf8')),
-			);
+			const record = parseShadowReviewRecord(readJsonFile(options.record));
 			const current = await currentState(options.base, options.head);
 			const evaluation = evaluateShadowReview(record, {
 				headSha: current.state.headSha,
@@ -281,63 +390,9 @@ program
 				current.policy,
 				current.state.policySha256,
 			);
-			let pilotReport: ReturnType<typeof buildShadowPilotReport> | undefined;
+			const pilotResult = evaluatePilotShadowCheck(options, record, current);
 			const blockers = [...evaluation.blockers, ...liveEvaluation.blockers];
-			if (record.phase === 'pilot') {
-				if (!options.records) {
-					blockers.push('pilot checks require the current record ledger');
-				} else {
-					const evaluationEvidence = options.evaluationEvidence
-						? JSON.parse(readFileSync(resolve(options.evaluationEvidence), 'utf8'))
-						: undefined;
-					const priorRecordsInput: unknown = JSON.parse(
-						readFileSync(resolve(options.records), 'utf8'),
-					);
-					if (!Array.isArray(priorRecordsInput)) {
-						throw new Error('Shadow review records file must contain a JSON array');
-					}
-					const priorRecords = priorRecordsInput;
-					const update = upsertPilotRecord(priorRecords, record);
-					blockers.push(...update.blockers);
-					const proposedRecords = update.records;
-					const reportPRStates = fetchCurrentGitHubPRStates(options.repository, [
-						...priorRecords.map(parseShadowReviewRecord),
-						...proposedRecords,
-					]);
-					const priorReport = buildShadowPilotReport(
-						current.policy,
-						current.state.policySha256,
-						priorRecords,
-						evaluationEvidence,
-						evaluationCatalogShaForRef(options.head),
-						reportPRStates,
-					);
-					if (priorReport.pilot.status === 'paused') {
-						blockers.push('pilot is paused and cannot be resumed by revalidation');
-					} else if (
-						!update.isRevalidation &&
-						!['ready', 'active'].includes(priorReport.pilot.status)
-					) {
-						blockers.push(`pilot is ${priorReport.pilot.status}`);
-					}
-					if (!update.isRevalidation && priorReport.pilot.participatingPullRequests >= 10) {
-						blockers.push('pilot already has ten PRs');
-					}
-					pilotReport = buildShadowPilotReport(
-						current.policy,
-						current.state.policySha256,
-						proposedRecords,
-						evaluationEvidence,
-						evaluationCatalogShaForRef(options.head),
-						reportPRStates,
-					);
-					if (pilotReport.pilot.status === 'blocked') {
-						blockers.push(...pilotReport.pilot.blockers);
-					} else if (pilotReport.pilot.status === 'paused') {
-						blockers.push(...pilotReport.pilot.pauseReasons);
-					}
-				}
-			}
+			blockers.push(...pilotResult.blockers);
 			const status = blockers.length > 0 ? 'blocked' : evaluation.status;
 			process.stdout.write(
 				`${JSON.stringify(
@@ -349,7 +404,7 @@ program
 						falsePositives: evaluation.falsePositives,
 						falseNegatives: evaluation.falseNegatives,
 						criticalMisses: evaluation.criticalMisses,
-						pilot: pilotReport?.pilot,
+						pilot: pilotResult.report?.pilot,
 					},
 					null,
 					2,
@@ -373,12 +428,9 @@ program
 			head: string;
 			evaluationEvidence?: string;
 		}) => {
-			const records = JSON.parse(readFileSync(resolve(options.records), 'utf8'));
-			if (!Array.isArray(records)) {
-				throw new Error('Shadow review records file must contain a JSON array');
-			}
+			const records = readShadowReviewRecords(options.records);
 			const { raw } = readPolicyFromRef(options.head);
-			const policy = parseAgentRiskPolicy(parse(raw.toString('utf8')));
+			const policy = parseAgentRiskPolicy(parse(Buffer.from(raw).toString('utf8')));
 			const policySha256 = createHash('sha256').update(raw).digest('hex');
 			const evaluationEvidence = options.evaluationEvidence
 				? JSON.parse(readFileSync(resolve(options.evaluationEvidence), 'utf8'))
@@ -402,4 +454,6 @@ program
 		},
 	);
 
-await program.parseAsync(process.argv);
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+	await program.parseAsync(process.argv);
+}
