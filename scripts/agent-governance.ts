@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, readFileSync, writeFileSync } from 'node:fs';
-import { delimiter, isAbsolute, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Command } from 'commander';
 import { parse } from 'yaml';
@@ -17,6 +17,7 @@ import {
 } from '../src/agent-governance/evidence.ts';
 import {
 	AGENT_RISK_POLICY_PATH,
+	type AgentRiskPolicy,
 	classifyChangedPaths,
 	parseAgentChangedPaths,
 	parseAgentRiskPolicy,
@@ -46,6 +47,7 @@ const GitHubPullRequestFilesSchema = z.array(
 		previous_filename: z.string().min(1).nullable().optional(),
 	}),
 );
+const GITHUB_CLI_CANDIDATES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'];
 const program = new Command()
 	.name('agent-governance')
 	.description('Classify pull request risk and validate agent verification evidence');
@@ -81,10 +83,11 @@ function evaluationCatalogShaForRef(ref: string): string {
 	return createHash('sha256').update(raw).digest('hex');
 }
 
-function resolveGitHubCLIPath(): string {
-	const pathEntries = (process.env.PATH ?? '').split(delimiter);
-	for (const entry of pathEntries) {
-		const candidate = resolve(entry || '.', 'gh');
+export function resolveGitHubCLIPath(
+	candidates: readonly string[] = GITHUB_CLI_CANDIDATES,
+): string {
+	for (const candidate of candidates) {
+		if (!isAbsolute(candidate)) continue;
 		try {
 			accessSync(candidate, constants.X_OK);
 			return candidate;
@@ -92,7 +95,7 @@ function resolveGitHubCLIPath(): string {
 			// Check the next fixed system location.
 		}
 	}
-	throw new Error('GitHub CLI was not found in a supported system location');
+	throw new Error('GitHub CLI was not found in a supported absolute location');
 }
 
 export function fetchCurrentGitHubPRStates(
@@ -219,6 +222,16 @@ type ShadowCheckOptions = {
 	evaluationEvidence?: string;
 };
 
+type ShadowCheckCurrentState = {
+	policy: AgentRiskPolicy;
+	state: { policySha256: string };
+};
+
+type ShadowCheckDependencies = {
+	fetchCurrentGitHubPRStates: typeof fetchCurrentGitHubPRStates;
+	evaluationCatalogShaForRef: typeof evaluationCatalogShaForRef;
+};
+
 type ShadowCheckPilotResult = {
 	blockers: string[];
 	report?: ReturnType<typeof buildShadowPilotReport>;
@@ -246,10 +259,14 @@ function getPilotReportBlockers(report: ReturnType<typeof buildShadowPilotReport
 	return [];
 }
 
-function evaluatePilotShadowCheck(
+export function evaluatePilotShadowCheck(
 	options: ShadowCheckOptions,
 	record: ShadowReviewRecord,
-	current: Awaited<ReturnType<typeof currentState>>,
+	current: ShadowCheckCurrentState,
+	dependencies: ShadowCheckDependencies = {
+		fetchCurrentGitHubPRStates,
+		evaluationCatalogShaForRef,
+	},
 ): ShadowCheckPilotResult {
 	if (record.phase !== 'pilot') return { blockers: [] };
 	if (!options.records) {
@@ -261,11 +278,11 @@ function evaluatePilotShadowCheck(
 		: undefined;
 	const priorRecords = readShadowReviewRecords(options.records);
 	const update = upsertPilotRecord(priorRecords, record);
-	const reportPRStates = fetchCurrentGitHubPRStates(options.repository, [
+	const reportPRStates = dependencies.fetchCurrentGitHubPRStates(options.repository, [
 		...priorRecords.map(parseShadowReviewRecord),
 		...update.records,
 	]);
-	const currentCaseCatalogSha256 = evaluationCatalogShaForRef(options.head);
+	const currentCaseCatalogSha256 = dependencies.evaluationCatalogShaForRef(options.head);
 	const priorReport = buildShadowPilotReport(
 		current.policy,
 		current.state.policySha256,

@@ -354,8 +354,10 @@ export function parseShadowReviewRecord(value: unknown): ShadowReviewRecord {
 }
 
 function sameChangedPaths(left: readonly string[], right: readonly string[]): boolean {
-	const leftSorted = [...left].sort();
-	const rightSorted = [...right].sort();
+	const comparePaths = (leftPath: string, rightPath: string) =>
+		leftPath.localeCompare(rightPath, 'en');
+	const leftSorted = [...left].sort(comparePaths);
+	const rightSorted = [...right].sort(comparePaths);
 	return (
 		leftSorted.length === rightSorted.length &&
 		leftSorted.every((path, index) => path === rightSorted[index])
@@ -662,43 +664,48 @@ type ShadowReviewSummary = {
 	pullRequestNumbers: Set<number>;
 };
 
+function getStableEvaluationBlockers(
+	evidence: StableEvaluationEvidence,
+	currentCaseCatalogSha256: string,
+): string[] {
+	const blockers: string[] = [];
+	if (evidence.assessment !== 'stable') blockers.push('agent evaluation evidence is not stable');
+	if (evidence.minimumRepetitionsPerSide < 3) {
+		blockers.push('agent evaluation evidence requires at least three repetitions per side');
+	}
+	if (!evidence.allCasesReviewed) {
+		blockers.push('agent evaluation evidence does not cover every case');
+	}
+	if (evidence.criticalFailures > 0) {
+		blockers.push('agent evaluation evidence contains critical failures');
+	}
+	if (evidence.inconclusiveCases > 0) {
+		blockers.push('agent evaluation evidence contains inconclusive cases');
+	}
+	if (evidence.caseCatalogSha256 !== currentCaseCatalogSha256) {
+		blockers.push('agent evaluation case catalog changed since evaluation');
+	}
+	return blockers;
+}
+
 function buildStableEvaluationSummary(
 	evaluationInput: unknown,
 	currentCaseCatalogSha256: string,
 ): StableEvaluationSummary {
-	const blockers: string[] = [];
-	let evidence: StableEvaluationEvidence | undefined;
 	if (evaluationInput === undefined) {
-		blockers.push('stable agent evaluation evidence is unavailable');
-	} else {
-		evidence = StableEvaluationEvidenceSchema.parse(evaluationInput);
-		if (evidence.assessment !== 'stable') blockers.push('agent evaluation evidence is not stable');
-		if (evidence.minimumRepetitionsPerSide < 3) {
-			blockers.push('agent evaluation evidence requires at least three repetitions per side');
-		}
-		if (!evidence.allCasesReviewed) {
-			blockers.push('agent evaluation evidence does not cover every case');
-		}
-		if (evidence.criticalFailures > 0) {
-			blockers.push('agent evaluation evidence contains critical failures');
-		}
-		if (evidence.inconclusiveCases > 0) {
-			blockers.push('agent evaluation evidence contains inconclusive cases');
-		}
-		if (evidence.caseCatalogSha256 !== currentCaseCatalogSha256) {
-			blockers.push('agent evaluation case catalog changed since evaluation');
-		}
+		return {
+			status: 'unavailable',
+			blockers: ['stable agent evaluation evidence is unavailable'],
+			caseCatalogSha256: null,
+			evidence: undefined,
+		};
 	}
-	let status: ShadowPilotReport['evaluation']['status'];
-	if (evaluationInput === undefined) {
-		status = 'unavailable';
-	} else {
-		status = blockers.length === 0 ? 'stable' : 'blocked';
-	}
+	const evidence = StableEvaluationEvidenceSchema.parse(evaluationInput);
+	const blockers = getStableEvaluationBlockers(evidence, currentCaseCatalogSha256);
 	return {
-		status,
+		status: blockers.length === 0 ? 'stable' : 'blocked',
 		blockers,
-		caseCatalogSha256: evidence?.caseCatalogSha256 ?? null,
+		caseCatalogSha256: evidence.caseCatalogSha256,
 		evidence,
 	};
 }
