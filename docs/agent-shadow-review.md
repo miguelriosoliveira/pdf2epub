@@ -106,8 +106,10 @@ pnpm agent:governance shadow-check \
 ```
 
 Os dois comandos consultam o estado do PR, a lista completa de arquivos, as
-reviews, os runs de `pull_request_target` e `pull_request_review` e as
-aprovações do Environment pela API do GitHub usando `gh api`. Os runs são
+reviews, os runs de `pull_request_target` e `pull_request_review` e as aprovações
+do Environment pela API do GitHub usando `gh api`. `pull_request_review` é
+consultado apenas para incluir decisões de Environment produzidas pelo workflow
+anterior; o workflow atual não inicia novos runs desse tipo. Os runs são
 filtrados desde a criação do PR para manter completo o histórico relevante. O
 relatório precisa de acesso de leitura a pull requests e Actions no repositório.
 
@@ -119,18 +121,20 @@ submissão bloqueia a avaliação. Uma review dismissada mantém o horário de s
 decisão original.
 
 A API de aprovações do Actions informa o estado e o usuário, mas não o horário
-da decisão do Environment. O workflow classifica o PR nos eventos
-`pull_request_target`; o job protegido do Environment só inicia em
-`pull_request_review` após review `approved`, `changes_requested` ou dismiss.
-Assim, a review decisória registrada pelo GitHub precede a criação do run
-protegido. O `created_at` desse run continua sendo apenas um limite inferior:
-a aprovação do Environment não pode acontecer antes da criação do run. A review
-humana só estabelece a primeira decisão quando seu `submitted_at` antecede
-estritamente todos os runs associados com uma aprovação do Environment
-aprovada ou rejeitada. Se alguma review ocorrer no início ou depois de um
-desses runs, a ordem entre a review e a aprovação é desconhecida e a avaliação
-bloqueia. A busca inclui apenas runs criados desde a criação do PR, preservando
-a verificação de completude sem percorrer o histórico antigo da branch.
+da decisão do Environment. O workflow classifica o PR em `pull_request_target`.
+Depois de uma review decisória, o maintainer re-solicita essa review; o evento
+confiável `review_requested` só inicia o job do Environment quando a API confirma
+uma decisão humana vinculada ao head atual. Assim, a review precede a criação do
+run protegido. Se a solicitação ocorrer antes da review, o job é ignorado e o
+maintainer precisa re-solicitar depois da decisão. O `created_at` do run continua
+sendo apenas um limite inferior: a aprovação do Environment não pode acontecer
+antes da criação do run. A review humana só estabelece a primeira decisão quando
+seu `submitted_at` antecede estritamente todos os runs associados com uma
+aprovação do Environment aprovada ou rejeitada, incluindo runs antigos de
+`pull_request_review`. Se alguma review ocorrer no início ou depois de um desses
+runs, a ordem entre a review e a aprovação é desconhecida e a avaliação bloqueia.
+A busca inclui apenas runs criados desde a criação do PR, preservando a
+verificação de completude sem percorrer o histórico antigo da branch.
 Eventos `deployed` não servem como horário de aprovação: ocorrem depois dela e
 o evento do PR não identifica inequivocamente o run. Enquanto não houver uma
 review decisória comprovadamente anterior, o registro deve permanecer
