@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { fetchCurrentGitHubPRStates } from '../../scripts/agent-governance.ts';
 import type { AgentRiskPolicy } from '../../src/agent-governance/policy.ts';
 import {
 	buildShadowPilotReport,
@@ -585,22 +586,57 @@ describe('agent shadow review', () => {
 		]);
 	});
 
-	it('shadow-report reads current PR metadata and paginated file paths through gh api', () => {
+	it('fetches current PR metadata and paginated file paths with an absolute gh path', () => {
 		const tempDirectory = mkdtempSync(resolve(tmpdir(), 'shadow-review-cli-'));
 		const fakeBinDirectory = resolve(tempDirectory, 'bin');
 		const fakeGhPath = resolve(fakeBinDirectory, 'gh');
 		const recordPath = resolve(tempDirectory, 'records.json');
-		const record = reviewRecord(321);
 		const repositoryRoot = process.cwd();
 		const scriptPath = resolve(repositoryRoot, 'scripts/agent-governance.ts');
 		try {
 			mkdirSync(fakeBinDirectory, { recursive: true });
 			writeFileSync(
 				fakeGhPath,
-				`#!/bin/sh\ncase "$*" in\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] && [ "$4" = "--jq" ] || exit 43\n    printf '%s\\n' '[{"filename":"docs/guide.md","previous_filename":null}]'\n    ;;\n  *)\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":1}'\n    ;;\nesac\n`,
+				`#!/bin/sh\ncase "$*" in\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] && [ "$4" = "--jq" ] || exit 43\n    printf '%s\\n' '[{"filename":"docs/guide.md","previous_filename":null}]'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *)\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":1}'\n    ;;\nesac\n`,
 			);
 			chmodSync(fakeGhPath, 0o755);
-			writeFileSync(recordPath, JSON.stringify([record]));
+			const originalPath = process.env.PATH;
+			process.env.PATH = fakeBinDirectory;
+			try {
+				expect(
+					fetchCurrentGitHubPRStates('miguelriosoliveira/pdf2epub', [{ pullRequest: 321 }]),
+				).toMatchObject([{ pullRequest: 321, status: 'merged' }]);
+			} finally {
+				if (originalPath === undefined) delete process.env.PATH;
+				else process.env.PATH = originalPath;
+			}
+			expect(
+				fetchCurrentGitHubPRStates(
+					'miguelriosoliveira/pdf2epub',
+					[{ pullRequest: 321 }],
+					fakeGhPath,
+				),
+			).toEqual([
+				{
+					pullRequest: 321,
+					status: 'merged',
+					createdAt: '2026-12-31T09:00:00.000Z',
+					headSha: HEAD_SHA,
+					baseSha: BASE_SHA,
+					changedPaths: ['docs/guide.md'],
+				},
+			]);
+			expect(() =>
+				fetchCurrentGitHubPRStates(
+					'miguelriosoliveira/pdf2epub',
+					[{ pullRequest: 322 }],
+					fakeGhPath,
+				),
+			).toThrow('GitHub returned 1 of 2 changed files for PR #322');
+			expect(() =>
+				fetchCurrentGitHubPRStates('miguelriosoliveira/pdf2epub', [{ pullRequest: 321 }], 'gh'),
+			).toThrow('GitHub CLI path must be absolute');
+			writeFileSync(recordPath, JSON.stringify([reviewRecord(321)]));
 			const result = spawnSync(
 				process.execPath,
 				[

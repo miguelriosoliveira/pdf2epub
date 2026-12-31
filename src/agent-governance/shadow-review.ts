@@ -366,6 +366,16 @@ function sameTimestamp(left: string, right: string): boolean {
 	return Date.parse(left) === Date.parse(right);
 }
 
+function blockedShadowReview(blocker: string): ShadowReviewEvaluation {
+	return {
+		status: 'blocked',
+		blockers: [blocker],
+		falsePositives: 0,
+		falseNegatives: 0,
+		criticalMisses: 0,
+	};
+}
+
 export function upsertPilotRecord(
 	inputRecords: readonly unknown[],
 	inputCandidate: unknown,
@@ -411,40 +421,16 @@ export function evaluateShadowReviewAgainstGitHubState(
 	policySha256: string,
 ): ShadowReviewEvaluation {
 	if (!currentState) {
-		return {
-			status: 'blocked',
-			blockers: [`current GitHub state unavailable for PR #${record.pullRequest}`],
-			falsePositives: 0,
-			falseNegatives: 0,
-			criticalMisses: 0,
-		};
+		return blockedShadowReview(`current GitHub state unavailable for PR #${record.pullRequest}`);
 	}
 	if (duplicateCurrentState) {
-		return {
-			status: 'blocked',
-			blockers: [`duplicate current GitHub states for PR #${record.pullRequest}`],
-			falsePositives: 0,
-			falseNegatives: 0,
-			criticalMisses: 0,
-		};
+		return blockedShadowReview(`duplicate current GitHub states for PR #${record.pullRequest}`);
 	}
 	if (!sameTimestamp(currentState.createdAt, record.createdAt)) {
-		return {
-			status: 'blocked',
-			blockers: [`PR creation time changed for PR #${record.pullRequest}`],
-			falsePositives: 0,
-			falseNegatives: 0,
-			criticalMisses: 0,
-		};
+		return blockedShadowReview(`PR creation time changed for PR #${record.pullRequest}`);
 	}
 	if (!sameChangedPaths(currentState.changedPaths, record.changedPaths)) {
-		return {
-			status: 'blocked',
-			blockers: [`changed paths are stale for PR #${record.pullRequest}`],
-			falsePositives: 0,
-			falseNegatives: 0,
-			criticalMisses: 0,
-		};
+		return blockedShadowReview(`changed paths are stale for PR #${record.pullRequest}`);
 	}
 	if (currentState.status === 'open') {
 		if (
@@ -453,13 +439,7 @@ export function evaluateShadowReviewAgainstGitHubState(
 			record.outcome.status === 'escaped-defect' ||
 			record.outcome.status === 'rollback'
 		) {
-			return {
-				status: 'blocked',
-				blockers: [`resolved outcome conflicts with open PR #${record.pullRequest}`],
-				falsePositives: 0,
-				falseNegatives: 0,
-				criticalMisses: 0,
-			};
+			return blockedShadowReview(`resolved outcome conflicts with open PR #${record.pullRequest}`);
 		}
 		return evaluateShadowReview(record, {
 			headSha: currentState.headSha,
@@ -470,43 +450,25 @@ export function evaluateShadowReviewAgainstGitHubState(
 		});
 	}
 	if (record.humanReference.status !== 'completed' || record.outcome.status === 'pending') {
-		return {
-			status: 'blocked',
-			blockers: [`closed PR #${record.pullRequest} has incomplete human or outcome evidence`],
-			falsePositives: 0,
-			falseNegatives: 0,
-			criticalMisses: 0,
-		};
+		return blockedShadowReview(
+			`closed PR #${record.pullRequest} has incomplete human or outcome evidence`,
+		);
 	}
 	if (record.outcome.status === 'clean' && currentState.status !== 'merged') {
-		return {
-			status: 'blocked',
-			blockers: [`clean outcome requires a merged PR #${record.pullRequest}`],
-			falsePositives: 0,
-			falseNegatives: 0,
-			criticalMisses: 0,
-		};
+		return blockedShadowReview(`clean outcome requires a merged PR #${record.pullRequest}`);
 	}
 	if (record.outcome.status === 'not-merged' && currentState.status === 'merged') {
-		return {
-			status: 'blocked',
-			blockers: [`not-merged outcome conflicts with merged PR #${record.pullRequest}`],
-			falsePositives: 0,
-			falseNegatives: 0,
-			criticalMisses: 0,
-		};
+		return blockedShadowReview(
+			`not-merged outcome conflicts with merged PR #${record.pullRequest}`,
+		);
 	}
 	if (
 		(record.outcome.status === 'escaped-defect' || record.outcome.status === 'rollback') &&
 		currentState.status !== 'merged'
 	) {
-		return {
-			status: 'blocked',
-			blockers: [`${record.outcome.status} outcome requires a merged PR #${record.pullRequest}`],
-			falsePositives: 0,
-			falseNegatives: 0,
-			criticalMisses: 0,
-		};
+		return blockedShadowReview(
+			`${record.outcome.status} outcome requires a merged PR #${record.pullRequest}`,
+		);
 	}
 	return evaluateShadowReview(record, {
 		headSha: record.context.headSha,
@@ -517,17 +479,11 @@ export function evaluateShadowReviewAgainstGitHubState(
 	});
 }
 
-export function evaluateShadowReview(
-	inputRecord: unknown,
+function getRecordScopeBlockers(
+	record: ShadowReviewRecord,
 	current: ShadowReviewCurrentState,
-): ShadowReviewEvaluation {
-	const record = parseShadowReviewRecord(inputRecord);
-	const currentBinding = EvidenceBindingSchema.parse({
-		headSha: current.headSha,
-		baseSha: current.baseSha,
-		policyVersion: current.policy.version,
-		policySha256: current.policySha256,
-	});
+	currentBinding: z.infer<typeof EvidenceBindingSchema>,
+): string[] {
 	const blockers: string[] = [];
 	addBindingBlockers('record', record.context, currentBinding, blockers);
 	addBindingBlockers('requirements review', record.requirementsReview, record.context, blockers);
@@ -536,8 +492,9 @@ export function evaluateShadowReview(
 		addBindingBlockers('human reference', record.humanReference, record.context, blockers);
 	}
 
-	const currentPaths = [...new Set(current.changedPaths)].sort();
-	const recordedPaths = [...new Set(record.changedPaths)].sort();
+	const comparePaths = (left: string, right: string) => left.localeCompare(right, 'en');
+	const currentPaths = [...new Set(current.changedPaths)].sort(comparePaths);
+	const recordedPaths = [...new Set(record.changedPaths)].sort(comparePaths);
 	if (
 		currentPaths.length !== recordedPaths.length ||
 		currentPaths.some((path, index) => path !== recordedPaths[index])
@@ -560,6 +517,11 @@ export function evaluateShadowReview(
 	if (classifyChangedPaths(current.policy, record.changedPaths).risk === 'high') {
 		blockers.push('the current agent risk policy classifies this change as high risk');
 	}
+	return blockers;
+}
+
+function getAgentVerdictBlockers(record: ShadowReviewRecord): string[] {
+	const blockers: string[] = [];
 	if (record.requirementsReview.reviewerId === record.standardsReview.reviewerId) {
 		blockers.push('requirements and standards reviews must be separate');
 	}
@@ -587,18 +549,14 @@ export function evaluateShadowReview(
 	) {
 		blockers.push('a review verdict is inconclusive');
 	}
+	return blockers;
+}
 
-	if (record.humanReference.status === 'pending') {
-		return {
-			status: blockers.length > 0 ? 'blocked' : 'awaiting-human-reference',
-			blockers,
-			falsePositives: 0,
-			falseNegatives: 0,
-			criticalMisses: 0,
-		};
-	}
-
-	const human = record.humanReference;
+function getHumanReferenceBlockers(
+	record: ShadowReviewRecord,
+	human: Extract<ShadowReviewRecord['humanReference'], { status: 'completed' }>,
+): string[] {
+	const blockers: string[] = [];
 	if (!human.scopeConfirmed) blockers.push('human reference did not confirm Class A scope');
 	if (
 		human.reviewerId === record.requirementsReview.reviewerId ||
@@ -639,6 +597,37 @@ export function evaluateShadowReview(
 	) {
 		blockers.push('pilot outcome must follow pilot admission');
 	}
+	return blockers;
+}
+
+export function evaluateShadowReview(
+	inputRecord: unknown,
+	current: ShadowReviewCurrentState,
+): ShadowReviewEvaluation {
+	const record = parseShadowReviewRecord(inputRecord);
+	const currentBinding = EvidenceBindingSchema.parse({
+		headSha: current.headSha,
+		baseSha: current.baseSha,
+		policyVersion: current.policy.version,
+		policySha256: current.policySha256,
+	});
+	const blockers = [
+		...getRecordScopeBlockers(record, current, currentBinding),
+		...getAgentVerdictBlockers(record),
+	];
+
+	if (record.humanReference.status === 'pending') {
+		return {
+			status: blockers.length > 0 ? 'blocked' : 'awaiting-human-reference',
+			blockers,
+			falsePositives: 0,
+			falseNegatives: 0,
+			criticalMisses: 0,
+		};
+	}
+
+	const human = record.humanReference;
+	blockers.push(...getHumanReferenceBlockers(record, human));
 
 	const requirements = compareVerdicts(record.requirementsReview.result, human.requirementsResult);
 	const standards = compareVerdicts(record.standardsReview.result, human.standardsResult);
@@ -657,229 +646,332 @@ export function evaluateShadowReview(
 	};
 }
 
-export function buildShadowPilotReport(
-	policy: AgentRiskPolicy,
-	policySha256: string,
-	inputRecords: readonly unknown[],
-	evaluationInput: unknown | undefined,
+type EvaluatedShadowReview = {
+	record: ShadowReviewRecord;
+	result: ShadowReviewEvaluation;
+};
+
+type StableEvaluationSummary = ShadowPilotReport['evaluation'] & {
+	evidence: StableEvaluationEvidence | undefined;
+};
+
+type ShadowReviewSummary = {
+	report: ShadowPilotReport['shadow'];
+	ready: boolean;
+	validRecords: EvaluatedShadowReview[];
+	pullRequestNumbers: Set<number>;
+};
+
+function buildStableEvaluationSummary(
+	evaluationInput: unknown,
 	currentCaseCatalogSha256: string,
-	currentPRStateInput: readonly unknown[],
-): ShadowPilotReport {
-	const records = inputRecords.map(parseShadowReviewRecord);
-	const currentPRStates = currentPRStateInput.map(state =>
-		ShadowReviewCurrentPRStateSchema.parse(state),
-	);
+): StableEvaluationSummary {
+	const blockers: string[] = [];
+	let evidence: StableEvaluationEvidence | undefined;
+	if (evaluationInput === undefined) {
+		blockers.push('stable agent evaluation evidence is unavailable');
+	} else {
+		evidence = StableEvaluationEvidenceSchema.parse(evaluationInput);
+		if (evidence.assessment !== 'stable') blockers.push('agent evaluation evidence is not stable');
+		if (evidence.minimumRepetitionsPerSide < 3) {
+			blockers.push('agent evaluation evidence requires at least three repetitions per side');
+		}
+		if (!evidence.allCasesReviewed) {
+			blockers.push('agent evaluation evidence does not cover every case');
+		}
+		if (evidence.criticalFailures > 0) {
+			blockers.push('agent evaluation evidence contains critical failures');
+		}
+		if (evidence.inconclusiveCases > 0) {
+			blockers.push('agent evaluation evidence contains inconclusive cases');
+		}
+		if (evidence.caseCatalogSha256 !== currentCaseCatalogSha256) {
+			blockers.push('agent evaluation case catalog changed since evaluation');
+		}
+	}
+	let status: ShadowPilotReport['evaluation']['status'];
+	if (evaluationInput === undefined) {
+		status = 'unavailable';
+	} else {
+		status = blockers.length === 0 ? 'stable' : 'blocked';
+	}
+	return {
+		status,
+		blockers,
+		caseCatalogSha256: evidence?.caseCatalogSha256 ?? null,
+		evidence,
+	};
+}
+
+function indexCurrentPRStates(
+	inputStates: readonly unknown[],
+): Map<number, ShadowReviewCurrentPRState[]> {
 	const statesByPullRequest = new Map<number, ShadowReviewCurrentPRState[]>();
-	for (const state of currentPRStates) {
+	for (const inputState of inputStates) {
+		const state = ShadowReviewCurrentPRStateSchema.parse(inputState);
 		const states = statesByPullRequest.get(state.pullRequest) ?? [];
 		states.push(state);
 		statesByPullRequest.set(state.pullRequest, states);
 	}
-	const evaluationBlockers: string[] = [];
-	let stableEvaluation: StableEvaluationEvidence | undefined;
-	if (evaluationInput === undefined) {
-		evaluationBlockers.push('stable agent evaluation evidence is unavailable');
-	} else {
-		stableEvaluation = StableEvaluationEvidenceSchema.parse(evaluationInput);
-		if (stableEvaluation.assessment !== 'stable') {
-			evaluationBlockers.push('agent evaluation evidence is not stable');
-		}
-		if (stableEvaluation.minimumRepetitionsPerSide < 3) {
-			evaluationBlockers.push(
-				'agent evaluation evidence requires at least three repetitions per side',
-			);
-		}
-		if (!stableEvaluation.allCasesReviewed) {
-			evaluationBlockers.push('agent evaluation evidence does not cover every case');
-		}
-		if (stableEvaluation.criticalFailures > 0) {
-			evaluationBlockers.push('agent evaluation evidence contains critical failures');
-		}
-		if (stableEvaluation.inconclusiveCases > 0) {
-			evaluationBlockers.push('agent evaluation evidence contains inconclusive cases');
-		}
-		if (stableEvaluation.caseCatalogSha256 !== currentCaseCatalogSha256) {
-			evaluationBlockers.push('agent evaluation case catalog changed since evaluation');
-		}
-	}
-	const evaluationStatus =
-		evaluationInput === undefined
-			? 'unavailable'
-			: evaluationBlockers.length === 0
-				? 'stable'
-				: 'blocked';
-	const evaluated = records.map(record => ({
-		record,
-		result: evaluateShadowReviewAgainstGitHubState(
-			record,
-			statesByPullRequest.get(record.pullRequest)?.[0],
-			(statesByPullRequest.get(record.pullRequest)?.length ?? 0) > 1,
-			policy,
-			policySha256,
-		),
-	}));
-	const shadowRecords = evaluated.filter(({ record }) => record.phase === 'shadow');
-	const pilotRecords = evaluated.filter(({ record }) => record.phase === 'pilot');
-	const shadowPullRequestNumbers = new Set(shadowRecords.map(({ record }) => record.pullRequest));
-	const distinctShadow = new Map<number, (typeof shadowRecords)[number]>();
-	const duplicatePullRequests = new Set<number>();
-	for (const item of shadowRecords) {
-		if (distinctShadow.has(item.record.pullRequest)) {
-			duplicatePullRequests.add(item.record.pullRequest);
-			continue;
-		}
-		distinctShadow.set(item.record.pullRequest, item);
-	}
+	return statesByPullRequest;
+}
 
-	const validShadow = [...distinctShadow.values()].filter(
-		item => item.result.status === 'eligible' && item.record.outcome.status !== 'pending',
-	);
-	const validPilot = pilotRecords.filter(({ result }) => result.status !== 'blocked');
-	const falsePositives = validShadow.reduce((sum, item) => sum + item.result.falsePositives, 0);
-	const falseNegatives = validShadow.reduce((sum, item) => sum + item.result.falseNegatives, 0);
-	const criticalMisses = validShadow.reduce((sum, item) => sum + item.result.criticalMisses, 0);
-	const shadowBlockers: string[] = [];
+function evaluateRecordsAgainstCurrentPRState(
+	records: readonly ShadowReviewRecord[],
+	statesByPullRequest: ReadonlyMap<number, readonly ShadowReviewCurrentPRState[]>,
+	policy: AgentRiskPolicy,
+	policySha256: string,
+): EvaluatedShadowReview[] {
+	return records.map(record => {
+		const currentStates = statesByPullRequest.get(record.pullRequest) ?? [];
+		return {
+			record,
+			result: evaluateShadowReviewAgainstGitHubState(
+				record,
+				currentStates[0],
+				currentStates.length > 1,
+				policy,
+				policySha256,
+			),
+		};
+	});
+}
+
+function collectUniqueShadowRecords(shadowRecords: readonly EvaluatedShadowReview[]): {
+	distinct: EvaluatedShadowReview[];
+	duplicates: Set<number>;
+} {
+	const distinctByPullRequest = new Map<number, EvaluatedShadowReview>();
+	const duplicates = new Set<number>();
 	for (const item of shadowRecords) {
-		for (const blocker of item.result.blockers) {
-			shadowBlockers.push(`PR #${item.record.pullRequest}: ${blocker}`);
+		if (distinctByPullRequest.has(item.record.pullRequest)) {
+			duplicates.add(item.record.pullRequest);
+		} else {
+			distinctByPullRequest.set(item.record.pullRequest, item);
 		}
 	}
-	if (distinctShadow.size < SHADOW_REVIEW_MINIMUM) {
-		shadowBlockers.push(
-			`requires ${SHADOW_REVIEW_MINIMUM} distinct prospective PRs; found ${distinctShadow.size}`,
+	return { distinct: [...distinctByPullRequest.values()], duplicates };
+}
+
+function buildShadowBlockers(
+	shadowRecords: readonly EvaluatedShadowReview[],
+	distinctRecords: readonly EvaluatedShadowReview[],
+	duplicatePullRequests: ReadonlySet<number>,
+	validRecords: readonly EvaluatedShadowReview[],
+	falseNegatives: number,
+	criticalMisses: number,
+): string[] {
+	const blockers = shadowRecords.flatMap(({ record, result }) =>
+		result.blockers.map(blocker => `PR #${record.pullRequest}: ${blocker}`),
+	);
+	if (distinctRecords.length < SHADOW_REVIEW_MINIMUM) {
+		blockers.push(
+			`requires ${SHADOW_REVIEW_MINIMUM} distinct prospective PRs; found ${distinctRecords.length}`,
 		);
 	}
 	if (duplicatePullRequests.size > 0) {
-		shadowBlockers.push(
-			`duplicate shadow records for PRs ${[...duplicatePullRequests]
-				.sort((left, right) => left - right)
-				.map(number => `#${number}`)
-				.join(', ')}`,
-		);
+		const duplicateList = [...duplicatePullRequests]
+			.sort((left, right) => left - right)
+			.map(number => `#${number}`)
+			.join(', ');
+		blockers.push(`duplicate shadow records for PRs ${duplicateList}`);
 	}
-	if (validShadow.length !== distinctShadow.size) {
-		shadowBlockers.push('every shadow PR must have current, conclusive, human-labeled evidence');
+	if (validRecords.length !== distinctRecords.length) {
+		blockers.push('every shadow PR must have current, conclusive, human-labeled evidence');
 	}
-	if (falseNegatives > 0) shadowBlockers.push('false negatives must be zero');
-	if (criticalMisses > 0) shadowBlockers.push('critical false negatives must be zero');
-	if (validShadow.some(item => item.record.outcome.status === 'escaped-defect')) {
-		shadowBlockers.push('an escaped defect was recorded during shadow review');
+	if (falseNegatives > 0) blockers.push('false negatives must be zero');
+	if (criticalMisses > 0) blockers.push('critical false negatives must be zero');
+	if (validRecords.some(({ record }) => record.outcome.status === 'escaped-defect')) {
+		blockers.push('an escaped defect was recorded during shadow review');
 	}
-	if (validShadow.some(item => item.record.outcome.status === 'rollback')) {
-		shadowBlockers.push('a rollback was recorded during shadow review');
+	if (validRecords.some(({ record }) => record.outcome.status === 'rollback')) {
+		blockers.push('a rollback was recorded during shadow review');
 	}
-	if (validShadow.some(item => item.record.outcome.status === 'bypass')) {
-		shadowBlockers.push('a gate bypass was recorded during shadow review');
+	if (validRecords.some(({ record }) => record.outcome.status === 'bypass')) {
+		blockers.push('a gate bypass was recorded during shadow review');
 	}
-	const shadowReady = shadowBlockers.length === 0;
+	return blockers;
+}
 
-	const pilotPauseReasons = pilotRecords
+function buildShadowReviewSummary(
+	evaluated: readonly EvaluatedShadowReview[],
+): ShadowReviewSummary {
+	const shadowRecords = evaluated.filter(({ record }) => record.phase === 'shadow');
+	const { distinct, duplicates } = collectUniqueShadowRecords(shadowRecords);
+	const validRecords = distinct.filter(
+		item => item.result.status === 'eligible' && item.record.outcome.status !== 'pending',
+	);
+	const falsePositives = validRecords.reduce((sum, item) => sum + item.result.falsePositives, 0);
+	const falseNegatives = validRecords.reduce((sum, item) => sum + item.result.falseNegatives, 0);
+	const criticalMisses = validRecords.reduce((sum, item) => sum + item.result.criticalMisses, 0);
+	const blockers = buildShadowBlockers(
+		shadowRecords,
+		distinct,
+		duplicates,
+		validRecords,
+		falseNegatives,
+		criticalMisses,
+	);
+	return {
+		report: {
+			requiredPullRequests: SHADOW_REVIEW_MINIMUM,
+			evaluatedPullRequests: distinct.length,
+			completedPullRequests: validRecords.length,
+			falsePositives,
+			falseNegatives,
+			criticalMisses,
+			unresolvedOutcomes: distinct.length - validRecords.length,
+			metrics: summarizeRecordMetrics(validRecords.map(({ record }) => record)),
+			blockers,
+		},
+		ready: blockers.length === 0,
+		validRecords,
+		pullRequestNumbers: new Set(shadowRecords.map(({ record }) => record.pullRequest)),
+	};
+}
+
+function getPilotPauseReasons(pilotRecords: readonly EvaluatedShadowReview[]): string[] {
+	return pilotRecords
 		.filter(({ record }) =>
 			['escaped-defect', 'rollback', 'bypass'].includes(record.outcome.status),
 		)
 		.map(({ record }) => `pilot ${record.outcome.status} recorded for PR #${record.pullRequest}`);
-	const pilotBlockers: string[] = [];
-	for (const item of pilotRecords) {
-		for (const blocker of item.result.blockers) {
-			pilotBlockers.push(`PR #${item.record.pullRequest}: ${blocker}`);
+}
+
+function getPilotAdmissionThreshold(
+	shadowSummary: ShadowReviewSummary,
+	evaluation: StableEvaluationSummary,
+): number | undefined {
+	if (!shadowSummary.ready || !evaluation.evidence || evaluation.blockers.length > 0)
+		return undefined;
+	const evidenceTimestamps = shadowSummary.validRecords.flatMap(({ record }) => {
+		if (record.humanReference.status !== 'completed' || record.outcome.status === 'pending') {
+			return [];
 		}
-	}
+		return [Date.parse(record.humanReference.reviewedAt), Date.parse(record.outcome.recordedAt)];
+	});
+	return Math.max(Date.parse(evaluation.evidence.reviewedAt), ...evidenceTimestamps);
+}
+
+function buildPilotBlockers(
+	pilotRecords: readonly EvaluatedShadowReview[],
+	shadowSummary: ShadowReviewSummary,
+	evaluation: StableEvaluationSummary,
+): string[] {
+	const blockers = pilotRecords.flatMap(({ record, result }) =>
+		result.blockers.map(blocker => `PR #${record.pullRequest}: ${blocker}`),
+	);
 	const participatingPullRequests = new Set(pilotRecords.map(({ record }) => record.pullRequest))
 		.size;
 	if (participatingPullRequests !== pilotRecords.length) {
-		pilotBlockers.push('pilot records must refer to distinct PRs');
+		blockers.push('pilot records must refer to distinct PRs');
 	}
-	if (evaluationBlockers.length > 0) pilotBlockers.push(...evaluationBlockers);
-	if (!shadowReady && pilotRecords.length > 0) {
-		pilotBlockers.push('pilot records exist before all shadow evidence thresholds are met');
+	if (evaluation.blockers.length > 0) blockers.push(...evaluation.blockers);
+	if (!shadowSummary.ready && pilotRecords.length > 0) {
+		blockers.push('pilot records exist before all shadow evidence thresholds are met');
 	}
 	if (participatingPullRequests > PILOT_MAXIMUM) {
-		pilotBlockers.push(`pilot exceeds its ${PILOT_MAXIMUM}-PR limit`);
+		blockers.push(`pilot exceeds its ${PILOT_MAXIMUM}-PR limit`);
 	}
-	const overlapPullRequests = [
+	const overlap = [
 		...new Set(
 			pilotRecords
-				.filter(({ record }) => shadowPullRequestNumbers.has(record.pullRequest))
+				.filter(({ record }) => shadowSummary.pullRequestNumbers.has(record.pullRequest))
 				.map(({ record }) => record.pullRequest),
 		),
 	];
-	if (overlapPullRequests.length > 0) {
-		pilotBlockers.push(
-			`pilot PRs cannot be reused from the shadow sample: ${overlapPullRequests
-				.sort((left, right) => left - right)
-				.map(number => `#${number}`)
-				.join(', ')}`,
-		);
+	if (overlap.length > 0) {
+		const overlapList = [...overlap]
+			.sort((left, right) => left - right)
+			.map(number => `#${number}`)
+			.join(', ');
+		blockers.push(`pilot PRs cannot be reused from the shadow sample: ${overlapList}`);
 	}
-	if (shadowReady && stableEvaluation && evaluationBlockers.length === 0) {
-		const requiredAdmissionTime = Math.max(
-			Date.parse(stableEvaluation.reviewedAt),
-			...validShadow.flatMap(({ record }) => {
-				if (record.humanReference.status !== 'completed' || record.outcome.status === 'pending') {
-					return [];
-				}
-				return [
-					Date.parse(record.humanReference.reviewedAt),
-					Date.parse(record.outcome.recordedAt),
-				];
-			}),
-		);
+	const admissionThreshold = getPilotAdmissionThreshold(shadowSummary, evaluation);
+	if (admissionThreshold !== undefined) {
 		for (const { record } of pilotRecords) {
-			if (record.admittedAt !== null && Date.parse(record.admittedAt) < requiredAdmissionTime) {
-				pilotBlockers.push(
+			if (record.admittedAt !== null && Date.parse(record.admittedAt) < admissionThreshold) {
+				blockers.push(
 					`pilot PR #${record.pullRequest} was admitted before all shadow and evaluation evidence was completed`,
 				);
 			}
 		}
 	}
 	if (pilotRecords.some(({ result }) => result.status === 'blocked')) {
-		pilotBlockers.push('every pilot PR must have current, conclusive, human-labeled evidence');
+		blockers.push('every pilot PR must have current, conclusive, human-labeled evidence');
 	}
+	return blockers;
+}
 
-	let pilotStatus: ShadowPilotReport['pilot']['status'];
-	if (pilotPauseReasons.length > 0) {
-		pilotStatus = 'paused';
-	} else if (pilotBlockers.length > 0 || !shadowReady) {
-		pilotStatus = 'blocked';
-	} else if (participatingPullRequests === 0) {
-		pilotStatus = 'ready';
-	} else if (
+function getPilotStatus(
+	pauseReasons: readonly string[],
+	blockers: readonly string[],
+	shadowReady: boolean,
+	pilotRecords: readonly EvaluatedShadowReview[],
+): ShadowPilotReport['pilot']['status'] {
+	const participatingPullRequests = new Set(pilotRecords.map(({ record }) => record.pullRequest))
+		.size;
+	if (pauseReasons.length > 0) return 'paused';
+	if (blockers.length > 0 || !shadowReady) return 'blocked';
+	if (participatingPullRequests === 0) return 'ready';
+	if (
 		participatingPullRequests === PILOT_MAXIMUM &&
 		pilotRecords.every(
 			({ record, result }) => result.status === 'eligible' && record.outcome.status !== 'pending',
 		)
 	) {
-		pilotStatus = 'complete';
-	} else {
-		pilotStatus = 'active';
+		return 'complete';
 	}
+	return 'active';
+}
 
+function buildPilotSummary(
+	evaluated: readonly EvaluatedShadowReview[],
+	shadowSummary: ShadowReviewSummary,
+	evaluation: StableEvaluationSummary,
+): ShadowPilotReport['pilot'] {
+	const pilotRecords = evaluated.filter(({ record }) => record.phase === 'pilot');
+	const pauseReasons = getPilotPauseReasons(pilotRecords);
+	const blockers = buildPilotBlockers(pilotRecords, shadowSummary, evaluation);
+	const status = getPilotStatus(pauseReasons, blockers, shadowSummary.ready, pilotRecords);
+	const validRecords = pilotRecords.filter(({ result }) => result.status !== 'blocked');
+	return {
+		status,
+		ready: status === 'ready',
+		maximumPullRequests: PILOT_MAXIMUM,
+		participatingPullRequests: new Set(pilotRecords.map(({ record }) => record.pullRequest)).size,
+		humanMergeDecisionRequired: true,
+		metrics: summarizeRecordMetrics(validRecords.map(({ record }) => record)),
+		blockers,
+		pauseReasons,
+	};
+}
+
+export function buildShadowPilotReport(
+	policy: AgentRiskPolicy,
+	policySha256: string,
+	inputRecords: readonly unknown[],
+	evaluationInput: unknown,
+	currentCaseCatalogSha256: string,
+	currentPRStateInput: readonly unknown[],
+): ShadowPilotReport {
+	const records = inputRecords.map(parseShadowReviewRecord);
+	const evaluation = buildStableEvaluationSummary(evaluationInput, currentCaseCatalogSha256);
+	const statesByPullRequest = indexCurrentPRStates(currentPRStateInput);
+	const evaluated = evaluateRecordsAgainstCurrentPRState(
+		records,
+		statesByPullRequest,
+		policy,
+		policySha256,
+	);
+	const shadow = buildShadowReviewSummary(evaluated);
 	return {
 		evaluation: {
-			status: evaluationStatus,
-			blockers: evaluationBlockers,
-			caseCatalogSha256: stableEvaluation?.caseCatalogSha256 ?? null,
+			status: evaluation.status,
+			blockers: evaluation.blockers,
+			caseCatalogSha256: evaluation.caseCatalogSha256,
 		},
-		shadow: {
-			requiredPullRequests: SHADOW_REVIEW_MINIMUM,
-			evaluatedPullRequests: distinctShadow.size,
-			completedPullRequests: validShadow.length,
-			falsePositives,
-			falseNegatives,
-			criticalMisses,
-			unresolvedOutcomes: distinctShadow.size - validShadow.length,
-			metrics: summarizeRecordMetrics(validShadow.map(({ record }) => record)),
-			blockers: shadowBlockers,
-		},
-		pilot: {
-			status: pilotStatus,
-			ready: pilotStatus === 'ready',
-			maximumPullRequests: PILOT_MAXIMUM,
-			participatingPullRequests,
-			humanMergeDecisionRequired: true,
-			metrics: summarizeRecordMetrics(validPilot.map(({ record }) => record)),
-			blockers: pilotBlockers,
-			pauseReasons: pilotPauseReasons,
-		},
+		shadow: shadow.report,
+		pilot: buildPilotSummary(evaluated, shadow, evaluation),
 	};
 }
