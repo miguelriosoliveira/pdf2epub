@@ -241,7 +241,7 @@ function runGitHubAPI(githubCliPath: string, args: string[]): unknown {
 	) as unknown;
 }
 
-function fetchEnvironmentDecisionEvidence(
+export function fetchEnvironmentDecisionEvidence(
 	repository: string,
 	pullRequest: number,
 	pullRequestCreatedAt: string,
@@ -255,9 +255,10 @@ function fetchEnvironmentDecisionEvidence(
 	const branchQuery = headBranch === undefined ? '' : `&branch=${encodeURIComponent(headBranch)}`;
 	const creationRange = `>=${pullRequestCreatedAt}`;
 	const creationQuery = `&created=${encodeURIComponent(creationRange)}`;
+	const events = ['pull_request_target', 'pull_request_review'] as const;
 	const governanceWorkflowPath = '.github/workflows/agent-governance.yaml';
 	const runsForPullRequest: z.infer<typeof GitHubWorkflowRunSchema>[] = [];
-	for (const event of ['pull_request_target', 'pull_request_review'] as const) {
+	for (const event of events) {
 		const workflowRunPages = GitHubWorkflowRunPagesSchema.parse(
 			runGitHubAPI(githubCliPath, [
 				'--paginate',

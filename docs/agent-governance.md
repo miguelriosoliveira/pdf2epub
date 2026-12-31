@@ -47,22 +47,46 @@ maintainer. A classificação por risco orienta o histórico e a etapa futura de
 shadow review; ela não concede bypass no controle atual.
 
 O workflow confiável de governança usa `pull_request_target` para classificar
-mudanças e `pull_request_review` para iniciar o Environment somente depois de
-uma review decisória (`approved`, `changes_requested` ou dismiss). O job de
-classificação faz checkout apenas da branch padrão e lê os arquivos alterados
-pela API do GitHub; ele não executa código, policy, lockfile ou scripts do PR.
-Assim, alterar o classificador, `agent-policy.yml` ou o próprio workflow na
-proposta não muda o gate que avalia a proposta.
+mudanças. Depois de uma review decisória (`approved`, `changes_requested` ou
+dismiss), o maintainer deve re-solicitar a review para emitir `review_requested`
+e iniciar o Environment. O job só inicia se a API confirmar uma decisão humana
+para o head atual. O workflow faz checkout apenas da branch padrão e lê os
+arquivos alterados pela API do GitHub; não executa código, policy, lockfile ou
+scripts do PR. Assim, alterar o classificador, `agent-policy.yml` ou o próprio
+workflow na proposta não muda o gate que avalia a proposta.
 
-Repositórios públicos precisam permitir `pull_request_target` e
-`pull_request_review` explicitamente por uma política de Actions. A política
-efetiva deve atingir apenas `.github/workflows/agent-governance.yaml` e liberar
-somente esses dois eventos:
+Não use `pull_request_review` para iniciar o Environment protegido: GitHub
+executa a definição desse workflow a partir do merge commit do PR. A policy
+Actions atual permite `pull_request_target` e `pull_request_review` somente
+para `.github/workflows/agent-governance.yaml`; o workflow usa apenas o primeiro.
+O relatório ainda consulta os dois tipos de run para preservar decisões de
+Environment feitas antes da migração; `pull_request_review` não inicia novos
+runs nem o Environment protegido.
+Para atualizar a regra por API, encontre a policy pelos detalhes do workflow
+(a listagem retorna resumos):
 
 ```bash
-policy_id="$(gh api repos/miguelriosoliveira/pdf2epub/actions/policies --jq \
-  'map(select(.conditions.workflow_path.include == [".github/workflows/agent-governance.yaml"] and .conditions.workflow_path.exclude == [])) | if length == 1 then .[0].id else error("expected exactly one policy scoped to agent-governance.yaml") end')"
-test -n "$policy_id"
+workflow_path=".github/workflows/agent-governance.yaml"
+policy_ids="$(gh api --paginate \
+  'repos/miguelriosoliveira/pdf2epub/actions/policies?per_page=100' \
+  --jq '.policies[].id')"
+matching_policy_ids=()
+while IFS= read -r candidate_id; do
+  [ -n "$candidate_id" ] || continue
+  candidate="$(gh api \
+    "repos/miguelriosoliveira/pdf2epub/actions/policies/${candidate_id}")"
+  if printf '%s' "$candidate" | jq -e --arg workflow_path "$workflow_path" \
+    '.conditions.workflow_path.include == [$workflow_path] and (.conditions.workflow_path.exclude // []) == []' \
+    >/dev/null; then
+    matching_policy_ids+=("$candidate_id")
+  fi
+done <<< "$policy_ids"
+if [ "${#matching_policy_ids[@]}" -ne 1 ]; then
+  printf 'expected exactly one policy scoped to %s, found %s\n' \
+    "$workflow_path" "${#matching_policy_ids[@]}" >&2
+  exit 1
+fi
+policy_id="${matching_policy_ids[0]}"
 gh api --method PUT \
   "repos/miguelriosoliveira/pdf2epub/actions/policies/${policy_id}" \
   -H "X-GitHub-Api-Version: 2026-03-10" \
