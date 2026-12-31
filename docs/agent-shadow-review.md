@@ -106,9 +106,9 @@ pnpm agent:governance shadow-check \
 ```
 
 Os dois comandos consultam o estado do PR, a lista completa de arquivos, as
-reviews, os runs de workflow, as aprovações do Environment e os eventos do PR
-pela API do GitHub usando `gh api`. O relatório precisa de acesso de leitura a
-pull requests, Actions e eventos de issues no repositório.
+reviews, os runs de workflow e as aprovações do Environment pela API do GitHub
+usando `gh api`. O relatório precisa de acesso de leitura a pull requests e
+Actions no repositório.
 
 A primeira decisão humana é a mais antiga entre uma review decisória submetida
 por um usuário (`APPROVED`, `CHANGES_REQUESTED` ou `DISMISSED`) e uma decisão
@@ -117,27 +117,25 @@ autor identificável são ignoradas; uma review decisória sem autor ou horário
 submissão bloqueia a avaliação. Uma review dismissada mantém o horário de sua
 decisão original.
 
-A API de aprovações do Actions não fornece o horário da decisão do Environment.
-Por isso, o comando usa como aproximação o evento `deployed` mais antigo do
-GitHub Actions que cai entre a criação e a última atualização de um workflow
-run associado ao PR cuja aprovação do Environment foi aprovada ou rejeitada.
-Runs reexecutados e runs com qualquer aprovação rejeitada não recebem esse
-proxy: sem um horário verificável, a decisão permanece desconhecida.
-O horário aproximado é comparado com as reviews para selecionar a primeira
-decisão humana. Se não houver um evento correlacionável, a avaliação bloqueia
-quando não há outro horário de decisão conhecido anterior à criação do run não
-correlacionado. Um horário conhecido pode vir de uma review humana ou de outra
-decisão correlacionada do Environment; se ele preceder a criação de todos os
-runs não correlacionados, esses runs não poderiam ter sido a primeira decisão,
-mesmo sem uma review humana. Essa aproximação pode ocorrer depois da aprovação
-real; ela segue a decisão do maintainer para este piloto.
+A API de aprovações do Actions informa o estado e o usuário, mas não o horário
+da decisão do Environment. O `created_at` de um workflow run associado é apenas
+um limite inferior: a aprovação do Environment não pode acontecer antes da
+criação do run. Por isso, a review humana só estabelece a primeira decisão
+quando seu `submitted_at` antecede estritamente todos os runs associados com
+uma aprovação do Environment aprovada ou rejeitada. Se alguma review ocorrer
+no início ou depois de um desses runs, a ordem entre a review e a aprovação é
+desconhecida e a avaliação bloqueia. Eventos `deployed` não servem como horário
+de aprovação: ocorrem depois dela e o evento do PR não identifica
+inequivocamente o run. Enquanto não houver uma review decisória comprovadamente
+anterior, o registro deve permanecer bloqueado, mesmo que o deploy já tenha
+terminado.
 
 A data registrada no ledger precisa corresponder à primeira decisão calculada;
 se o PR ainda não tiver decisão humana, o registro deve continuar pendente. A
 base, o head, a data de criação e os paths registrados precisam corresponder ao
 estado atual do PR, inclusive em PRs fechados ou merged. Para PRs merged, a
 primeira decisão humana precisa anteceder `merged_at` e `recordedAt` não pode
-antecedê-lo. Se a API não devolver todos os arquivos, reviews, runs ou eventos,
+antecedê-lo. Se a API não devolver todos os arquivos, reviews ou runs,
 a avaliação falha fechada.
 
 O runner procura `gh` somente nestes caminhos absolutos: `/opt/homebrew/bin/gh`,

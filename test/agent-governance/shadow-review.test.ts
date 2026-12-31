@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-	canUseEnvironmentDeploymentProxy,
 	evaluatePilotShadowCheck,
 	fetchCurrentGitHubPRStates,
 	firstHumanDecisionAtFromReviews,
@@ -249,40 +248,24 @@ describe('agent shadow review', () => {
 		).toThrow('decision review for PR #323 has no submission timestamp');
 	});
 
-	it('uses the earliest Environment deployment event as the approved decision time proxy', () => {
+	it('keeps an exact PR decision when it predates every Environment workflow run', () => {
 		const evidence = firstHumanDecisionEvidenceFromGitHub(
-			[{ state: 'APPROVED', submitted_at: '2026-12-31T10:07:00.000Z', user: { type: 'User' } }],
+			[{ state: 'APPROVED', submitted_at: '2026-12-31T10:02:00.000Z', user: { type: 'User' } }],
 			324,
-			[
-				{
-					runCreatedAt: '2026-12-31T10:03:00.000Z',
-					runUpdatedAt: '2026-12-31T10:09:00.000Z',
-					deployedAt: '2026-12-31T10:06:00.000Z',
-					runAttempt: 1,
-					approvalStates: ['approved'],
-				},
-			],
+			[{ runCreatedAt: '2026-12-31T10:03:00.000Z' }],
 		);
 
 		expect(evidence).toEqual({
-			firstHumanDecisionAt: '2026-12-31T10:06:00.000Z',
+			firstHumanDecisionAt: '2026-12-31T10:02:00.000Z',
 			environmentDecisionTimestampUnknown: false,
 		});
 	});
 
-	it('blocks Environment approvals when the deployment timestamp proxy cannot be correlated', () => {
+	it('blocks when a PR review falls after an Environment run began but before deployment', () => {
 		const evidence = firstHumanDecisionEvidenceFromGitHub(
-			[{ state: 'APPROVED', submitted_at: '2026-12-31T10:05:00.000Z', user: { type: 'User' } }],
-			325,
-			[
-				{
-					runCreatedAt: '2026-12-31T10:03:00.000Z',
-					runUpdatedAt: '2026-12-31T10:09:00.000Z',
-					deployedAt: null,
-					runAttempt: 1,
-					approvalStates: ['approved'],
-				},
-			],
+			[{ state: 'APPROVED', submitted_at: '2026-12-31T10:04:00.000Z', user: { type: 'User' } }],
+			327,
+			[{ runCreatedAt: '2026-12-31T10:03:00.000Z' }],
 		);
 
 		expect(evidence).toEqual({
@@ -291,29 +274,25 @@ describe('agent shadow review', () => {
 		});
 	});
 
-	it.each([
-		{ runAttempt: 1, approvalStates: ['rejected', 'approved'] as const },
-		{ runAttempt: 2, approvalStates: ['approved'] as const },
-	])(
-		'does not trust a deployment time proxy after a rejected or retried Environment decision',
-		({ runAttempt, approvalStates }) => {
-			expect(canUseEnvironmentDeploymentProxy(runAttempt, approvalStates)).toBe(false);
-			expect(
-				firstHumanDecisionEvidenceFromGitHub([], 326, [
-					{
-						runCreatedAt: '2026-12-31T10:03:00.000Z',
-						runUpdatedAt: '2026-12-31T10:09:00.000Z',
-						deployedAt: '2026-12-31T10:06:00.000Z',
-						runAttempt,
-						approvalStates: [...approvalStates],
-					},
-				]),
-			).toEqual({
-				firstHumanDecisionAt: null,
-				environmentDecisionTimestampUnknown: true,
-			});
-		},
-	);
+	it('blocks Environment approvals when no earlier PR review proves first-decision chronology', () => {
+		const evidence = firstHumanDecisionEvidenceFromGitHub([], 325, [
+			{ runCreatedAt: '2026-12-31T10:03:00.000Z' },
+		]);
+
+		expect(evidence).toEqual({
+			firstHumanDecisionAt: null,
+			environmentDecisionTimestampUnknown: true,
+		});
+	});
+
+	it('blocks Environment decisions even when a deployment event looks correlated', () => {
+		expect(
+			firstHumanDecisionEvidenceFromGitHub([], 326, [{ runCreatedAt: '2026-12-31T10:03:00.000Z' }]),
+		).toEqual({
+			firstHumanDecisionAt: null,
+			environmentDecisionTimestampUnknown: true,
+		});
+	});
 
 	it('accepts a prospective Class A documentation review bound to the current revision', () => {
 		const record = reviewRecord(101);
@@ -505,7 +484,7 @@ describe('agent shadow review', () => {
 		);
 	});
 
-	it('blocks when an Environment decision has no verifiable deployment timestamp proxy', () => {
+	it('blocks when an Environment decision cannot be ordered before PR reviews', () => {
 		const record = reviewRecord(124);
 		const current = currentPRStates([record])[0];
 		if (current === undefined) throw new Error('test PR state is missing');
@@ -520,7 +499,7 @@ describe('agent shadow review', () => {
 
 		expect(result.status).toBe('blocked');
 		expect(result.blockers).toContain(
-			'Environment decision timestamp proxy is unavailable for PR #124',
+			'Environment decision chronology cannot be proven for PR #124',
 		);
 	});
 
@@ -1505,8 +1484,8 @@ describe('agent shadow review', () => {
 					status: 'merged',
 					createdAt: '2026-12-31T09:00:00.000Z',
 					mergedAt: '2026-12-31T10:08:00.000Z',
-					firstHumanDecisionAt: '2026-12-31T10:03:30.000Z',
-					environmentDecisionTimestampUnknown: false,
+					firstHumanDecisionAt: null,
+					environmentDecisionTimestampUnknown: true,
 					headSha: HEAD_SHA,
 					baseSha: BASE_SHA,
 					changedPaths: ['docs/guide.md', 'docs/new-name.md', 'docs/old-name.md'],

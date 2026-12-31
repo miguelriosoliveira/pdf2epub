@@ -59,10 +59,8 @@ const GitHubWorkflowRunSchema = z.object({
 	id: z.number().int().positive(),
 	event: z.string().trim().min(1),
 	path: z.string().trim().min(1),
-	run_attempt: z.number().int().positive(),
 	head_branch: z.string().trim().min(1).nullable().optional(),
 	created_at: z.iso.datetime(),
-	updated_at: z.iso.datetime(),
 	pull_requests: z
 		.array(z.object({ number: z.number().int().positive() }))
 		.nullable()
@@ -77,17 +75,7 @@ const GitHubEnvironmentApprovalSchema = z.object({
 	state: z.enum(['approved', 'rejected', 'pending']),
 	environments: z.array(z.object({ name: z.string().trim().min(1) })),
 });
-type GitHubEnvironmentApprovalState = z.infer<typeof GitHubEnvironmentApprovalSchema>['state'];
 const GitHubEnvironmentApprovalPagesSchema = z.array(GitHubEnvironmentApprovalSchema);
-const GitHubIssueEventSchema = z.object({
-	event: z.string().trim().min(1),
-	created_at: z.iso.datetime(),
-	performed_via_github_app: z
-		.object({ slug: z.string().trim().min(1) })
-		.nullable()
-		.optional(),
-});
-const GitHubIssueEventPagesSchema = z.array(z.array(GitHubIssueEventSchema));
 const ENVIRONMENT_NAME = 'agent-governance-review';
 const GITHUB_CLI_CANDIDATES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'];
 const GITHUB_CLI_PATH_ENV = 'AGENT_GOVERNANCE_GH_PATH';
@@ -208,18 +196,7 @@ export function firstHumanDecisionAtFromReviews(
 
 export type GitHubEnvironmentDecisionEvidence = {
 	runCreatedAt: string;
-	runUpdatedAt: string;
-	deployedAt: string | null;
-	runAttempt: number;
-	approvalStates: GitHubEnvironmentApprovalState[];
 };
-
-export function canUseEnvironmentDeploymentProxy(
-	runAttempt: number,
-	approvalStates: readonly GitHubEnvironmentApprovalState[],
-): boolean {
-	return runAttempt === 1 && !approvalStates.includes('rejected');
-}
 
 export function firstHumanDecisionEvidenceFromGitHub(
 	reviews: readonly z.infer<typeof GitHubPullRequestReviewSchema>[],
@@ -230,53 +207,27 @@ export function firstHumanDecisionEvidenceFromGitHub(
 	environmentDecisionTimestampUnknown: boolean;
 } {
 	const firstReviewAt = firstHumanDecisionAtFromReviews(reviews, pullRequest);
-	const knownDecisionTimes = firstReviewAt === null ? [] : [Date.parse(firstReviewAt)];
-	const unresolvedEnvironmentDecisions: GitHubEnvironmentDecisionEvidence[] = [];
+	const firstReviewTime = firstReviewAt === null ? null : Date.parse(firstReviewAt);
 
 	for (const decision of environmentDecisions) {
 		const runCreatedAt = Date.parse(decision.runCreatedAt);
-		const runUpdatedAt = Date.parse(decision.runUpdatedAt);
-		if (
-			!Number.isFinite(runCreatedAt) ||
-			!Number.isFinite(runUpdatedAt) ||
-			runUpdatedAt < runCreatedAt
-		) {
+		if (!Number.isFinite(runCreatedAt)) {
 			throw new Error(`invalid Environment workflow run interval for PR #${pullRequest}`);
 		}
-		if (
-			!canUseEnvironmentDeploymentProxy(decision.runAttempt, decision.approvalStates) ||
-			decision.deployedAt === null
-		) {
-			unresolvedEnvironmentDecisions.push(decision);
-			continue;
+		// The approvals API has no decision timestamp. A workflow run can only
+		// provide a lower bound: an Environment decision happened at or after the
+		// run was created. Count a PR review as the first decision only when it
+		// predates every run with an Environment decision. Deployment events occur
+		// after approval and cannot prove that ordering.
+		if (firstReviewTime === null || firstReviewTime >= runCreatedAt) {
+			return {
+				firstHumanDecisionAt: null,
+				environmentDecisionTimestampUnknown: true,
+			};
 		}
-		const deployedAt = Date.parse(decision.deployedAt);
-		if (!Number.isFinite(deployedAt) || deployedAt < runCreatedAt || deployedAt > runUpdatedAt) {
-			unresolvedEnvironmentDecisions.push(decision);
-			continue;
-		}
-		knownDecisionTimes.push(deployedAt);
-	}
-
-	knownDecisionTimes.sort((left, right) => left - right);
-	const earliestKnownDecisionAt = knownDecisionTimes[0];
-	if (
-		unresolvedEnvironmentDecisions.some(
-			decision =>
-				earliestKnownDecisionAt === undefined ||
-				Date.parse(decision.runCreatedAt) <= earliestKnownDecisionAt,
-		)
-	) {
-		return {
-			firstHumanDecisionAt: null,
-			environmentDecisionTimestampUnknown: true,
-		};
 	}
 	return {
-		firstHumanDecisionAt:
-			earliestKnownDecisionAt === undefined
-				? null
-				: new Date(earliestKnownDecisionAt).toISOString(),
+		firstHumanDecisionAt: firstReviewAt,
 		environmentDecisionTimestampUnknown: false,
 	};
 }
@@ -352,44 +303,9 @@ function fetchEnvironmentDecisionEvidence(
 		if (!environmentApprovals.some(approval => approval.state !== 'pending')) {
 			continue;
 		}
-		decisions.push({
-			runCreatedAt: run.created_at,
-			runUpdatedAt: run.updated_at,
-			deployedAt: null,
-			runAttempt: run.run_attempt,
-			approvalStates: environmentApprovals.map(approval => approval.state),
-		});
+		decisions.push({ runCreatedAt: run.created_at });
 	}
-	if (decisions.length === 0) return decisions;
-
-	const issueEventPages = GitHubIssueEventPagesSchema.parse(
-		runGitHubAPI(githubCliPath, [
-			'--paginate',
-			'--slurp',
-			`repos/${repository}/issues/${pullRequest}/events?per_page=100`,
-		]),
-	);
-	const deployedEvents = issueEventPages
-		.flat()
-		.filter(event => event.event === 'deployed')
-		.filter(event => event.performed_via_github_app?.slug === 'github-actions')
-		.map(event => Date.parse(event.created_at));
-	return decisions.map(decision => {
-		const runCreatedAt = Date.parse(decision.runCreatedAt);
-		const runUpdatedAt = Date.parse(decision.runUpdatedAt);
-		const deployedAt = canUseEnvironmentDeploymentProxy(
-			decision.runAttempt,
-			decision.approvalStates,
-		)
-			? deployedEvents
-					.filter(eventAt => eventAt >= runCreatedAt && eventAt <= runUpdatedAt)
-					.sort((left, right) => left - right)[0]
-			: undefined;
-		return {
-			...decision,
-			deployedAt: deployedAt === undefined ? null : new Date(deployedAt).toISOString(),
-		};
-	});
+	return decisions;
 }
 
 export function fetchCurrentGitHubPRStates(
