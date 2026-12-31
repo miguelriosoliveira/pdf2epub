@@ -3,7 +3,11 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { fetchCurrentGitHubPRStates } from '../../scripts/agent-governance.ts';
+import {
+	evaluatePilotShadowCheck,
+	fetchCurrentGitHubPRStates,
+	resolveGitHubCLIPath,
+} from '../../scripts/agent-governance.ts';
 import type { AgentRiskPolicy } from '../../src/agent-governance/policy.ts';
 import {
 	buildShadowPilotReport,
@@ -590,7 +594,6 @@ describe('agent shadow review', () => {
 		const tempDirectory = mkdtempSync(resolve(tmpdir(), 'shadow-review-cli-'));
 		const fakeBinDirectory = resolve(tempDirectory, 'bin');
 		const fakeGhPath = resolve(fakeBinDirectory, 'gh');
-		const recordPath = resolve(tempDirectory, 'records.json');
 		const repositoryRoot = process.cwd();
 		const scriptPath = resolve(repositoryRoot, 'scripts/agent-governance.ts');
 		try {
@@ -600,16 +603,15 @@ describe('agent shadow review', () => {
 				`#!/bin/sh\ncase "$*" in\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] && [ "$4" = "--jq" ] || exit 43\n    printf '%s\\n' '[{"filename":"docs/guide.md","previous_filename":null}]'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *)\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":1}'\n    ;;\nesac\n`,
 			);
 			chmodSync(fakeGhPath, 0o755);
-			const originalPath = process.env.PATH;
-			process.env.PATH = fakeBinDirectory;
-			try {
-				expect(
-					fetchCurrentGitHubPRStates('miguelriosoliveira/pdf2epub', [{ pullRequest: 321 }]),
-				).toMatchObject([{ pullRequest: 321, status: 'merged' }]);
-			} finally {
-				if (originalPath === undefined) delete process.env.PATH;
-				else process.env.PATH = originalPath;
-			}
+			expect(resolveGitHubCLIPath([resolve(tempDirectory, 'missing-gh'), fakeGhPath])).toBe(
+				fakeGhPath,
+			);
+			expect(() => resolveGitHubCLIPath([])).toThrow(
+				'GitHub CLI was not found in a supported absolute location',
+			);
+			expect(() => resolveGitHubCLIPath(['gh'])).toThrow(
+				'GitHub CLI was not found in a supported absolute location',
+			);
 			expect(
 				fetchCurrentGitHubPRStates(
 					'miguelriosoliveira/pdf2epub',
@@ -636,29 +638,68 @@ describe('agent shadow review', () => {
 			expect(() =>
 				fetchCurrentGitHubPRStates('miguelriosoliveira/pdf2epub', [{ pullRequest: 321 }], 'gh'),
 			).toThrow('GitHub CLI path must be absolute');
-			writeFileSync(recordPath, JSON.stringify([reviewRecord(321)]));
-			const result = spawnSync(
-				process.execPath,
-				[
-					scriptPath,
-					'shadow-report',
-					'--repository',
-					'miguelriosoliveira/pdf2epub',
-					'--records',
-					recordPath,
-				],
-				{
-					cwd: repositoryRoot,
-					encoding: 'utf8',
-					env: { ...process.env, PATH: `${fakeBinDirectory}:${process.env.PATH ?? ''}` },
-				},
-			);
-			expect(result.status).toBe(1);
-			const output = JSON.parse(result.stdout) as {
-				shadow: { blockers: string[] };
-			};
-			expect(output.shadow.blockers).toContain(
-				'PR #321: record is stale for the recorded head, base, or policy',
+			const result = spawnSync(process.execPath, [scriptPath, '--help'], {
+				cwd: repositoryRoot,
+				encoding: 'utf8',
+			});
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain('shadow-report');
+		} finally {
+			rmSync(tempDirectory, { recursive: true, force: true });
+		}
+	});
+
+	it('checks a pilot update against a valid shadow ledger and blocks missing or malformed ledgers', () => {
+		const tempDirectory = mkdtempSync(resolve(tmpdir(), 'shadow-pilot-check-'));
+		const recordsPath = resolve(tempDirectory, 'records.json');
+		const evidencePath = resolve(tempDirectory, 'evaluation.json');
+		const shadowRecords = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const candidate = pilotRecord(321);
+		const knownRecords = [...shadowRecords, candidate];
+		const statesByPullRequest = new Map(
+			currentPRStates(knownRecords).map(state => [state.pullRequest, state]),
+		);
+		const dependencies = {
+			fetchCurrentGitHubPRStates: (
+				_repository: string,
+				requestedRecords: readonly Pick<ShadowReviewRecord, 'pullRequest'>[],
+			) =>
+				[...new Set(requestedRecords.map(({ pullRequest }) => pullRequest))].flatMap(
+					pullRequest => {
+						const state = statesByPullRequest.get(pullRequest);
+						return state ? [state] : [];
+					},
+				),
+			evaluationCatalogShaForRef: () => STABLE_EVALUATION.caseCatalogSha256,
+		};
+		const current = { policy: POLICY, state: { policySha256: POLICY_SHA } };
+		const options = {
+			repository: 'miguelriosoliveira/pdf2epub',
+			head: 'HEAD',
+			records: recordsPath,
+			evaluationEvidence: evidencePath,
+		};
+		try {
+			writeFileSync(recordsPath, JSON.stringify(shadowRecords));
+			writeFileSync(evidencePath, JSON.stringify(STABLE_EVALUATION));
+			expect(report(shadowRecords).shadow.blockers).toEqual([]);
+			const result = evaluatePilotShadowCheck(options, candidate, current, dependencies);
+			expect(result.blockers).toEqual([]);
+			expect(result.report?.pilot.status).toBe('active');
+			expect(
+				evaluatePilotShadowCheck(
+					{ repository: options.repository, head: options.head },
+					candidate,
+					current,
+					dependencies,
+				).blockers,
+			).toEqual(['pilot checks require the current record ledger']);
+			expect(
+				evaluatePilotShadowCheck(options, reviewRecord(500), current, dependencies).blockers,
+			).toEqual([]);
+			writeFileSync(recordsPath, JSON.stringify({ invalid: true }));
+			expect(() => evaluatePilotShadowCheck(options, candidate, current, dependencies)).toThrow(
+				'Shadow review records file must contain a JSON array',
 			);
 		} finally {
 			rmSync(tempDirectory, { recursive: true, force: true });
