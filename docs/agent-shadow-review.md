@@ -115,6 +115,8 @@ A API de aprovações do Actions não fornece o horário da decisão do Environm
 Por isso, o comando usa como aproximação o evento `deployed` mais antigo do
 GitHub Actions que cai entre a criação e a última atualização de um workflow
 run associado ao PR cuja aprovação do Environment foi aprovada ou rejeitada.
+Runs reexecutados e runs com qualquer aprovação rejeitada não recebem esse
+proxy: sem um horário verificável, a decisão permanece desconhecida.
 O horário aproximado é comparado com as reviews para selecionar a primeira
 decisão humana. Se não houver um evento correlacionável, a avaliação bloqueia
 quando não há outro horário de decisão conhecido anterior à criação do run não
@@ -156,7 +158,10 @@ decisões são cronológicas e append-only. Uma decisão `remain-paused` mantém
 pausa. Uma revisão posterior pode registrar `resume` sem apagar as decisões
 anteriores; só a decisão mais recente de `resume` libera novas avaliações.
 Enquanto a revisão estiver pendente ou a última decisão mantiver a pausa, o
-`shadow-check` continua bloqueando o piloto.
+`shadow-check` continua bloqueando o piloto. Uma admissão registrada durante o
+intervalo entre o outcome adverso e uma decisão `resume` também bloqueia o
+relatório, mesmo que o piloto já tenha sido retomado; admissões anteriores ao
+incidente permanecem válidas.
 
 ## Limites e promoção
 

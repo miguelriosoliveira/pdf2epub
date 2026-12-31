@@ -1088,6 +1088,39 @@ function getPilotPauseReasons(pilotRecords: readonly EvaluatedShadowReview[]): s
 	});
 }
 
+type PilotPauseInterval = { startedAt: number; endedAt: number | null };
+
+function getPilotPauseIntervals(
+	pilotRecords: readonly EvaluatedShadowReview[],
+): PilotPauseInterval[] {
+	return pilotRecords.flatMap(({ record }) => {
+		const outcome = record.outcome;
+		if (
+			outcome.status !== 'escaped-defect' &&
+			outcome.status !== 'rollback' &&
+			outcome.status !== 'bypass'
+		) {
+			return [];
+		}
+
+		let pauseStart: number | null = Date.parse(outcome.recordedAt);
+		const intervals: PilotPauseInterval[] = [];
+		if (outcome.deterministicReview.status === 'completed') {
+			for (const review of outcome.deterministicReview.reviews) {
+				const reviewedAt = Date.parse(review.reviewedAt);
+				if (review.decision === 'resume') {
+					if (pauseStart !== null) intervals.push({ startedAt: pauseStart, endedAt: reviewedAt });
+					pauseStart = null;
+				} else if (pauseStart === null) {
+					pauseStart = reviewedAt;
+				}
+			}
+		}
+		if (pauseStart !== null) intervals.push({ startedAt: pauseStart, endedAt: null });
+		return intervals;
+	});
+}
+
 function getPilotAdmissionThreshold(
 	shadowSummary: ShadowReviewSummary,
 	evaluation: StableEvaluationSummary,
@@ -1159,13 +1192,25 @@ function getPilotAdmissionBlockers(
 ): string[] {
 	const blockers: string[] = [];
 	const admissionThreshold = getPilotAdmissionThreshold(shadowSummary, evaluation);
-	if (admissionThreshold !== undefined) {
-		for (const { record } of pilotRecords) {
-			if (record.admittedAt !== null && Date.parse(record.admittedAt) < admissionThreshold) {
-				blockers.push(
-					`pilot PR #${record.pullRequest} was admitted before all shadow and evaluation evidence was completed`,
-				);
-			}
+	const pauseIntervals = getPilotPauseIntervals(pilotRecords);
+	for (const { record } of pilotRecords) {
+		if (record.admittedAt === null) continue;
+		const admittedAt = Date.parse(record.admittedAt);
+		if (admissionThreshold !== undefined && admittedAt < admissionThreshold) {
+			blockers.push(
+				`pilot PR #${record.pullRequest} was admitted before all shadow and evaluation evidence was completed`,
+			);
+		}
+		if (
+			pauseIntervals.some(
+				interval =>
+					admittedAt >= interval.startedAt &&
+					(interval.endedAt === null || admittedAt < interval.endedAt),
+			)
+		) {
+			blockers.push(
+				`pilot PR #${record.pullRequest} was admitted while the shadow-review pilot was paused`,
+			);
 		}
 	}
 	return blockers;

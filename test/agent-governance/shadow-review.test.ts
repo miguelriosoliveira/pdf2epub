@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+	canUseEnvironmentDeploymentProxy,
 	evaluatePilotShadowCheck,
 	fetchCurrentGitHubPRStates,
 	firstHumanDecisionAtFromReviews,
@@ -257,6 +258,8 @@ describe('agent shadow review', () => {
 					runCreatedAt: '2026-12-31T10:03:00.000Z',
 					runUpdatedAt: '2026-12-31T10:09:00.000Z',
 					deployedAt: '2026-12-31T10:06:00.000Z',
+					runAttempt: 1,
+					approvalStates: ['approved'],
 				},
 			],
 		);
@@ -276,6 +279,8 @@ describe('agent shadow review', () => {
 					runCreatedAt: '2026-12-31T10:03:00.000Z',
 					runUpdatedAt: '2026-12-31T10:09:00.000Z',
 					deployedAt: null,
+					runAttempt: 1,
+					approvalStates: ['approved'],
 				},
 			],
 		);
@@ -285,6 +290,30 @@ describe('agent shadow review', () => {
 			environmentDecisionTimestampUnknown: true,
 		});
 	});
+
+	it.each([
+		{ runAttempt: 1, approvalStates: ['rejected', 'approved'] as const },
+		{ runAttempt: 2, approvalStates: ['approved'] as const },
+	])(
+		'does not trust a deployment time proxy after a rejected or retried Environment decision',
+		({ runAttempt, approvalStates }) => {
+			expect(canUseEnvironmentDeploymentProxy(runAttempt, approvalStates)).toBe(false);
+			expect(
+				firstHumanDecisionEvidenceFromGitHub([], 326, [
+					{
+						runCreatedAt: '2026-12-31T10:03:00.000Z',
+						runUpdatedAt: '2026-12-31T10:09:00.000Z',
+						deployedAt: '2026-12-31T10:06:00.000Z',
+						runAttempt,
+						approvalStates: [...approvalStates],
+					},
+				]),
+			).toEqual({
+				firstHumanDecisionAt: null,
+				environmentDecisionTimestampUnknown: true,
+			});
+		},
+	);
 
 	it('accepts a prospective Class A documentation review bound to the current revision', () => {
 		const record = reviewRecord(101);
@@ -918,6 +947,59 @@ describe('agent shadow review', () => {
 		);
 	});
 
+	it('blocks pilot admissions during an incident pause but preserves pre-incident and resumed admissions', () => {
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const incident = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				auditRef: 'event-903',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: {
+					status: 'completed',
+					reviews: [layerReviewEntry('resume', 'pr-904', '2026-12-31T10:20:00.000Z')],
+				},
+			},
+		});
+		const admittedAt = (pullRequest: number, timestamp: string) => {
+			const admission = Date.parse(timestamp);
+			return pilotRecord(pullRequest, {
+				createdAt: new Date(admission + 1_000).toISOString(),
+				admittedAt: timestamp,
+				requirementsReview: {
+					...reviewRecord(pullRequest).requirementsReview,
+					reviewedAt: new Date(admission + 2_000).toISOString(),
+				},
+				standardsReview: {
+					...reviewRecord(pullRequest).standardsReview,
+					reviewedAt: new Date(admission + 3_000).toISOString(),
+				},
+				humanReference: humanReference({
+					firstDecisionAt: new Date(admission + 4_000).toISOString(),
+					reviewedAt: new Date(admission + 5_000).toISOString(),
+				}),
+				outcome: { status: 'pending', auditRef: null },
+			});
+		};
+
+		const result = report([
+			...shadow,
+			incident,
+			admittedAt(22, '2026-12-31T10:15:00.000Z'),
+			admittedAt(23, '2026-12-31T10:18:00.000Z'),
+			admittedAt(24, '2026-12-31T10:21:00.000Z'),
+		]);
+
+		expect(result.pilot.blockers).not.toContain(
+			'pilot PR #22 was admitted while the shadow-review pilot was paused',
+		);
+		expect(result.pilot.blockers).toContain(
+			'pilot PR #23 was admitted while the shadow-review pilot was paused',
+		);
+		expect(result.pilot.blockers).not.toContain(
+			'pilot PR #24 was admitted while the shadow-review pilot was paused',
+		);
+	});
+
 	it('blocks when a live GitHub state is missing or duplicated', () => {
 		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
 		const states = currentPRStates(shadow);
@@ -1180,7 +1262,7 @@ describe('agent shadow review', () => {
 			mkdirSync(fakeBinDirectory, { recursive: true });
 			writeFileSync(
 				fakeGhPath,
-				`#!/bin/sh\ncase "$*" in\n  *"/actions/runs?event=pull_request_target"*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 48\n    printf '%s' '[{"total_count":1,"workflow_runs":[{"id":9001,"event":"pull_request_target","path":".github/workflows/agent-governance.yaml@refs/heads/main","head_branch":"pr-321","created_at":"2026-12-31T10:03:00.000Z","updated_at":"2026-12-31T10:08:00.000Z","pull_requests":[{"number":321}]}]}]'\n    ;;\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */actions/runs/9001/approvals*)\n    printf '%s' '[{"state":"approved","environments":[{"name":"agent-governance-review"}]}]'\n    ;;\n  */issues/321/events?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 49\n    printf '%s' '[[{"event":"deployed","created_at":"2026-12-31T10:03:30.000Z","performed_via_github_app":{"slug":"github-actions"}}]]'\n    ;;\n  */reviews?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 46\n    case "$4" in\n      *"/pulls/321/reviews?per_page=100") printf '%s\\n' '[[{"state":"COMMENTED","submitted_at":"2026-12-31T10:03:00.000Z","user":null},{"state":"DISMISSED","submitted_at":"2026-12-31T10:04:00.000Z","user":{"type":"User"}},{"state":"APPROVED","submitted_at":"2026-12-31T10:05:00.000Z","user":{"type":"User"}},{"state":"CHANGES_REQUESTED","submitted_at":"2026-12-31T10:06:00.000Z","user":{"type":"Bot"}}]]' ;;\n      *) exit 47 ;;\n    esac\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"pr-321"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
+				`#!/bin/sh\ncase "$*" in\n  *"/actions/runs?event=pull_request_target"*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 48\n    printf '%s' '[{"total_count":1,"workflow_runs":[{"id":9001,"event":"pull_request_target","path":".github/workflows/agent-governance.yaml@refs/heads/main","run_attempt":1,"head_branch":"pr-321","created_at":"2026-12-31T10:03:00.000Z","updated_at":"2026-12-31T10:08:00.000Z","pull_requests":[{"number":321}]}]}]'\n    ;;\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */actions/runs/9001/approvals*)\n    printf '%s' '[{"state":"approved","environments":[{"name":"agent-governance-review"}]}]'\n    ;;\n  */issues/321/events?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 49\n    printf '%s' '[[{"event":"deployed","created_at":"2026-12-31T10:03:30.000Z","performed_via_github_app":{"slug":"github-actions"}}]]'\n    ;;\n  */reviews?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 46\n    case "$4" in\n      *"/pulls/321/reviews?per_page=100") printf '%s\\n' '[[{"state":"COMMENTED","submitted_at":"2026-12-31T10:03:00.000Z","user":null},{"state":"DISMISSED","submitted_at":"2026-12-31T10:04:00.000Z","user":{"type":"User"}},{"state":"APPROVED","submitted_at":"2026-12-31T10:05:00.000Z","user":{"type":"User"}},{"state":"CHANGES_REQUESTED","submitted_at":"2026-12-31T10:06:00.000Z","user":{"type":"Bot"}}]]' ;;\n      *) exit 47 ;;\n    esac\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"pr-321"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
 			);
 			chmodSync(fakeGhPath, 0o755);
 			const previousGhPath = process.env.AGENT_GOVERNANCE_GH_PATH;
