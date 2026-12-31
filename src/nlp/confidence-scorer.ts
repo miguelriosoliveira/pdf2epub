@@ -3,6 +3,7 @@ import nspell, { type NSpellInstance } from 'nspell';
 import type { ConfidenceBreakdown, OcrLine, OcrPageResult, TextBlock } from '../types/domain.ts';
 import { unclosedBraceDepth } from './code-structure.ts';
 import type { RawReconstructedBlock } from './layout-reconstructor.ts';
+import { hasAmbiguousAsymptoticNotation } from './math-normalizer.ts';
 
 let cachedSpellChecker: NSpellInstance | null = null;
 
@@ -75,6 +76,7 @@ export function hasDamagedTechnicalNotation(text: string): boolean {
 	const logDamaged =
 		BROKEN_LOG_REGEX.test(text) || (TEN_G_LOG_REGEX.test(text) && !TEN_G_MASS_REGEX.test(text));
 	return (
+		hasAmbiguousAsymptoticNotation(text) ||
 		logDamaged ||
 		DAMAGED_ASYMPTOTIC_REGEX.test(text) ||
 		OCR_ANGLE_BRACKET_REGEX.test(text) ||

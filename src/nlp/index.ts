@@ -11,7 +11,6 @@ import {
 	isRunningHeaderOrFooter,
 	reconstructPageLayout,
 } from './layout-reconstructor.ts';
-import { normalizeAsymptoticNotation } from './math-normalizer.ts';
 import { extractTechnicalRegions } from './technical-layout.ts';
 
 export function processOcrPagesToDocuments(
@@ -56,10 +55,7 @@ export function processOcrPagesToDocuments(
 			lines: ocrPage.lines.filter(line => !consumedLines.has(line)),
 		};
 		const layout = reconstructPageLayout(layoutPage, repeatingMarginKeys);
-		const normalizedLayoutBlocks = layout.blocks.map(block => ({
-			...block,
-			text: normalizeAsymptoticNotation(block.text),
-		}));
+		const normalizedLayoutBlocks = layout.blocks;
 		const scoringOptions = {
 			threshold,
 			bookVocab,

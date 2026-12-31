@@ -23,7 +23,7 @@ function page(number: number, body: string) {
 	);
 }
 
-it('corrects corroborated Big O zeros and preserves zeros in other contexts', () => {
+it('flags Big O zero candidates without changing the recognized text', () => {
 	const first = page(
 		1,
 		[
@@ -41,14 +41,14 @@ it('corrects corroborated Big O zeros and preserves zeros in other contexts', ()
 	const gap = page(4, 'The runtime is 0(1).');
 	correctContextualComplexity([first, next, gap]);
 	const markdown = serializePageDocument(first);
-	expect(markdown).toContain('- Transfer over the network: O(s)');
-	expect(markdown).toContain('- Transfer over a fixed link: O(1)');
+	expect(markdown).toContain('- Transfer over the network: 0(s)');
+	expect(markdown).toContain('- Transfer over a fixed link: 0(1)');
 	expect(markdown).toContain('- Timer reading: 0(s) is shown on the display. The counter is 0.');
-	expect(markdown).toContain('The runtime is $O(n)$. The literal `runtime is 0(n)`');
-	const nextMarkdown = serializePageDocument(next);
-	expect(nextMarkdown).toContain('The runtime is O(1).');
-	expect(nextMarkdown).toContain('- Timer: 0(s)');
+	expect(markdown).toContain('The runtime is $0(n)$. The literal `runtime is 0(n)`');
+	expect(serializePageDocument(next)).toContain('The runtime is 0(1).');
+	expect(serializePageDocument(next)).toContain('- Timer: 0(s)');
 	expect(serializePageDocument(gap)).toContain('The runtime is 0(1).');
+	expect(first.blocks.some(block => block.confidence.reasons.includes('math:verify'))).toBe(true);
 });
 
 it('renders indexed sequences and their final term as subscripts in technical prose', () => {

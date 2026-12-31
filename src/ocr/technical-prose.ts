@@ -2,8 +2,6 @@ import type { PageDocument } from '../types/domain.ts';
 
 const COMPLEXITY_HEADING =
 	/\b(?:(?:time|space) complexity|asymptotic (?:time|runtime|notation)|big o)\b/i;
-const COMPLEXITY_EXPLANATION =
-	/\b(?:complexity|asymptotic|runtime|constant (?:time|space)|time is constant|linear(?:ly)?|logarithmic|quadratic)\b/i;
 const ZERO_ARGUMENT = String.raw`(?=\((?:1|[A-Za-z][A-Za-z0-9_]*(?:[ \t]+[A-Za-z0-9_]+)?)\))`;
 const LABEL_ZERO = new RegExp(
 	String.raw`^([-*+•][ \t]+[^:\r\n]{1,72}:[ \t]+\$?)0${ZERO_ARGUMENT}`,
@@ -42,6 +40,15 @@ const CODE_CALLABLE = /\b([a-z]\w*)\s*\(/g;
 const CODE_TYPE = /\b(?:class|enum|interface|struct)\s+([A-Z]\w*)/g;
 const TYPE_EXAMPLE = /\b(?:classes|types|interfaces)\s+\([ \t]*(?:\w+[ \t]*,[ \t]*)*$/i;
 
+function flagReview(block: PageDocument['blocks'][number], reason: string): void {
+	block.confidence = {
+		...block.confidence,
+		composite: Math.min(block.confidence.composite, 0.5),
+		flagged: true,
+		reasons: [...new Set([...block.confidence.reasons, reason])],
+	};
+}
+
 export function correctContextualComplexity(documents: readonly PageDocument[]): void {
 	let complexityLevel: number | undefined;
 	let previousPage = 0;
@@ -56,20 +63,11 @@ export function correctContextualComplexity(documents: readonly PageDocument[]):
 					complexityLevel = undefined;
 			}
 			if (block.kind !== 'paragraph') continue;
-			// A complexity heading and an explanation provide independent context for a list label.
-			if (complexityLevel !== undefined) {
-				block.text = block.text
-					.split('\n')
-					.map(line => (COMPLEXITY_EXPLANATION.test(line) ? line.replace(LABEL_ZERO, '$1O') : line))
-					.join('\n');
-			}
-			if (complexityLevel !== undefined || /\b(?:asymptotic|big o)\b/i.test(block.text)) {
-				block.text = block.text.replace(
-					/(`+)[^`\r\n]*\1|[^\r\n`]+/g,
-					(segment, delimiter: string | undefined) =>
-						delimiter ? segment : segment.replace(RUNTIME_ZERO, '$1O'),
-				);
-			}
+			const candidate =
+				(complexityLevel !== undefined &&
+					block.text.split('\n').some(line => LABEL_ZERO.test(line) || RUNTIME_ZERO.test(line))) ||
+				(/\b(?:asymptotic|big o)\b/i.test(block.text) && RUNTIME_ZERO.test(block.text));
+			if (candidate) flagReview(block, 'math:verify');
 		}
 	}
 }

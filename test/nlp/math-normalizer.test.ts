@@ -29,7 +29,7 @@ describe('OCR asymptotic notation', () => {
 		expect(salt?.confidence.flagged).toBe(false);
 	});
 
-	it('uses nearby theta and omega labels to repair corrupted Greek symbols', () => {
+	it('flags ambiguous theta and omega symbols without silently repairing them', () => {
 		const page: OcrPageResult = {
 			page: 51,
 			widthPx: 1600,
@@ -56,17 +56,15 @@ describe('OCR asymptotic notation', () => {
 		const document = processOcrPagesToDocuments([page])[0];
 		const text = document?.blocks.map(block => block.text).join('\n') ?? '';
 
-		expect(text).toContain('Academics use big O, big Θ (theta), and big Ω (omega)');
-		expect(text).toContain(
-			'Θ (big theta): In academia, Θ means both O and Ω. Θ gives a tight bound.',
-		);
-		expect(text).toContain('Ω (big omega): In academia, Ω is the equivalent concept');
-		expect(text).toContain('It is Ω(N), Ω(log N), and Ω(1).');
-		const greekBlocks = document?.blocks.filter(block => /[ΘΩ]/u.test(block.text)) ?? [];
-		expect(
-			greekBlocks.every(
-				block => !block.confidence.reasons.some(reason => reason.startsWith('oov:')),
-			),
-		).toBe(true);
+		expect(text).toContain('Academics use big O, big O (theta), and big 22 (omega)');
+		expect(text).toContain('• © (big theta): In academia, © means both 0 and S.');
+		expect(text).toContain('• 2 (big omega): In academia, Q is the equivalent concept');
+		expect(text).toContain('It is Ω(N), Q(log N), and Q(1).');
+		const paragraphs = document?.blocks.filter(block => block.kind === 'paragraph') ?? [];
+		expect(paragraphs).toHaveLength(3);
+		for (const block of paragraphs) {
+			expect(block.confidence.flagged).toBe(true);
+			expect(block.confidence.reasons).toContain('math:verify');
+		}
 	});
 });
