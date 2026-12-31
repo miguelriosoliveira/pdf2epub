@@ -905,6 +905,24 @@ describe('agent shadow review', () => {
 				deterministicReview: { status: 'pending' },
 			},
 		});
+		const regressionIncident = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				regressionStatus: 'regression',
+				auditRef: 'event-902',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: { status: 'pending' },
+			},
+		});
+		const changedToNotRegression = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				regressionStatus: 'not-regression',
+				auditRef: 'event-902',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: { status: 'pending' },
+			},
+		});
 		const erased = pilotRecord(21, {
 			outcome: { status: 'clean', auditRef: null, recordedAt: '2026-12-31T10:16:00.000Z' },
 		});
@@ -914,6 +932,14 @@ describe('agent shadow review', () => {
 				'pilot PR #21 cannot replace an adverse outcome, its regression classification, or its audit reference',
 			);
 		}
+		expect(upsertPilotRecord([regressionIncident], changedToNotRegression).blockers).toContain(
+			'pilot PR #21 cannot replace an adverse outcome, its regression classification, or its audit reference',
+		);
+	});
+
+	it('rejects legacy version 1 shadow review records', () => {
+		const legacy = { ...reviewRecord(1), version: 1 };
+		expect(() => parseShadowReviewRecord(legacy)).toThrow();
 	});
 
 	it('keeps completed deterministic-layer review entries append-only and chronological', () => {
@@ -1040,7 +1066,7 @@ describe('agent shadow review', () => {
 		const incident = pilotRecord(21, {
 			outcome: {
 				status: 'escaped-defect',
-				regressionStatus: 'undetermined',
+				regressionStatus: 'regression',
 				auditRef: 'event-903',
 				recordedAt: '2026-12-31T10:16:00.000Z',
 				deterministicReview: {
@@ -1089,6 +1115,47 @@ describe('agent shadow review', () => {
 		);
 	});
 
+	it('keeps the pause interval open after resume when regression status is undetermined', () => {
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const incident = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				regressionStatus: 'undetermined',
+				auditRef: 'event-903',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: {
+					status: 'completed',
+					reviews: [layerReviewEntry('resume', 'pr-904', '2026-12-31T10:20:00.000Z')],
+				},
+			},
+		});
+		const admission = Date.parse('2026-12-31T10:21:00.000Z');
+		const postResumeAdmission = pilotRecord(24, {
+			createdAt: new Date(admission + 1_000).toISOString(),
+			admittedAt: '2026-12-31T10:21:00.000Z',
+			requirementsReview: {
+				...reviewRecord(24).requirementsReview,
+				reviewedAt: new Date(admission + 2_000).toISOString(),
+			},
+			standardsReview: {
+				...reviewRecord(24).standardsReview,
+				reviewedAt: new Date(admission + 3_000).toISOString(),
+			},
+			humanReference: humanReference({
+				firstDecisionAt: new Date(admission + 4_000).toISOString(),
+				reviewedAt: new Date(admission + 5_000).toISOString(),
+			}),
+			outcome: { status: 'pending', auditRef: null },
+		});
+
+		const result = report([...shadow, incident, postResumeAdmission]);
+
+		expect(result.pilot.status).toBe('paused');
+		expect(result.pilot.blockers).toContain(
+			'pilot PR #24 was admitted while the shadow-review pilot was paused',
+		);
+	});
+
 	it('blocks when a live GitHub state is missing or duplicated', () => {
 		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
 		const states = currentPRStates(shadow);
@@ -1111,12 +1178,31 @@ describe('agent shadow review', () => {
 
 	it('uses live GitHub state for open PRs and validates closed outcome consistency', () => {
 		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const openPendingRecord = reviewRecord(1, { outcome: { status: 'pending', auditRef: null } });
 		const [first, ...rest] = currentPRStates(shadow);
 		if (!first) throw new Error('test fixture is missing the first pull request');
-		const changedHead = report(shadow, STABLE_EVALUATION, STABLE_EVALUATION.caseCatalogSha256, [
-			{ ...first, status: 'open', headSha: 'd'.repeat(40) },
-			...rest,
-		]);
+		const openUnchangedState = { ...first, status: 'open' as const, mergedAt: null };
+		const openChangedHeadState = { ...openUnchangedState, headSha: 'd'.repeat(40) };
+		const openUnchangedEvaluation = evaluateShadowReviewAgainstGitHubState(
+			openPendingRecord,
+			openUnchangedState,
+			false,
+			POLICY,
+			POLICY_SHA,
+		);
+		const openChangedHeadEvaluation = evaluateShadowReviewAgainstGitHubState(
+			openPendingRecord,
+			openChangedHeadState,
+			false,
+			POLICY,
+			POLICY_SHA,
+		);
+		const changedHead = report(
+			[openPendingRecord, ...shadow.slice(1)],
+			STABLE_EVALUATION,
+			STABLE_EVALUATION.caseCatalogSha256,
+			[openChangedHeadState, ...rest],
+		);
 		const wrongMergeState = report(
 			shadow,
 			STABLE_EVALUATION,
@@ -1149,6 +1235,12 @@ describe('agent shadow review', () => {
 			[...currentPRStates(shadow), ...currentPRStates([escapedDefect])],
 		);
 
+		expect(openUnchangedEvaluation.blockers).not.toContain(
+			'record is stale for the recorded head, base, or policy',
+		);
+		expect(openChangedHeadEvaluation.blockers).toContain(
+			'record is stale for the recorded head, base, or policy',
+		);
 		expect(changedHead.shadow.completedPullRequests).toBe(19);
 		expect(changedHead.shadow.blockers).toContain(
 			'every shadow PR must have current, conclusive, human-labeled evidence',

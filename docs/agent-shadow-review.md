@@ -47,8 +47,8 @@ porque não distinguia defeitos de regressões. Cada registro inclui:
 - revisão da camada determinística responsável para cada outcome adverso,
   inicialmente `pending`, depois ligada a revisor, referência de auditoria,
   horário e decisão explícita de retomar ou continuar pausado;
-- `admittedAt` em registros do piloto, antes da criação do PR e depois de toda a
-  evidência da amostra e da avaliação estável;
+- `admittedAt` em registros do piloto, antes da criação do PR e igual ou
+  posterior a toda a evidência da amostra e da avaliação estável;
 - espera e duração da execução, custo do provedor, intervenções humanas e
   minutos de intervenção. Valores indisponíveis usam um motivo enumerado; custo
   só é registrado como medido quando a origem é `provider-billed`.
@@ -150,12 +150,13 @@ resolução de `git` é compartilhada por `classify`, `verify-evidence`,
 para arquivos executáveis. O runner não procura esses binários via `PATH`.
 
 Cada PR do piloto deve ser distinto dos 20 PRs shadow e ter sido criado após
-`admittedAt`. A admissão só é válida depois da revisão humana e do outcome dos
-20 PRs e da revisão estável da avaliação. Um registro de um PR do piloto já
-existente pode ser revalidado pelo `shadow-check`, que o trata como substituição
-do registro anterior e preserva a mesma vaga, mas não pode alterar o `admittedAt`
-original. Depois, o maintainer atualiza essa entrada no ledger JSON; o comando
-não altera o arquivo. Um PR da amostra shadow não pode ser reutilizado no piloto.
+`admittedAt`. A admissão só é válida em ou após a conclusão da revisão humana e
+do outcome dos 20 PRs e da revisão estável da avaliação. Um registro de um PR do
+piloto já existente pode ser revalidado pelo `shadow-check`, que o trata como
+substituição do registro anterior e preserva a mesma vaga, mas não pode alterar
+o `admittedAt` original. Depois, o maintainer atualiza essa entrada no ledger
+JSON; o comando não altera o arquivo. Um PR da amostra shadow não pode ser
+reutilizado no piloto.
 
 O primeiro `escaped-defect`, `rollback` ou `bypass` pausa o piloto. O registro
 adverso conserva seu tipo, referência de auditoria e instante. A camada
@@ -163,9 +164,10 @@ determinística responsável deve ser revisada com referências auditáveis; as
 decisões são cronológicas e append-only. Uma decisão `remain-paused` mantém a
 pausa. Uma revisão posterior pode registrar `resume` sem apagar as decisões
 anteriores; só a decisão mais recente de `resume` libera novas avaliações.
-Um outcome com `regressionStatus: "undetermined"` continua pausando o piloto
-mesmo depois de `resume`; a classificação incerta não é evidência suficiente
-para liberar novas avaliações.
+Um outcome com `regressionStatus: "undetermined"` é terminal (não pode ser
+reclassificado na revalidação) e mantém o piloto pausado indefinidamente mesmo
+depois de `resume`, encerrando novas admissões no piloto; a classificação
+incerta não é evidência suficiente para liberar novas avaliações.
 Enquanto a revisão estiver pendente ou a última decisão mantiver a pausa, o
 `shadow-check` continua bloqueando o piloto. Uma admissão registrada durante o
 intervalo entre o outcome adverso e uma decisão `resume` também bloqueia o
@@ -190,8 +192,9 @@ separados, outcomes resolvidos, zero falsos negativos e zero findings críticos
 omitidos na amostra shadow. O humano registra explicitamente as omissões
 críticas; a quantidade exata não é inferida subtraindo totais de findings, pois
 os revisores podem identificar findings diferentes em números iguais. O schema
-rejeita omissões acima do total humano, abaixo da diferença positiva entre
-findings humanos e do agente, e um resultado humano `pass` com findings críticos.
+rejeita omissões acima do total humano; a avaliação bloqueia omissões abaixo da
+diferença positiva entre findings humanos e do agente e bloqueia um resultado
+humano `pass` com findings críticos.
 Para espera do agente e da ferramenta, duração, custo, intervenções e minutos
 de intervenção, o relatório apresenta quantidade medida/indisponível, total,
 mínimo, mediana e máximo. Um total sem medidas é `null`, não zero. O relatório
