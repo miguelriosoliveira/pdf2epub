@@ -1156,6 +1156,10 @@ function getPilotPauseIntervals(
 			return [];
 		}
 
+		if (outcome.regressionStatus === 'undetermined') {
+			return [{ startedAt: Date.parse(outcome.recordedAt), endedAt: null }];
+		}
+
 		let pauseStart: number | null = Date.parse(outcome.recordedAt);
 		const intervals: PilotPauseInterval[] = [];
 		if (outcome.deterministicReview.status === 'completed') {
