@@ -59,6 +59,7 @@ const GitHubWorkflowRunSchema = z.object({
 	id: z.number().int().positive(),
 	event: z.string().trim().min(1),
 	path: z.string().trim().min(1),
+	run_attempt: z.number().int().positive(),
 	head_branch: z.string().trim().min(1).nullable().optional(),
 	created_at: z.iso.datetime(),
 	updated_at: z.iso.datetime(),
@@ -76,6 +77,7 @@ const GitHubEnvironmentApprovalSchema = z.object({
 	state: z.enum(['approved', 'rejected', 'pending']),
 	environments: z.array(z.object({ name: z.string().trim().min(1) })),
 });
+type GitHubEnvironmentApprovalState = z.infer<typeof GitHubEnvironmentApprovalSchema>['state'];
 const GitHubEnvironmentApprovalPagesSchema = z.array(GitHubEnvironmentApprovalSchema);
 const GitHubIssueEventSchema = z.object({
 	event: z.string().trim().min(1),
@@ -208,7 +210,16 @@ export type GitHubEnvironmentDecisionEvidence = {
 	runCreatedAt: string;
 	runUpdatedAt: string;
 	deployedAt: string | null;
+	runAttempt: number;
+	approvalStates: GitHubEnvironmentApprovalState[];
 };
+
+export function canUseEnvironmentDeploymentProxy(
+	runAttempt: number,
+	approvalStates: readonly GitHubEnvironmentApprovalState[],
+): boolean {
+	return runAttempt === 1 && !approvalStates.includes('rejected');
+}
 
 export function firstHumanDecisionEvidenceFromGitHub(
 	reviews: readonly z.infer<typeof GitHubPullRequestReviewSchema>[],
@@ -232,7 +243,10 @@ export function firstHumanDecisionEvidenceFromGitHub(
 		) {
 			throw new Error(`invalid Environment workflow run interval for PR #${pullRequest}`);
 		}
-		if (decision.deployedAt === null) {
+		if (
+			!canUseEnvironmentDeploymentProxy(decision.runAttempt, decision.approvalStates) ||
+			decision.deployedAt === null
+		) {
 			unresolvedEnvironmentDecisions.push(decision);
 			continue;
 		}
@@ -323,19 +337,18 @@ function fetchEnvironmentDecisionEvidence(
 		const approvals = GitHubEnvironmentApprovalPagesSchema.parse(
 			runGitHubAPI(githubCliPath, [`repos/${repository}/actions/runs/${run.id}/approvals`]),
 		);
-		if (
-			!approvals.some(
-				approval =>
-					approval.state !== 'pending' &&
-					approval.environments.some(environment => environment.name === ENVIRONMENT_NAME),
-			)
-		) {
+		const environmentApprovals = approvals.filter(approval =>
+			approval.environments.some(environment => environment.name === ENVIRONMENT_NAME),
+		);
+		if (!environmentApprovals.some(approval => approval.state !== 'pending')) {
 			continue;
 		}
 		decisions.push({
 			runCreatedAt: run.created_at,
 			runUpdatedAt: run.updated_at,
 			deployedAt: null,
+			runAttempt: run.run_attempt,
+			approvalStates: environmentApprovals.map(approval => approval.state),
 		});
 	}
 	if (decisions.length === 0) return decisions;
@@ -355,9 +368,14 @@ function fetchEnvironmentDecisionEvidence(
 	return decisions.map(decision => {
 		const runCreatedAt = Date.parse(decision.runCreatedAt);
 		const runUpdatedAt = Date.parse(decision.runUpdatedAt);
-		const deployedAt = deployedEvents
-			.filter(eventAt => eventAt >= runCreatedAt && eventAt <= runUpdatedAt)
-			.sort((left, right) => left - right)[0];
+		const deployedAt = canUseEnvironmentDeploymentProxy(
+			decision.runAttempt,
+			decision.approvalStates,
+		)
+			? deployedEvents
+					.filter(eventAt => eventAt >= runCreatedAt && eventAt <= runUpdatedAt)
+					.sort((left, right) => left - right)[0]
+			: undefined;
 		return {
 			...decision,
 			deployedAt: deployedAt === undefined ? null : new Date(deployedAt).toISOString(),
