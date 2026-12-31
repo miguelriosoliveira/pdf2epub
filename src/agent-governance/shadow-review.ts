@@ -40,10 +40,27 @@ const HumanReferenceCompleteSchema = EvidenceBindingSchema.extend({
 	standardsResult: HumanResultSchema,
 	requirementsCriticalFindings: FindingCountSchema,
 	standardsCriticalFindings: FindingCountSchema,
+	requirementsCriticalMisses: FindingCountSchema,
+	standardsCriticalMisses: FindingCountSchema,
 	scopeConfirmed: z.boolean(),
 	decision: z.enum(['approve', 'request-changes', 'decline']),
 	firstDecisionAt: z.iso.datetime(),
 	reviewedAt: z.iso.datetime(),
+}).superRefine((humanReference, context) => {
+	if (humanReference.requirementsCriticalMisses > humanReference.requirementsCriticalFindings) {
+		context.addIssue({
+			code: 'custom',
+			path: ['requirementsCriticalMisses'],
+			message: 'critical misses cannot exceed human-identified critical findings',
+		});
+	}
+	if (humanReference.standardsCriticalMisses > humanReference.standardsCriticalFindings) {
+		context.addIssue({
+			code: 'custom',
+			path: ['standardsCriticalMisses'],
+			message: 'critical misses cannot exceed human-identified critical findings',
+		});
+	}
 });
 
 const MeasurementSchema = z.discriminatedUnion('status', [
@@ -107,6 +124,7 @@ export const ShadowReviewCurrentPRStateSchema = z.strictObject({
 	pullRequest: z.number().int().positive(),
 	status: z.enum(['open', 'closed', 'merged']),
 	createdAt: z.iso.datetime(),
+	mergedAt: z.iso.datetime().nullable(),
 	headSha: GitShaSchema,
 	baseSha: GitShaSchema,
 	changedPaths: z.array(
@@ -241,6 +259,9 @@ export type ShadowPilotReport = {
 		ready: boolean;
 		maximumPullRequests: 10;
 		participatingPullRequests: number;
+		falsePositives: number;
+		falseNegatives: number;
+		criticalMisses: number;
 		humanMergeDecisionRequired: true;
 		metrics: ShadowReviewMetricSummaries;
 		blockers: string[];
@@ -472,6 +493,16 @@ export function evaluateShadowReviewAgainstGitHubState(
 			`${record.outcome.status} outcome requires a merged PR #${record.pullRequest}`,
 		);
 	}
+	if (currentState.status === 'merged') {
+		if (currentState.mergedAt === null) {
+			return blockedShadowReview(`merged PR #${record.pullRequest} has no GitHub merge timestamp`);
+		}
+		if (Date.parse(record.outcome.recordedAt) < Date.parse(currentState.mergedAt)) {
+			return blockedShadowReview(
+				`outcome record predates the GitHub merge timestamp for PR #${record.pullRequest}`,
+			);
+		}
+	}
 	return evaluateShadowReview(record, {
 		headSha: currentState.headSha,
 		baseSha: record.context.baseSha,
@@ -559,6 +590,24 @@ function getHumanReferenceBlockers(
 	human: Extract<ShadowReviewRecord['humanReference'], { status: 'completed' }>,
 ): string[] {
 	const blockers: string[] = [];
+	if (
+		human.requirementsCriticalMisses <
+		Math.max(0, human.requirementsCriticalFindings - record.requirementsReview.criticalFindings)
+	) {
+		blockers.push('requirements critical miss count is below the minimum implied by findings');
+	}
+	if (
+		human.standardsCriticalMisses <
+		Math.max(0, human.standardsCriticalFindings - record.standardsReview.criticalFindings)
+	) {
+		blockers.push('standards critical miss count is below the minimum implied by findings');
+	}
+	if (human.requirementsResult === 'pass' && human.requirementsCriticalFindings > 0) {
+		blockers.push('requirements human result cannot pass with critical findings');
+	}
+	if (human.standardsResult === 'pass' && human.standardsCriticalFindings > 0) {
+		blockers.push('standards human result cannot pass with critical findings');
+	}
 	if (!human.scopeConfirmed) blockers.push('human reference did not confirm Class A scope');
 	if (
 		human.reviewerId === record.requirementsReview.reviewerId ||
@@ -635,9 +684,7 @@ export function evaluateShadowReview(
 	const standards = compareVerdicts(record.standardsReview.result, human.standardsResult);
 	const falsePositives = requirements.falsePositives + standards.falsePositives;
 	const falseNegatives = requirements.falseNegatives + standards.falseNegatives;
-	const criticalMisses =
-		Math.max(0, human.requirementsCriticalFindings - record.requirementsReview.criticalFindings) +
-		Math.max(0, human.standardsCriticalFindings - record.standardsReview.criticalFindings);
+	const criticalMisses = human.requirementsCriticalMisses + human.standardsCriticalMisses;
 
 	return {
 		status: blockers.length > 0 ? 'blocked' : 'eligible',
@@ -907,6 +954,11 @@ function buildPilotBlockers(
 	if (pilotRecords.some(({ result }) => result.status === 'blocked')) {
 		blockers.push('every pilot PR must have current, conclusive, human-labeled evidence');
 	}
+	for (const { record, result } of pilotRecords) {
+		if (result.criticalMisses > 0) {
+			blockers.push(`pilot PR #${record.pullRequest}: critical findings were missed by the agent`);
+		}
+	}
 	return blockers;
 }
 
@@ -942,11 +994,17 @@ function buildPilotSummary(
 	const blockers = buildPilotBlockers(pilotRecords, shadowSummary, evaluation);
 	const status = getPilotStatus(pauseReasons, blockers, shadowSummary.ready, pilotRecords);
 	const validRecords = pilotRecords.filter(({ result }) => result.status !== 'blocked');
+	const falsePositives = pilotRecords.reduce((sum, item) => sum + item.result.falsePositives, 0);
+	const falseNegatives = pilotRecords.reduce((sum, item) => sum + item.result.falseNegatives, 0);
+	const criticalMisses = pilotRecords.reduce((sum, item) => sum + item.result.criticalMisses, 0);
 	return {
 		status,
 		ready: status === 'ready',
 		maximumPullRequests: PILOT_MAXIMUM,
 		participatingPullRequests: new Set(pilotRecords.map(({ record }) => record.pullRequest)).size,
+		falsePositives,
+		falseNegatives,
+		criticalMisses,
 		humanMergeDecisionRequired: true,
 		metrics: summarizeRecordMetrics(validRecords.map(({ record }) => record)),
 		blockers,

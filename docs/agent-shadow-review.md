@@ -27,8 +27,9 @@ Cada PR tem um registro JSON estrito com:
   abstrata do avaliador, resultado, findings críticos, timestamp e binding de
   `headSha`, `baseSha`, versão e hash da policy;
 - `humanReference`, ligado aos mesmos valores, com rótulos separados para
-  requisitos e padrões, confirmação de escopo, primeira decisão humana e
-  decisão registrada;
+  requisitos e padrões, contagens de findings críticos identificados pelo
+  humano e de omissões críticas confirmadas pelo humano, confirmação de escopo,
+  primeira decisão humana e decisão registrada;
 - resultado posterior (`pending`, `not-merged`, `clean`, `escaped-defect`,
   `rollback` ou `bypass`), instante em que o resultado foi registrado e
   referência de auditoria para resultados adversos;
@@ -95,9 +96,18 @@ API do GitHub usando `gh api`. O relatório precisa de acesso de leitura ao
 repositório. Ele compara criação e paths de todos os registros; PRs abertos
 também precisam manter head e base iguais aos SHAs registrados. PRs fechados ou
 merged precisam de decisão humana e outcome final coerentes com o estado do
-GitHub, e o head registrado ainda precisa corresponder ao head atual reportado
-pela API. Se a API não devolver todos os arquivos informados pelo PR, a
-avaliação falha fechada.
+GitHub; para outcomes de PRs merged, `recordedAt` não pode anteceder o
+`merged_at` reportado pelo GitHub. O head registrado também precisa corresponder
+ao head atual reportado pela API. Se a API não devolver todos os arquivos
+informados pelo PR, a avaliação falha fechada.
+
+O runner procura `gh` somente nestes caminhos absolutos: `/opt/homebrew/bin/gh`,
+`/usr/local/bin/gh` e `/usr/bin/gh`. Para uma instalação em outro caminho,
+configure `AGENT_GOVERNANCE_GH_PATH` com o caminho absoluto do executável. O
+`git` usa `/usr/bin/git`, `/opt/homebrew/bin/git` ou `/usr/local/bin/git`, nessa
+ordem; configure `AGENT_GOVERNANCE_GIT_PATH` para outro caminho absoluto. Os
+overrides precisam apontar para arquivos executáveis. O runner não procura
+esses binários via `PATH`.
 
 Cada PR do piloto deve ser distinto dos 20 PRs shadow e ter sido criado após
 `admittedAt`. A admissão só é válida depois da revisão humana e do outcome dos
@@ -123,18 +133,28 @@ transcripts nem o conteúdo das respostas.
 Sem a evidência estável da suíte, o relatório fica bloqueado mesmo que existam
 20 PRs. Também são exigidos registros atuais e conclusivos, rótulos humanos
 separados, outcomes resolvidos, zero falsos negativos e zero findings críticos
-omitidos. Para espera do agente e da ferramenta, duração, custo, intervenções e
-minutos de intervenção, o relatório apresenta quantidade medida/indisponível,
-total, mínimo, mediana e máximo. Um total sem medidas é `null`, não zero. O
-relatório preserva a contagem de falsos positivos sem convertê-la em passe
-automático. Não lê nem grava transcripts, prompts, diffs ou saída de ferramentas.
+omitidos na amostra shadow. O humano registra explicitamente as omissões
+críticas; a quantidade exata não é inferida subtraindo totais de findings, pois
+os revisores podem identificar findings diferentes em números iguais. O schema
+rejeita omissões acima do total humano, abaixo da diferença positiva entre
+findings humanos e do agente, e um resultado humano `pass` com findings críticos.
+Para espera do agente e da ferramenta, duração, custo, intervenções e minutos
+de intervenção, o relatório apresenta quantidade medida/indisponível, total,
+mínimo, mediana e máximo. Um total sem medidas é `null`, não zero. O relatório
+preserva a contagem de falsos positivos sem convertê-la em passe automático.
+Não lê nem grava transcripts, prompts, diffs ou saída de ferramentas.
 
 Depois que o relatório indicar `ready`, um maintainer pode começar o piloto com
 até 10 PRs Classe A, registrando cada um com `phase: "pilot"`. O estado
 `ready` é somente uma condição mensurável para a decisão do maintainer; não
 concede permissão a agente. O primeiro defeito escapado, rollback ou bypass faz
 o relatório retornar `paused` e bloquear novos PRs do piloto. Registre a
-referência de auditoria do evento antes de retomar qualquer avaliação.
+referência de auditoria do evento antes de retomar qualquer avaliação. O
+relatório do piloto também apresenta falsos positivos, falsos negativos e
+omissões críticas: um falso negativo não crítico permanece visível para a
+decisão humana, enquanto qualquer omissão crítica bloqueia a conclusão do
+piloto. `complete` indica que a evidência dos dez PRs foi coletada; não concede
+permissão nem remove a decisão humana obrigatória.
 
 Mudanças em código de governança, scripts, policy ou CI não são Classe A e não
 podem ser usadas para completar a amostra. Os registros históricos existentes
