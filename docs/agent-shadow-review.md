@@ -91,15 +91,18 @@ pnpm agent:governance shadow-check \
   --head origin/branch-do-pr
 ```
 
-Os dois comandos consultam o estado do PR e a lista completa de arquivos pela
-API do GitHub usando `gh api`. O relatório precisa de acesso de leitura ao
-repositório. Ele compara criação e paths de todos os registros; PRs abertos
-também precisam manter head e base iguais aos SHAs registrados. PRs fechados ou
-merged precisam de decisão humana e outcome final coerentes com o estado do
-GitHub; para outcomes de PRs merged, `recordedAt` não pode anteceder o
-`merged_at` reportado pelo GitHub. O head registrado também precisa corresponder
-ao head atual reportado pela API. Se a API não devolver todos os arquivos
-informados pelo PR, a avaliação falha fechada.
+Os dois comandos consultam o estado do PR, a lista completa de arquivos e as
+reviews submetidas pela API do GitHub usando `gh api`. O relatório precisa de
+acesso de leitura a pull requests no repositório. O primeiro registro de decisão
+humana é a review mais antiga com estado `APPROVED` ou `CHANGES_REQUESTED` feita
+por um usuário humano. A data registrada no ledger precisa corresponder a essa
+review; se o PR ainda não tiver decisão humana, o registro deve continuar
+pendente. Isso impede que o ledger mova a primeira decisão para depois dos
+pareceres dos agentes. A base, o head, a data de criação e os paths registrados
+precisam corresponder ao estado atual do PR, inclusive em PRs fechados ou
+merged. Para PRs merged, a primeira decisão humana precisa anteceder `merged_at`
+e `recordedAt` não pode antecedê-lo. Se a API não devolver todos os arquivos ou
+reviews, a avaliação falha fechada.
 
 O runner procura `gh` somente nestes caminhos absolutos: `/opt/homebrew/bin/gh`,
 `/usr/local/bin/gh` e `/usr/bin/gh`. Para uma instalação em outro caminho,

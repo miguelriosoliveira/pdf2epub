@@ -48,6 +48,12 @@ const GitHubPullRequestFilesSchema = z.array(
 	}),
 );
 const GitHubPullRequestFilePagesSchema = z.array(GitHubPullRequestFilesSchema);
+const GitHubPullRequestReviewSchema = z.object({
+	state: z.string().trim().min(1),
+	submitted_at: z.iso.datetime().nullable().optional(),
+	user: z.object({ type: z.string().trim().min(1) }),
+});
+const GitHubPullRequestReviewPagesSchema = z.array(z.array(GitHubPullRequestReviewSchema));
 const GITHUB_CLI_CANDIDATES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'];
 const GITHUB_CLI_PATH_ENV = 'AGENT_GOVERNANCE_GH_PATH';
 const GIT_CLI_PATH_ENV = 'AGENT_GOVERNANCE_GIT_PATH';
@@ -187,11 +193,31 @@ export function fetchCurrentGitHubPRStates(
 			changedPaths.add(file.filename);
 			if (file.previous_filename) changedPaths.add(file.previous_filename);
 		}
+		const reviewPages = JSON.parse(
+			execFileSync(
+				githubCliPath,
+				['api', '--paginate', '--slurp', `${endpoint}/reviews?per_page=100`],
+				{ encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
+			),
+		);
+		const reviews = GitHubPullRequestReviewPagesSchema.parse(reviewPages).flat();
+		const firstHumanDecisionAt = reviews
+			.filter(
+				review =>
+					review.user.type === 'User' &&
+					review.submitted_at !== undefined &&
+					review.submitted_at !== null &&
+					['APPROVED', 'CHANGES_REQUESTED'].includes(review.state.toUpperCase()),
+			)
+			.map(review => Date.parse(review.submitted_at ?? ''))
+			.sort((left, right) => left - right)[0];
 		return {
 			pullRequest,
 			status: metadata.merged_at !== null ? 'merged' : metadata.state,
 			createdAt: metadata.created_at,
 			mergedAt: metadata.merged_at,
+			firstHumanDecisionAt:
+				firstHumanDecisionAt === undefined ? null : new Date(firstHumanDecisionAt).toISOString(),
 			headSha: metadata.head.sha,
 			baseSha: metadata.base.sha,
 			changedPaths: [...changedPaths],
@@ -295,8 +321,11 @@ function getPilotAdmissionBlockers(
 	} else if (!isRevalidation && !['ready', 'active'].includes(priorReport.pilot.status)) {
 		blockers.push(`pilot is ${priorReport.pilot.status}`);
 	}
-	if (!isRevalidation && priorReport.pilot.participatingPullRequests >= 10) {
-		blockers.push('pilot already has ten PRs');
+	if (
+		!isRevalidation &&
+		priorReport.pilot.participatingPullRequests >= priorReport.pilot.maximumPullRequests
+	) {
+		blockers.push(`pilot already has ${priorReport.pilot.maximumPullRequests} PRs`);
 	}
 	return blockers;
 }
