@@ -36,8 +36,8 @@ Cada PR tem um registro JSON estrito com:
 - resultado posterior (`pending`, `not-merged`, `clean`, `escaped-defect`,
   `rollback` ou `bypass`), instante em que o resultado foi registrado e
   referência de auditoria para resultados adversos. `escaped-defect` registra
-  uma regressão descoberta depois do merge; `rollback` e `bypass` são outcomes
-  adversos distintos;
+  qualquer defeito descoberto depois do merge, seja ou não uma regressão;
+  `rollback` e `bypass` são outcomes adversos distintos;
 - revisão da camada determinística responsável para cada outcome adverso,
   inicialmente `pending`, depois ligada a revisor, referência de auditoria,
   horário e decisão explícita de retomar ou continuar pausado;
@@ -116,10 +116,13 @@ Por isso, o comando usa como aproximação o evento `deployed` mais antigo do
 GitHub Actions que cai entre a criação e a última atualização de um workflow
 run associado ao PR cuja aprovação do Environment foi aprovada ou rejeitada.
 O horário aproximado é comparado com as reviews para selecionar a primeira
-decisão humana. Se não houver um evento correlacionável, a avaliação bloqueia,
-a menos que uma review humana já tenha ocorrido antes da criação de todos os
-runs decisórios do Environment. Essa aproximação pode ocorrer depois da
-aprovação real; ela segue a decisão do maintainer para este piloto.
+decisão humana. Se não houver um evento correlacionável, a avaliação bloqueia
+quando não há outro horário de decisão conhecido anterior à criação do run não
+correlacionado. Um horário conhecido pode vir de uma review humana ou de outra
+decisão correlacionada do Environment; se ele preceder a criação de todos os
+runs não correlacionados, esses runs não poderiam ter sido a primeira decisão,
+mesmo sem uma review humana. Essa aproximação pode ocorrer depois da aprovação
+real; ela segue a decisão do maintainer para este piloto.
 
 A data registrada no ledger precisa corresponder à primeira decisão calculada;
 se o PR ainda não tiver decisão humana, o registro deve continuar pendente. A
