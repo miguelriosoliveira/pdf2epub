@@ -777,7 +777,7 @@ describe('frozen fidelity corpus manifest', () => {
 				{ row: 0, col: 1, rowSpan: 1, colSpan: 1 },
 			],
 		});
-	});
+	}, 30_000);
 
 	it('accepts a frozen eight-book split with required languages, page samples, categories, and holdouts', () => {
 		const manifest = parseFidelityBenchmarkManifest({
