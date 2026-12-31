@@ -47,6 +47,7 @@ const GitHubPullRequestFilesSchema = z.array(
 		previous_filename: z.string().min(1).nullable().optional(),
 	}),
 );
+const GitHubPullRequestFilePagesSchema = z.array(GitHubPullRequestFilesSchema);
 const GITHUB_CLI_CANDIDATES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'];
 const GIT_CLI_PATH = '/usr/bin/git';
 const program = new Command()
@@ -128,18 +129,13 @@ export function fetchCurrentGitHubPRStates(
 		const filePages = JSON.parse(
 			execFileSync(
 				githubCliPath,
-				[
-					'api',
-					'--paginate',
-					'--slurp',
-					'--jq',
-					'[.[][] | {filename, previous_filename}]',
-					`${endpoint}/files?per_page=100`,
-				],
+				['api', '--paginate', '--slurp', `${endpoint}/files?per_page=100`],
 				{ encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
 			),
 		);
-		const files = GitHubPullRequestFilesSchema.parse(filePages);
+		const files = GitHubPullRequestFilesSchema.parse(
+			GitHubPullRequestFilePagesSchema.parse(filePages).flat(),
+		);
 		if (files.length !== metadata.changed_files) {
 			throw new Error(
 				`GitHub returned ${files.length} of ${metadata.changed_files} changed files for PR #${pullRequest}; refusing incomplete evidence`,
