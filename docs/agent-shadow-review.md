@@ -147,9 +147,9 @@ Cada PR do piloto deve ser distinto dos 20 PRs shadow e ter sido criado após
 `admittedAt`. A admissão só é válida depois da revisão humana e do outcome dos
 20 PRs e da revisão estável da avaliação. Um registro de um PR do piloto já
 existente pode ser revalidado pelo `shadow-check`, que o trata como substituição
-do registro anterior e preserva a mesma vaga. Depois, o maintainer atualiza essa
-entrada no ledger JSON; o comando não altera o arquivo. Um PR da amostra shadow
-não pode ser reutilizado no piloto.
+do registro anterior e preserva a mesma vaga, mas não pode alterar o `admittedAt`
+original. Depois, o maintainer atualiza essa entrada no ledger JSON; o comando
+não altera o arquivo. Um PR da amostra shadow não pode ser reutilizado no piloto.
 
 O primeiro `escaped-defect`, `rollback` ou `bypass` pausa o piloto. O registro
 adverso conserva seu tipo, referência de auditoria e instante. A camada

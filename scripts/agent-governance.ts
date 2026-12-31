@@ -293,9 +293,14 @@ function runGitHubAPI(githubCliPath: string, args: string[]): unknown {
 function fetchEnvironmentDecisionEvidence(
 	repository: string,
 	pullRequest: number,
+	pullRequestCreatedAt: string,
 	headBranch: string | undefined,
 	githubCliPath: string,
 ): GitHubEnvironmentDecisionEvidence[] {
+	const pullRequestCreatedAtMs = Date.parse(pullRequestCreatedAt);
+	if (!Number.isFinite(pullRequestCreatedAtMs)) {
+		throw new Error(`invalid creation time for PR #${pullRequest}`);
+	}
 	const branchQuery = headBranch === undefined ? '' : `&branch=${encodeURIComponent(headBranch)}`;
 	const workflowRunPages = GitHubWorkflowRunPagesSchema.parse(
 		runGitHubAPI(githubCliPath, [
@@ -330,7 +335,11 @@ function fetchEnvironmentDecisionEvidence(
 		if (run.pull_requests && run.pull_requests.length > 0) {
 			return run.pull_requests.some(candidate => candidate.number === pullRequest);
 		}
-		return headBranch !== undefined && run.head_branch === headBranch;
+		return (
+			headBranch !== undefined &&
+			run.head_branch === headBranch &&
+			Date.parse(run.created_at) >= pullRequestCreatedAtMs
+		);
 	});
 	const decisions: GitHubEnvironmentDecisionEvidence[] = [];
 	for (const run of runsForPullRequest) {
@@ -440,6 +449,7 @@ export function fetchCurrentGitHubPRStates(
 		const environmentDecisionEvidence = fetchEnvironmentDecisionEvidence(
 			repository,
 			pullRequest,
+			metadata.created_at,
 			metadata.head.ref,
 			githubCliPath,
 		);
