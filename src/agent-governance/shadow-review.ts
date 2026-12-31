@@ -126,6 +126,7 @@ export const ShadowReviewCurrentPRStateSchema = z.strictObject({
 	createdAt: z.iso.datetime(),
 	mergedAt: z.iso.datetime().nullable(),
 	firstHumanDecisionAt: z.iso.datetime().nullable(),
+	environmentDecisionTimestampUnknown: z.boolean().optional(),
 	headSha: GitShaSchema,
 	baseSha: GitShaSchema,
 	changedPaths: z.array(
@@ -448,6 +449,9 @@ function getCurrentGitHubStateBlocker(
 	record: ShadowReviewRecord,
 	currentState: ShadowReviewCurrentPRState,
 ): string | undefined {
+	if (currentState.environmentDecisionTimestampUnknown === true) {
+		return `Environment decision timestamp proxy is unavailable for PR #${record.pullRequest}`;
+	}
 	if (!sameTimestamp(currentState.createdAt, record.createdAt)) {
 		return `PR creation time changed for PR #${record.pullRequest}`;
 	}

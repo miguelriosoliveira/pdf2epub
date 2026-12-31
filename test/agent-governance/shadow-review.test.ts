@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import {
 	evaluatePilotShadowCheck,
 	fetchCurrentGitHubPRStates,
+	firstHumanDecisionAtFromReviews,
+	firstHumanDecisionEvidenceFromGitHub,
 	resolveGitCLIPath,
 	resolveGitHubCLIPath,
 } from '../../scripts/agent-governance.ts';
@@ -195,6 +197,80 @@ function report(
 }
 
 describe('agent shadow review', () => {
+	it('preserves dismissed human decisions and ignores nullable authors on non-decision reviews', () => {
+		expect(
+			firstHumanDecisionAtFromReviews(
+				[
+					{ state: 'COMMENTED', submitted_at: '2026-12-31T10:03:00.000Z', user: null },
+					{
+						state: 'DISMISSED',
+						submitted_at: '2026-12-31T10:04:00.000Z',
+						user: { type: 'User' },
+					},
+					{
+						state: 'APPROVED',
+						submitted_at: '2026-12-31T10:05:00.000Z',
+						user: { type: 'User' },
+					},
+				],
+				321,
+			),
+		).toBe('2026-12-31T10:04:00.000Z');
+	});
+
+	it('blocks a decision review with no identifiable author or timestamp', () => {
+		expect(() =>
+			firstHumanDecisionAtFromReviews(
+				[{ state: 'APPROVED', submitted_at: '2026-12-31T10:05:00.000Z', user: null }],
+				322,
+			),
+		).toThrow('decision review for PR #322 has no identifiable author');
+		expect(() =>
+			firstHumanDecisionAtFromReviews(
+				[{ state: 'CHANGES_REQUESTED', submitted_at: null, user: { type: 'User' } }],
+				323,
+			),
+		).toThrow('decision review for PR #323 has no submission timestamp');
+	});
+
+	it('uses the earliest Environment deployment event as the approved decision time proxy', () => {
+		const evidence = firstHumanDecisionEvidenceFromGitHub(
+			[{ state: 'APPROVED', submitted_at: '2026-12-31T10:07:00.000Z', user: { type: 'User' } }],
+			324,
+			[
+				{
+					runCreatedAt: '2026-12-31T10:03:00.000Z',
+					runUpdatedAt: '2026-12-31T10:09:00.000Z',
+					deployedAt: '2026-12-31T10:06:00.000Z',
+				},
+			],
+		);
+
+		expect(evidence).toEqual({
+			firstHumanDecisionAt: '2026-12-31T10:06:00.000Z',
+			environmentDecisionTimestampUnknown: false,
+		});
+	});
+
+	it('blocks Environment approvals when the deployment timestamp proxy cannot be correlated', () => {
+		const evidence = firstHumanDecisionEvidenceFromGitHub(
+			[{ state: 'APPROVED', submitted_at: '2026-12-31T10:05:00.000Z', user: { type: 'User' } }],
+			325,
+			[
+				{
+					runCreatedAt: '2026-12-31T10:03:00.000Z',
+					runUpdatedAt: '2026-12-31T10:09:00.000Z',
+					deployedAt: null,
+				},
+			],
+		);
+
+		expect(evidence).toEqual({
+			firstHumanDecisionAt: null,
+			environmentDecisionTimestampUnknown: true,
+		});
+	});
+
 	it('accepts a prospective Class A documentation review bound to the current revision', () => {
 		const record = reviewRecord(101);
 
@@ -370,6 +446,25 @@ describe('agent shadow review', () => {
 		expect(result.status).toBe('blocked');
 		expect(result.blockers).toContain(
 			'first human decision does not match GitHub review history for PR #120',
+		);
+	});
+
+	it('blocks when an Environment decision has no verifiable deployment timestamp proxy', () => {
+		const record = reviewRecord(124);
+		const current = currentPRStates([record])[0];
+		if (current === undefined) throw new Error('test PR state is missing');
+
+		const result = evaluateShadowReviewAgainstGitHubState(
+			record,
+			{ ...current, environmentDecisionTimestampUnknown: true },
+			false,
+			POLICY,
+			POLICY_SHA,
+		);
+
+		expect(result.status).toBe('blocked');
+		expect(result.blockers).toContain(
+			'Environment decision timestamp proxy is unavailable for PR #124',
 		);
 	});
 
@@ -863,7 +958,7 @@ describe('agent shadow review', () => {
 			mkdirSync(fakeBinDirectory, { recursive: true });
 			writeFileSync(
 				fakeGhPath,
-				`#!/bin/sh\ncase "$*" in\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */reviews?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 46\n    case "$4" in\n      *"/pulls/321/reviews?per_page=100") printf '%s\\n' '[[{"state":"COMMENTED","submitted_at":"2026-12-31T10:03:00.000Z","user":{"type":"User"}},{"state":"APPROVED","submitted_at":"2026-12-31T10:05:00.000Z","user":{"type":"User"}},{"state":"CHANGES_REQUESTED","submitted_at":"2026-12-31T10:06:00.000Z","user":{"type":"Bot"}}]]' ;;\n      *) exit 47 ;;\n    esac\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
+				`#!/bin/sh\ncase "$*" in\n  *"/actions/runs?event=pull_request_target"*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 48\n    printf '%s' '[{"total_count":1,"workflow_runs":[{"id":9001,"event":"pull_request_target","path":".github/workflows/agent-governance.yaml@refs/heads/main","head_branch":"pr-321","created_at":"2026-12-31T10:03:00.000Z","updated_at":"2026-12-31T10:08:00.000Z","pull_requests":[{"number":321}]}]}]'\n    ;;\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */actions/runs/9001/approvals*)\n    printf '%s' '[{"state":"approved","environments":[{"name":"agent-governance-review"}]}]'\n    ;;\n  */issues/321/events?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 49\n    printf '%s' '[[{"event":"deployed","created_at":"2026-12-31T10:03:30.000Z","performed_via_github_app":{"slug":"github-actions"}}]]'\n    ;;\n  */reviews?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 46\n    case "$4" in\n      *"/pulls/321/reviews?per_page=100") printf '%s\\n' '[[{"state":"COMMENTED","submitted_at":"2026-12-31T10:03:00.000Z","user":null},{"state":"DISMISSED","submitted_at":"2026-12-31T10:04:00.000Z","user":{"type":"User"}},{"state":"APPROVED","submitted_at":"2026-12-31T10:05:00.000Z","user":{"type":"User"}},{"state":"CHANGES_REQUESTED","submitted_at":"2026-12-31T10:06:00.000Z","user":{"type":"Bot"}}]]' ;;\n      *) exit 47 ;;\n    esac\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"pr-321"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
 			);
 			chmodSync(fakeGhPath, 0o755);
 			const previousGhPath = process.env.AGENT_GOVERNANCE_GH_PATH;
@@ -913,7 +1008,8 @@ describe('agent shadow review', () => {
 					status: 'merged',
 					createdAt: '2026-12-31T09:00:00.000Z',
 					mergedAt: '2026-12-31T10:08:00.000Z',
-					firstHumanDecisionAt: '2026-12-31T10:05:00.000Z',
+					firstHumanDecisionAt: '2026-12-31T10:03:30.000Z',
+					environmentDecisionTimestampUnknown: false,
 					headSha: HEAD_SHA,
 					baseSha: BASE_SHA,
 					changedPaths: ['docs/guide.md', 'docs/new-name.md', 'docs/old-name.md'],

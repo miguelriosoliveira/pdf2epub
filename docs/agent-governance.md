@@ -164,6 +164,12 @@ medidas e nunca apresenta custo desconhecido como zero.
 - impede force-push, exclusão e bypass por ator;
 - descarta revisões obsoletas após novo push.
 
+Na amostra prospectiva de shadow review, uma decisão desse Environment conta
+como decisão humana. Como a API de aprovações não inclui o instante da decisão,
+`docs/agent-shadow-review.md` define o evento `deployed` do GitHub Actions,
+correlacionado ao run aprovado, como aproximação. Sem correlação verificável, a
+avaliação fica bloqueada.
+
 O repositório requer instalação por GitHub API:
 
 ```bash
