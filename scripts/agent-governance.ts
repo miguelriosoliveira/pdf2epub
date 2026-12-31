@@ -534,9 +534,7 @@ function getPilotAdmissionBlockers(
 	priorReport: ReturnType<typeof buildShadowPilotReport>,
 ): string[] {
 	const blockers: string[] = [];
-	if (priorReport.pilot.status === 'paused') {
-		blockers.push('pilot is paused and cannot be resumed by revalidation');
-	} else if (!isRevalidation && !['ready', 'active'].includes(priorReport.pilot.status)) {
+	if (!isRevalidation && !['ready', 'active'].includes(priorReport.pilot.status)) {
 		blockers.push(`pilot is ${priorReport.pilot.status}`);
 	}
 	if (
