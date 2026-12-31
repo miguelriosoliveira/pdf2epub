@@ -1168,8 +1168,8 @@ function getPilotPauseIntervals(
 				if (review.decision === 'resume') {
 					if (pauseStart !== null) intervals.push({ startedAt: pauseStart, endedAt: reviewedAt });
 					pauseStart = null;
-				} else if (pauseStart === null) {
-					pauseStart = reviewedAt;
+				} else {
+					pauseStart ??= reviewedAt;
 				}
 			}
 		}

@@ -212,7 +212,7 @@ export function firstHumanDecisionEvidenceFromGitHub(
 	for (const decision of environmentDecisions) {
 		const runCreatedAt = Date.parse(decision.runCreatedAt);
 		if (!Number.isFinite(runCreatedAt)) {
-			throw new Error(`invalid Environment workflow run interval for PR #${pullRequest}`);
+			throw new TypeError(`invalid Environment workflow run interval for PR #${pullRequest}`);
 		}
 		// The approvals API has no decision timestamp. A workflow run can only
 		// provide a lower bound: an Environment decision happened at or after the
@@ -250,7 +250,7 @@ function fetchEnvironmentDecisionEvidence(
 ): GitHubEnvironmentDecisionEvidence[] {
 	const pullRequestCreatedAtMs = Date.parse(pullRequestCreatedAt);
 	if (!Number.isFinite(pullRequestCreatedAtMs)) {
-		throw new Error(`invalid creation time for PR #${pullRequest}`);
+		throw new TypeError(`invalid creation time for PR #${pullRequest}`);
 	}
 	const branchQuery = headBranch === undefined ? '' : `&branch=${encodeURIComponent(headBranch)}`;
 	const workflowRunPages = GitHubWorkflowRunPagesSchema.parse(
