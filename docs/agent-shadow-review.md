@@ -22,7 +22,8 @@ reportado bloqueia a amostra, mesmo quando os paths são permitidos.
 
 ## Vereditos e evidência
 
-Cada PR tem um registro JSON estrito com:
+Cada PR tem um registro JSON estrito (`version: 2`). A versão 1 não é aceita
+porque não distinguia defeitos de regressões. Cada registro inclui:
 
 - número e data de criação do PR, lidos do histórico do GitHub;
 - `requirementsReview` e `standardsReview` separados, cada um com identidade
@@ -36,8 +37,13 @@ Cada PR tem um registro JSON estrito com:
 - resultado posterior (`pending`, `not-merged`, `clean`, `escaped-defect`,
   `rollback` ou `bypass`), instante em que o resultado foi registrado e
   referência de auditoria para resultados adversos. `escaped-defect` registra
-  qualquer defeito descoberto depois do merge, seja ou não uma regressão;
-  `rollback` e `bypass` são outcomes adversos distintos;
+  qualquer defeito descoberto depois do merge, seja ou não uma regressão. Todo
+  outcome adverso inclui `regressionStatus`: `regression` quando foi causado
+  pela mudança revisada, `not-regression` quando foi investigado e não foi
+  causado por ela, ou `undetermined` quando a relação não foi estabelecida.
+  Essa classificação é independente do tipo do outcome, permitindo registrar
+  uma regressão junto com rollback ou bypass; ela não pode ser alterada durante
+  a revalidação do registro;
 - revisão da camada determinística responsável para cada outcome adverso,
   inicialmente `pending`, depois ligada a revisor, referência de auditoria,
   horário e decisão explícita de retomar ou continuar pausado;
@@ -157,6 +163,9 @@ determinística responsável deve ser revisada com referências auditáveis; as
 decisões são cronológicas e append-only. Uma decisão `remain-paused` mantém a
 pausa. Uma revisão posterior pode registrar `resume` sem apagar as decisões
 anteriores; só a decisão mais recente de `resume` libera novas avaliações.
+Um outcome com `regressionStatus: "undetermined"` continua pausando o piloto
+mesmo depois de `resume`; a classificação incerta não é evidência suficiente
+para liberar novas avaliações.
 Enquanto a revisão estiver pendente ou a última decisão mantiver a pausa, o
 `shadow-check` continua bloqueando o piloto. Uma admissão registrada durante o
 intervalo entre o outcome adverso e uma decisão `resume` também bloqueia o
@@ -187,6 +196,11 @@ Para espera do agente e da ferramenta, duração, custo, intervenções e minuto
 de intervenção, o relatório apresenta quantidade medida/indisponível, total,
 mínimo, mediana e máximo. Um total sem medidas é `null`, não zero. O relatório
 preserva a contagem de falsos positivos sem convertê-la em passe automático.
+As seções `shadow` e `pilot` também resumem defeitos escapados, classificações
+de regressão, rollbacks e bypasses, sem colapsar resultados `undetermined` em
+`not-regression`. O campo `adverseOutcomes` contém `escapedDefects`,
+`regressionClassifications` (`regression`, `notRegression`, `undetermined`),
+`rollbacks` e `bypasses`.
 Não lê nem grava transcripts, prompts, diffs ou saída de ferramentas.
 
 Depois que o relatório indicar `ready`, um maintainer pode começar o piloto com

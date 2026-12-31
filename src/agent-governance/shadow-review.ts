@@ -131,6 +131,7 @@ const DeterministicLayerReviewSchema = z.discriminatedUnion('status', [
 ]);
 const AdverseOutcomeSchema = z.strictObject({
 	status: z.enum(['escaped-defect', 'rollback', 'bypass']),
+	regressionStatus: z.enum(['regression', 'not-regression', 'undetermined']),
 	auditRef: AuditReferenceSchema,
 	recordedAt: z.iso.datetime(),
 	deterministicReview: DeterministicLayerReviewSchema,
@@ -155,7 +156,7 @@ export const ShadowReviewCurrentPRStateSchema = z.strictObject({
 
 export const ShadowReviewRecordSchema = z
 	.strictObject({
-		version: z.literal(1),
+		version: z.literal(2),
 		phase: z.enum(['shadow', 'pilot']),
 		pullRequest: z.number().int().positive(),
 		createdAt: z.iso.datetime(),
@@ -288,6 +289,7 @@ export type ShadowPilotReport = {
 		falseNegatives: number;
 		criticalMisses: number;
 		unresolvedOutcomes: number;
+		adverseOutcomes: ShadowReviewAdverseOutcomeSummary;
 		metrics: ShadowReviewMetricSummaries;
 		blockers: string[];
 	};
@@ -299,11 +301,23 @@ export type ShadowPilotReport = {
 		falsePositives: number;
 		falseNegatives: number;
 		criticalMisses: number;
+		adverseOutcomes: ShadowReviewAdverseOutcomeSummary;
 		humanMergeDecisionRequired: true;
 		metrics: ShadowReviewMetricSummaries;
 		blockers: string[];
 		pauseReasons: string[];
 	};
+};
+
+type ShadowReviewAdverseOutcomeSummary = {
+	escapedDefects: number;
+	regressionClassifications: {
+		regression: number;
+		notRegression: number;
+		undetermined: number;
+	};
+	rollbacks: number;
+	bypasses: number;
 };
 
 const SHADOW_REVIEW_MINIMUM = 20;
@@ -478,11 +492,12 @@ export function upsertPilotRecord(
 		if (
 			!isAdverseOutcome(candidate.outcome) ||
 			prior.outcome.status !== candidate.outcome.status ||
+			prior.outcome.regressionStatus !== candidate.outcome.regressionStatus ||
 			prior.outcome.auditRef !== candidate.outcome.auditRef ||
 			prior.outcome.recordedAt !== candidate.outcome.recordedAt
 		) {
 			blockers.push(
-				`pilot PR #${candidate.pullRequest} cannot replace an adverse outcome or its audit reference`,
+				`pilot PR #${candidate.pullRequest} cannot replace an adverse outcome, its regression classification, or its audit reference`,
 			);
 		} else if (prior.outcome.deterministicReview.status === 'completed') {
 			const priorReviews = prior.outcome.deterministicReview.reviews;
@@ -1037,6 +1052,34 @@ function buildShadowBlockers(
 	return blockers;
 }
 
+function summarizeAdverseOutcomes(
+	records: readonly EvaluatedShadowReview[],
+): ShadowReviewAdverseOutcomeSummary {
+	const summary: ShadowReviewAdverseOutcomeSummary = {
+		escapedDefects: 0,
+		regressionClassifications: { regression: 0, notRegression: 0, undetermined: 0 },
+		rollbacks: 0,
+		bypasses: 0,
+	};
+	for (const { record } of records) {
+		const outcome = record.outcome;
+		if (
+			outcome.status !== 'escaped-defect' &&
+			outcome.status !== 'rollback' &&
+			outcome.status !== 'bypass'
+		) {
+			continue;
+		}
+		const classification =
+			outcome.regressionStatus === 'not-regression' ? 'notRegression' : outcome.regressionStatus;
+		summary.regressionClassifications[classification] += 1;
+		if (outcome.status === 'escaped-defect') summary.escapedDefects += 1;
+		if (outcome.status === 'rollback') summary.rollbacks += 1;
+		if (outcome.status === 'bypass') summary.bypasses += 1;
+	}
+	return summary;
+}
+
 function buildShadowReviewSummary(
 	evaluated: readonly EvaluatedShadowReview[],
 ): ShadowReviewSummary {
@@ -1065,6 +1108,7 @@ function buildShadowReviewSummary(
 			falseNegatives,
 			criticalMisses,
 			unresolvedOutcomes: distinct.length - validRecords.length,
+			adverseOutcomes: summarizeAdverseOutcomes(distinct),
 			metrics: summarizeRecordMetrics(validRecords.map(({ record }) => record)),
 			blockers,
 		},
@@ -1084,12 +1128,16 @@ function getPilotPauseReasons(pilotRecords: readonly EvaluatedShadowReview[]): s
 			return [];
 		}
 		const reason = `pilot ${record.outcome.status} for PR #${record.pullRequest}`;
+		const reasons: string[] = [];
 		if (record.outcome.deterministicReview.status === 'pending') {
-			return [`${reason} is awaiting deterministic-layer review`];
+			reasons.push(`${reason} is awaiting deterministic-layer review`);
+		} else if (record.outcome.deterministicReview.reviews.at(-1)?.decision !== 'resume') {
+			reasons.push(`${reason} remains paused after deterministic-layer review`);
 		}
-		return record.outcome.deterministicReview.reviews.at(-1)?.decision !== 'resume'
-			? [`${reason} remains paused after deterministic-layer review`]
-			: [];
+		if (record.outcome.regressionStatus === 'undetermined') {
+			reasons.push(`${reason} has an undetermined regression classification`);
+		}
+		return reasons;
 	});
 }
 
@@ -1294,6 +1342,7 @@ function buildPilotSummary(
 		falsePositives,
 		falseNegatives,
 		criticalMisses,
+		adverseOutcomes: summarizeAdverseOutcomes(pilotRecords),
 		humanMergeDecisionRequired: true,
 		metrics: summarizeRecordMetrics(validRecords.map(({ record }) => record)),
 		blockers,

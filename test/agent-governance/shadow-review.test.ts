@@ -92,7 +92,7 @@ function reviewRecord(
 		policySha256: POLICY_SHA,
 	};
 	return {
-		version: 1,
+		version: 2,
 		phase: options.phase ?? 'shadow',
 		pullRequest,
 		createdAt: options.createdAt ?? '2026-12-31T09:00:00.000Z',
@@ -676,6 +676,7 @@ describe('agent shadow review', () => {
 				pilotRecord(21, {
 					outcome: {
 						status,
+						regressionStatus: 'undetermined',
 						auditRef: 'issue-901',
 						recordedAt: '2026-12-31T10:16:00.000Z',
 						deterministicReview: { status: 'pending' },
@@ -692,14 +693,73 @@ describe('agent shadow review', () => {
 		}
 	});
 
+	it('records regression classifications separately from escaped defects, rollbacks, and bypasses', () => {
+		const adverseOutcome = (
+			status: 'escaped-defect' | 'rollback' | 'bypass',
+			regressionStatus: 'regression' | 'not-regression' | 'undetermined',
+		): Extract<
+			ShadowReviewRecord['outcome'],
+			{ status: 'escaped-defect' | 'rollback' | 'bypass' }
+		> => ({
+			status,
+			regressionStatus,
+			auditRef: 'issue-901',
+			recordedAt: '2026-12-31T10:16:00.000Z',
+			deterministicReview: { status: 'pending' },
+		});
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		shadow[0] = reviewRecord(1, {
+			outcome: adverseOutcome('escaped-defect', 'regression'),
+		});
+		const pilot = [
+			pilotRecord(21, { outcome: adverseOutcome('escaped-defect', 'regression') }),
+			pilotRecord(22, { outcome: adverseOutcome('escaped-defect', 'not-regression') }),
+			pilotRecord(23, { outcome: adverseOutcome('escaped-defect', 'undetermined') }),
+			pilotRecord(24, { outcome: adverseOutcome('rollback', 'regression') }),
+			pilotRecord(25, { outcome: adverseOutcome('bypass', 'undetermined') }),
+		];
+		const result = report([...shadow, ...pilot]);
+
+		expect(result.shadow.adverseOutcomes).toEqual({
+			escapedDefects: 1,
+			regressionClassifications: { regression: 1, notRegression: 0, undetermined: 0 },
+			rollbacks: 0,
+			bypasses: 0,
+		});
+		expect(result.pilot.adverseOutcomes).toEqual({
+			escapedDefects: 3,
+			regressionClassifications: { regression: 2, notRegression: 1, undetermined: 2 },
+			rollbacks: 1,
+			bypasses: 1,
+		});
+	});
+
+	it('rejects adverse outcome records without an explicit regression classification', () => {
+		const record = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				auditRef: 'issue-901',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: { status: 'pending' },
+			} as ShadowReviewRecord['outcome'],
+		});
+
+		expect(() => parseShadowReviewRecord(record)).toThrow();
+	});
+
 	it('requires responsible-layer review and an explicit resume decision after a pilot incident', () => {
 		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
 		const incidentAt = '2026-12-31T10:16:00.000Z';
 		const incidentOutcome = {
 			status: 'escaped-defect' as const,
+			regressionStatus: 'undetermined' as const,
 			auditRef: 'event-902',
 			recordedAt: incidentAt,
 			deterministicReview: { status: 'pending' as const },
+		};
+		const classifiedIncidentOutcome = {
+			...incidentOutcome,
+			regressionStatus: 'regression' as const,
 		};
 		const evaluateIncident = (outcome: unknown) => {
 			const record = pilotRecord(21, {
@@ -715,10 +775,17 @@ describe('agent shadow review', () => {
 		};
 		const paused = evaluateIncident(incidentOutcome);
 		const resumed = evaluateIncident({
-			...incidentOutcome,
+			...classifiedIncidentOutcome,
 			deterministicReview: {
 				status: 'completed',
 				reviews: [layerReviewEntry('resume', 'pr-903', '2026-12-31T10:20:00.000Z')],
+			},
+		});
+		const unresolved = evaluateIncident({
+			...incidentOutcome,
+			deterministicReview: {
+				status: 'completed',
+				reviews: [layerReviewEntry('resume', 'pr-904', '2026-12-31T10:20:00.000Z')],
 			},
 		});
 		const remainsPaused = evaluateIncident({
@@ -739,6 +806,10 @@ describe('agent shadow review', () => {
 		expect(remainsPaused.pilot.pauseReasons).toContain(
 			'pilot escaped-defect for PR #21 remains paused after deterministic-layer review',
 		);
+		expect(unresolved.pilot.status).toBe('paused');
+		expect(unresolved.pilot.pauseReasons).toContain(
+			'pilot escaped-defect for PR #21 has an undetermined regression classification',
+		);
 	});
 
 	it('allows a paused pilot to resume only when its incident review is recorded', () => {
@@ -750,6 +821,7 @@ describe('agent shadow review', () => {
 		const remainPausedIncident = pilotRecord(21, {
 			outcome: {
 				status: 'escaped-defect',
+				regressionStatus: 'regression',
 				auditRef: 'event-902',
 				recordedAt: incidentAt,
 				deterministicReview: {
@@ -761,6 +833,7 @@ describe('agent shadow review', () => {
 		const resumedIncident = pilotRecord(21, {
 			outcome: {
 				status: 'escaped-defect',
+				regressionStatus: 'regression',
 				auditRef: 'event-902',
 				recordedAt: incidentAt,
 				deterministicReview: {
@@ -813,10 +886,20 @@ describe('agent shadow review', () => {
 		}
 	});
 
-	it('does not allow a pilot update to erase an adverse outcome', () => {
+	it('does not allow a pilot update to erase or reclassify an adverse outcome', () => {
 		const incident = pilotRecord(21, {
 			outcome: {
 				status: 'escaped-defect',
+				regressionStatus: 'undetermined',
+				auditRef: 'event-902',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: { status: 'pending' },
+			},
+		});
+		const reclassified = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				regressionStatus: 'regression',
 				auditRef: 'event-902',
 				recordedAt: '2026-12-31T10:16:00.000Z',
 				deterministicReview: { status: 'pending' },
@@ -826,15 +909,18 @@ describe('agent shadow review', () => {
 			outcome: { status: 'clean', auditRef: null, recordedAt: '2026-12-31T10:16:00.000Z' },
 		});
 
-		expect(upsertPilotRecord([incident], erased).blockers).toContain(
-			'pilot PR #21 cannot replace an adverse outcome or its audit reference',
-		);
+		for (const candidate of [erased, reclassified]) {
+			expect(upsertPilotRecord([incident], candidate).blockers).toContain(
+				'pilot PR #21 cannot replace an adverse outcome, its regression classification, or its audit reference',
+			);
+		}
 	});
 
 	it('keeps completed deterministic-layer review entries append-only and chronological', () => {
 		const incident = pilotRecord(21, {
 			outcome: {
 				status: 'escaped-defect',
+				regressionStatus: 'undetermined',
 				auditRef: 'event-902',
 				recordedAt: '2026-12-31T10:16:00.000Z',
 				deterministicReview: {
@@ -846,6 +932,7 @@ describe('agent shadow review', () => {
 		const rewrittenReview = pilotRecord(21, {
 			outcome: {
 				status: 'escaped-defect',
+				regressionStatus: 'undetermined',
 				auditRef: 'event-902',
 				recordedAt: '2026-12-31T10:16:00.000Z',
 				deterministicReview: {
@@ -857,6 +944,7 @@ describe('agent shadow review', () => {
 		const reviewBeforeIncident = pilotRecord(22, {
 			outcome: {
 				status: 'escaped-defect',
+				regressionStatus: 'undetermined',
 				auditRef: 'event-905',
 				recordedAt: '2026-12-31T10:16:00.000Z',
 				deterministicReview: {
@@ -952,6 +1040,7 @@ describe('agent shadow review', () => {
 		const incident = pilotRecord(21, {
 			outcome: {
 				status: 'escaped-defect',
+				regressionStatus: 'undetermined',
 				auditRef: 'event-903',
 				recordedAt: '2026-12-31T10:16:00.000Z',
 				deterministicReview: {
@@ -1047,6 +1136,7 @@ describe('agent shadow review', () => {
 		const escapedDefect = pilotRecord(21, {
 			outcome: {
 				status: 'escaped-defect',
+				regressionStatus: 'undetermined',
 				auditRef: 'event-902',
 				recordedAt: '2026-12-31T10:16:00.000Z',
 				deterministicReview: { status: 'pending' },
