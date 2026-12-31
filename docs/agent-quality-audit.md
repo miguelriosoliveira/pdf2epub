@@ -3,6 +3,7 @@
 **Data:** 2026-12-30
 **Revisão auditada:** `c0601084b613d352bac07168f1c239b5093b995e`
 **Base da revisão:** `e1a264983c5500e81f39d3f861cd739d30b89ef8`
+**Adendo de revisão de UI e contra-revisão:** 2026-12-31
 
 ## Resultado
 
@@ -33,6 +34,29 @@ Os padrões investigados foram: testes que não podem falhar; asserts
 tautológicos; wrappers sem responsabilidade ou consumidores; comentários que
 repetem o código; compatibilidade legada sem uso; estados impossíveis;
 lógica duplicada; abstrações sem consumidores.
+
+### Seletores da interface e acessibilidade
+
+O único arquivo de teste que cobre a interface de revisão é
+`test/web/server.test.ts`. Os dois casos que executam o script da página usam
+`documentStub.getElementById()` para os controles de edição e preview; o caso
+de comparação de OCR encontra o botão filho por `textContent`. Nenhum deles
+consulta controles por role, nome acessível ou label associado. O stub também
+não preserva `tagName`, role, atributos ARIA nem comportamento de teclado, então
+essas verificações podem continuar passando se um botão deixar de ser um
+controle nativo ou perder sua semântica acessível. Isso é uma lacuna confirmada
+na cobertura dos testes, não evidência de um defeito de acessibilidade no
+produto.
+
+Na implementação de `src/web/server.ts`, os controles principais são elementos
+nativos `<button>` com texto visível; o seletor de páginas e o editor têm
+`aria-label`, e Edit/Preview ficam em um grupo com nome acessível e estado
+`aria-pressed`. Os três comandos dinâmicos dos blocos sinalizados também são
+botões nativos com nomes visíveis. O HTML fornece semântica básica, mas os
+testes atuais não confirmam role, nome, label ou teclado. Não há referências a
+`data-testid` em `src/` ou `test/`; portanto, não há seletor desse tipo em
+controles de usuário a justificar. O relatório não adiciona um teste de
+acessibilidade dedicado, que continua sendo uma verificação distinta.
 
 ## Baseline local
 
@@ -207,9 +231,12 @@ fixture; manter todos os dez asserts e os dois formatos de credencial.
 os cenários forem combinados ou perderem seus valores de origem. **Possíveis
 consumidores:** apenas esses dois arquivos de teste. Não há import de runtime,
 configuração de build, carregamento dinâmico ou consumidor público conhecido.
-Nenhum código ou teste foi alterado nesta auditoria. Antes de qualquer refactor,
-um revisor independente deve tentar provar que os fixtures separados
-representam cenários distintos que precisam permanecer independentes.
+Na contra-revisão independente, o revisor comparou as duas suites e recomendou
+manter ambos os perfis e todos os asserts: eles diferem em harness, provider e
+IDs e cobrem padrões de credencial diferentes. Não encontrou evidência de que
+um perfil substitua a cobertura do outro. Se uma refatoração futura for
+aprovada, limitar-se ao construtor comum de fixture e manter explícitos esses
+valores de origem. Nenhum código ou teste foi alterado nesta auditoria.
 
 ## Limites e próximos passos
 
@@ -221,5 +248,7 @@ representam cenários distintos que precisam permanecer independentes.
 - A mudança de setup duplicado, se aprovada pela revisão independente, pertence
   a uma PR focada posterior; esta PR da #65 permanece diagnóstica e não altera
   código/testes.
-- A comparação independente do candidato de simplificação está pendente nesta
-  revisão inicial e deve ser registrada antes de encerrar a #65.
+- A revisão independente do candidato de simplificação está registrada acima;
+  a hipótese aceita é extrair apenas a construção comum do fixture, preservando
+  os dois perfis, os dez casos e todos os asserts. Esta PR continua diagnóstica
+  e não altera código/testes.
