@@ -473,7 +473,7 @@ export function evaluateShadowReviewAgainstGitHubState(
 		);
 	}
 	return evaluateShadowReview(record, {
-		headSha: record.context.headSha,
+		headSha: currentState.headSha,
 		baseSha: record.context.baseSha,
 		policy,
 		policySha256,

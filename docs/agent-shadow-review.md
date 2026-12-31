@@ -95,8 +95,9 @@ API do GitHub usando `gh api`. O relatório precisa de acesso de leitura ao
 repositório. Ele compara criação e paths de todos os registros; PRs abertos
 também precisam manter head e base iguais aos SHAs registrados. PRs fechados ou
 merged precisam de decisão humana e outcome final coerentes com o estado do
-GitHub. Se a API não devolver todos os arquivos informados pelo PR, a avaliação
-falha fechada.
+GitHub, e o head registrado ainda precisa corresponder ao head atual reportado
+pela API. Se a API não devolver todos os arquivos informados pelo PR, a
+avaliação falha fechada.
 
 Cada PR do piloto deve ser distinto dos 20 PRs shadow e ter sido criado após
 `admittedAt`. A admissão só é válida depois da revisão humana e do outcome dos

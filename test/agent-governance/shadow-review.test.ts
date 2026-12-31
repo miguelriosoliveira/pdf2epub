@@ -448,6 +448,14 @@ describe('agent shadow review', () => {
 				state.pullRequest === 1 ? { ...state, status: 'closed' } : state,
 			),
 		);
+		const changedMergedHead = report(
+			shadow,
+			STABLE_EVALUATION,
+			STABLE_EVALUATION.caseCatalogSha256,
+			currentPRStates(shadow).map(state =>
+				state.pullRequest === 1 ? { ...state, headSha: 'd'.repeat(40) } : state,
+			),
+		);
 		const escapedDefect = pilotRecord(21, {
 			outcome: {
 				status: 'escaped-defect',
@@ -467,6 +475,10 @@ describe('agent shadow review', () => {
 			'every shadow PR must have current, conclusive, human-labeled evidence',
 		);
 		expect(wrongMergeState.shadow.completedPullRequests).toBe(19);
+		expect(changedMergedHead.shadow.completedPullRequests).toBe(19);
+		expect(changedMergedHead.shadow.blockers).toContain(
+			'every shadow PR must have current, conclusive, human-labeled evidence',
+		);
 		expect(wrongAdverseState.pilot.blockers).toContain(
 			'PR #21: escaped-defect outcome requires a merged PR #21',
 		);
@@ -600,7 +612,7 @@ describe('agent shadow review', () => {
 			mkdirSync(fakeBinDirectory, { recursive: true });
 			writeFileSync(
 				fakeGhPath,
-				`#!/bin/sh\ncase "$*" in\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] && [ "$4" = "--jq" ] || exit 43\n    printf '%s\\n' '[{"filename":"docs/guide.md","previous_filename":null}]'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *)\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":1}'\n    ;;\nesac\n`,
+				`#!/bin/sh\ncase "$*" in\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
 			);
 			chmodSync(fakeGhPath, 0o755);
 			expect(resolveGitHubCLIPath([resolve(tempDirectory, 'missing-gh'), fakeGhPath])).toBe(
@@ -625,7 +637,7 @@ describe('agent shadow review', () => {
 					createdAt: '2026-12-31T09:00:00.000Z',
 					headSha: HEAD_SHA,
 					baseSha: BASE_SHA,
-					changedPaths: ['docs/guide.md'],
+					changedPaths: ['docs/guide.md', 'docs/new-name.md', 'docs/old-name.md'],
 				},
 			]);
 			expect(() =>
