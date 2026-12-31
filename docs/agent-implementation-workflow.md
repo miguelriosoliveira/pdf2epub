@@ -21,6 +21,23 @@ or acceptance. Record:
 **Completion:** the task, current state, dependencies, and unanswered product
 decisions are explicit and supported by repository evidence.
 
+## Keep implementation lessons scoped
+
+Record a significant decision or reusable gotcha in
+[`agent-learning.md`](agent-learning.md) when it may help a future change.
+Routine or mechanical changes do not need a lesson entry. An observation starts
+as contextual or a candidate; it does not change shared guidance by itself.
+
+Promote, revise, or supersede shared guidance only after explicit maintainer
+review and either independent recurring evidence or a demonstrated structural
+constraint. Record the evidence, scope, counterexamples, affected guidance, and
+review rationale. At periodic epic checkpoints and before workflow changes,
+review the affected entries and record whether each was retained, updated,
+promoted, or superseded, with a reason.
+
+**Completion:** observations remain bounded to their evidence, and any shared
+guidance change has a review record that explains its scope and limits.
+
 ## Specify the destination
 
 Before implementation, define:
@@ -165,6 +182,12 @@ applicable checks have explicit status, product artifacts were inspected when
 applicable, and remaining risks and outcome are stated.
 
 ## Independent review and pre-push quality gate
+
+Use the repository's [pull request template](../.github/PULL_REQUEST_TEMPLATE.md)
+to make the goal, one coherent change, verification, unresolved decisions, and
+stack easy to assess without session history. Link longer evidence instead of
+repeating it in the description. Split independent changes; if a cohesive diff
+is large, explain why it could not be split and how to review it.
 
 For implementation work, ask a reviewer separate from the implementer to review
 the net diff against the issue and approved plan. Give the reviewer a fresh

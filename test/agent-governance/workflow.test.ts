@@ -96,4 +96,51 @@ describe('agent implementation workflow', () => {
 		);
 		expect(agents).not.toContain('## Pull request review loop');
 	});
+
+	it('keeps implementation lessons contextual until an evidence-based review promotes them', () => {
+		const learning = readRepositoryFile('docs/agent-learning.md');
+		const normalizedLearning = learning.replace(/[`*_]/gu, '').replace(/\s+/gu, ' ').toLowerCase();
+
+		for (const requirement of [
+			'context',
+			'decision:',
+			'rationale:',
+			'supporting evidence',
+			'scope',
+			'status',
+			'independent recurring evidence',
+			'demonstrated structural constraint',
+			'counterexamples',
+			'explicitly review',
+			'retained, updated, promoted, or superseded',
+		]) {
+			expect(normalizedLearning).toContain(requirement);
+		}
+		expect(learning).toContain('PR #83');
+		expect(normalizedLearning).toContain('contextual');
+		expect(normalizedLearning).toContain('not-promoted');
+	});
+
+	it('provides a concise PR template for review without session history', () => {
+		const template = readRepositoryFile('.github/PULL_REQUEST_TEMPLATE.md');
+		const normalizedTemplate = template.replace(/\s+/gu, ' ').toLowerCase();
+		const workflow = readRepositoryFile('docs/agent-implementation-workflow.md');
+
+		for (const section of [
+			'one coherent change',
+			'goal',
+			'changes',
+			'verification',
+			'unresolved risks or decisions',
+			'stack and dependencies',
+			'why it could not be split',
+			'how to review',
+		]) {
+			expect(normalizedTemplate).toContain(section);
+		}
+		expect(normalizedTemplate).toContain('keep this description concise');
+		expect(normalizedTemplate).toContain('link detailed evidence');
+		expect(workflow).toContain('[`agent-learning.md`]');
+		expect(workflow).toContain('.github/PULL_REQUEST_TEMPLATE.md');
+	});
 });
