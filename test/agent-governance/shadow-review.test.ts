@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -1428,13 +1436,14 @@ describe('agent shadow review', () => {
 		const tempDirectory = mkdtempSync(resolve(tmpdir(), 'shadow-review-cli-'));
 		const fakeBinDirectory = resolve(tempDirectory, 'bin');
 		const fakeGhPath = resolve(fakeBinDirectory, 'gh');
+		const reviewRunsMarker = resolve(tempDirectory, 'review-runs-called');
 		const repositoryRoot = process.cwd();
 		const scriptPath = resolve(repositoryRoot, 'scripts/agent-governance.ts');
 		try {
 			mkdirSync(fakeBinDirectory, { recursive: true });
 			writeFileSync(
 				fakeGhPath,
-				`#!/bin/sh\ncase "$*" in\n  *"/actions/runs?event=pull_request_target"*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 48\n    printf '%s' '[{"total_count":2,"workflow_runs":[{"id":9001,"event":"pull_request_target","path":".github/workflows/agent-governance.yaml@refs/heads/main","run_attempt":1,"head_branch":"pr-321","created_at":"2026-12-31T10:03:00.000Z","updated_at":"2026-12-31T10:08:00.000Z","pull_requests":[{"number":321}]},{"id":9002,"event":"pull_request_target","path":".github/workflows/agent-governance.yaml@refs/heads/main","run_attempt":1,"head_branch":"pr-321","created_at":"2026-12-31T08:00:00.000Z","updated_at":"2026-12-31T08:05:00.000Z","pull_requests":[] }]}]'\n    ;;\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */actions/runs/9001/approvals*|*/actions/runs/9002/approvals*)\n    printf '%s' '[{"state":"approved","environments":[{"name":"agent-governance-review"}]}]'\n    ;;\n  */issues/321/events?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 49\n    printf '%s' '[[{"event":"deployed","created_at":"2026-12-31T10:03:30.000Z","performed_via_github_app":{"slug":"github-actions"}}]]'\n    ;;\n  */reviews?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 46\n    case "$4" in\n      *"/pulls/321/reviews?per_page=100") printf '%s\\n' '[[{"state":"COMMENTED","submitted_at":"2026-12-31T10:03:00.000Z","user":null},{"state":"DISMISSED","submitted_at":"2026-12-31T10:04:00.000Z","user":{"type":"User"}},{"state":"APPROVED","submitted_at":"2026-12-31T10:05:00.000Z","user":{"type":"User"}},{"state":"CHANGES_REQUESTED","submitted_at":"2026-12-31T10:06:00.000Z","user":{"type":"Bot"}}]]' ;;\n      *) exit 47 ;;\n    esac\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"pr-321"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
+				`#!/bin/sh\ncase "$*" in\n  *"/actions/runs?event=pull_request_target"*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 48\n    case "$4" in\n      *"created=%3E%3D2026-12-31T09%3A00%3A00.000Z"*) ;;\n      *) exit 50 ;;\n    esac\n    printf '%s' '[{"total_count":1,"workflow_runs":[{"id":9001,"event":"pull_request_target","path":".github/workflows/agent-governance.yaml@refs/heads/main","head_branch":"pr-321","created_at":"2026-12-31T10:03:00.000Z","pull_requests":[{"number":321}]}]}]'\n    ;;\n  *"/actions/runs?event=pull_request_review"*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 51\n    case "$4" in\n      *"created=%3E%3D2026-12-31T09%3A00%3A00.000Z"*) ;;\n      *) exit 52 ;;\n    esac\n    printf 'queried' > '${reviewRunsMarker}'\n    printf '%s' '[{"total_count":1,"workflow_runs":[{"id":9003,"event":"pull_request_review","path":".github/workflows/agent-governance.yaml@refs/heads/main","head_branch":"pr-321","created_at":"2026-12-31T10:04:30.000Z","pull_requests":[{"number":321}]}]}]'\n    ;;\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */actions/runs/9001/approvals*)\n    printf '%s' '[{"state":"pending","environments":[{"name":"agent-governance-review"}]}]'\n    ;;\n  */actions/runs/9003/approvals*)\n    printf '%s' '[{"state":"approved","environments":[{"name":"agent-governance-review"}]}]'\n    ;;\n  */reviews?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 46\n    case "$4" in\n      *"/pulls/321/reviews?per_page=100") printf '%s\\n' '[[{"state":"COMMENTED","submitted_at":"2026-12-31T10:03:00.000Z","user":null},{"state":"DISMISSED","submitted_at":"2026-12-31T10:04:00.000Z","user":{"type":"User"}},{"state":"APPROVED","submitted_at":"2026-12-31T10:05:00.000Z","user":{"type":"User"}},{"state":"CHANGES_REQUESTED","submitted_at":"2026-12-31T10:06:00.000Z","user":{"type":"Bot"}}]]' ;;\n      *) exit 47 ;;\n    esac\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"pr-321"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
 			);
 			chmodSync(fakeGhPath, 0o755);
 			const previousGhPath = process.env.AGENT_GOVERNANCE_GH_PATH;
@@ -1484,13 +1493,14 @@ describe('agent shadow review', () => {
 					status: 'merged',
 					createdAt: '2026-12-31T09:00:00.000Z',
 					mergedAt: '2026-12-31T10:08:00.000Z',
-					firstHumanDecisionAt: null,
-					environmentDecisionTimestampUnknown: true,
+					firstHumanDecisionAt: '2026-12-31T10:04:00.000Z',
+					environmentDecisionTimestampUnknown: false,
 					headSha: HEAD_SHA,
 					baseSha: BASE_SHA,
 					changedPaths: ['docs/guide.md', 'docs/new-name.md', 'docs/old-name.md'],
 				},
 			]);
+			expect(existsSync(reviewRunsMarker)).toBe(true);
 			expect(() =>
 				fetchCurrentGitHubPRStates(
 					'miguelriosoliveira/pdf2epub',

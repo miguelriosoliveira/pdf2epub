@@ -73,11 +73,15 @@ describe('checked-in agent governance fixtures', () => {
 		const workflow = parse(
 			readFileSync(resolve(ROOT, '.github/workflows/agent-governance.yaml'), 'utf8'),
 		) as {
-			on: { pull_request_target?: unknown };
+			on: {
+				pull_request_target?: unknown;
+				pull_request_review?: { types?: string[] };
+			};
 			jobs: Record<
 				string,
 				{
 					needs?: string;
+					if?: string;
 					environment?: { name: string };
 					name?: string;
 					steps?: Array<{ uses?: string; with?: Record<string, unknown> }>;
@@ -106,6 +110,7 @@ describe('checked-in agent governance fixtures', () => {
 		expect(contexts).toEqual(['ci', 'macOS Vision integration', 'Agent governance']);
 		expect(ruleset.bypass_actors).toEqual([]);
 		expect(workflow.on.pull_request_target).toBeDefined();
+		expect(workflow.on.pull_request_review?.types).toEqual(['submitted', 'dismissed']);
 		expect(workflow.jobs.classify_agent_risk?.steps?.[0]).toMatchObject({
 			uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
 			with: {
@@ -118,6 +123,13 @@ describe('checked-in agent governance fixtures', () => {
 			needs: 'classify_agent_risk',
 			environment: { name: 'agent-governance-review' },
 		});
+		expect(workflow.jobs['agent-governance']?.if).toContain(
+			"github.event.review.state == 'approved'",
+		);
+		expect(workflow.jobs['agent-governance']?.if).toContain(
+			"github.event.review.state == 'changes_requested'",
+		);
+		expect(workflow.jobs['agent-governance']?.if).toContain("github.event.action == 'dismissed'");
 		expect(workflowText).toContain('--slurp');
 		expect(workflowText).toContain('previous_filename');
 		expect(workflowText).toContain('EXPECTED_HEAD_SHA');
