@@ -2,6 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
@@ -81,6 +82,7 @@ const GITHUB_CLI_CANDIDATES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/us
 const GITHUB_CLI_PATH_ENV = 'AGENT_GOVERNANCE_GH_PATH';
 const GIT_CLI_PATH_ENV = 'AGENT_GOVERNANCE_GIT_PATH';
 const GIT_CLI_CANDIDATES = ['/usr/bin/git', '/opt/homebrew/bin/git', '/usr/local/bin/git'];
+const BIOME_CLI_PATH = createRequire(import.meta.url).resolve('@biomejs/biome/bin/biome');
 const program = new Command()
 	.name('agent-governance')
 	.description('Classify pull request risk and validate agent verification evidence');
@@ -610,7 +612,7 @@ program
 		if (options.output) {
 			const output = resolve(options.output);
 			writeFileSync(output, serialized);
-			execFileSync('pnpm', ['exec', 'biome', 'format', '--write', output], {
+			execFileSync(process.execPath, [BIOME_CLI_PATH, 'format', '--write', output], {
 				stdio: 'ignore',
 			});
 		} else {
