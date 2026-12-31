@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import { parse } from 'yaml';
 import { z } from 'zod';
@@ -49,17 +49,19 @@ const GitHubPullRequestFilesSchema = z.array(
 );
 const GitHubPullRequestFilePagesSchema = z.array(GitHubPullRequestFilesSchema);
 const GITHUB_CLI_CANDIDATES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'];
-const GIT_CLI_PATH = '/usr/bin/git';
+const GITHUB_CLI_PATH_ENV = 'AGENT_GOVERNANCE_GH_PATH';
+const GIT_CLI_PATH_ENV = 'AGENT_GOVERNANCE_GIT_PATH';
+const GIT_CLI_CANDIDATES = ['/usr/bin/git', '/opt/homebrew/bin/git', '/usr/local/bin/git'];
 const program = new Command()
 	.name('agent-governance')
 	.description('Classify pull request risk and validate agent verification evidence');
 
 function runGit(args: string[]): string {
-	return execFileSync(GIT_CLI_PATH, args, { encoding: 'utf8' }).trim();
+	return execFileSync(resolveGitCLIPath(), args, { encoding: 'utf8' }).trim();
 }
 
 function changedPathsForRefs(baseRef: string, headRef: string): string[] {
-	return execFileSync(GIT_CLI_PATH, [
+	return execFileSync(resolveGitCLIPath(), [
 		'diff',
 		'--name-only',
 		'-z',
@@ -76,18 +78,30 @@ function readPolicyFromRef(ref: string): {
 	raw: Uint8Array;
 } {
 	const path = AGENT_RISK_POLICY_PATH;
-	const raw = execFileSync(GIT_CLI_PATH, ['show', `${ref}:${path}`]);
+	const raw = execFileSync(resolveGitCLIPath(), ['show', `${ref}:${path}`]);
 	return { path, raw };
 }
 
 function evaluationCatalogShaForRef(ref: string): string {
-	const raw = execFileSync(GIT_CLI_PATH, ['show', `${ref}:agent-evals/task-catalog.json`]);
+	const raw = execFileSync(resolveGitCLIPath(), ['show', `${ref}:agent-evals/task-catalog.json`]);
 	return createHash('sha256').update(raw).digest('hex');
 }
 
 export function resolveGitHubCLIPath(
 	candidates: readonly string[] = GITHUB_CLI_CANDIDATES,
+	override = process.env[GITHUB_CLI_PATH_ENV],
 ): string {
+	if (override !== undefined) {
+		if (!isAbsolute(override)) {
+			throw new TypeError(`${GITHUB_CLI_PATH_ENV} must be an absolute path`);
+		}
+		try {
+			accessSync(override, constants.X_OK);
+			return override;
+		} catch {
+			throw new Error(`${GITHUB_CLI_PATH_ENV} does not point to an executable file`);
+		}
+	}
 	for (const candidate of candidates) {
 		if (!isAbsolute(candidate)) continue;
 		try {
@@ -98,6 +112,33 @@ export function resolveGitHubCLIPath(
 		}
 	}
 	throw new Error('GitHub CLI was not found in a supported absolute location');
+}
+
+export function resolveGitCLIPath(
+	candidates: readonly string[] = GIT_CLI_CANDIDATES,
+	override = process.env[GIT_CLI_PATH_ENV],
+): string {
+	if (override !== undefined) {
+		if (!isAbsolute(override)) {
+			throw new TypeError(`${GIT_CLI_PATH_ENV} must be an absolute path`);
+		}
+		try {
+			accessSync(override, constants.X_OK);
+			return override;
+		} catch {
+			throw new Error(`${GIT_CLI_PATH_ENV} does not point to an executable file`);
+		}
+	}
+	for (const candidate of candidates) {
+		if (!isAbsolute(candidate)) continue;
+		try {
+			accessSync(candidate, constants.X_OK);
+			return candidate;
+		} catch {
+			// Check the next fixed system location.
+		}
+	}
+	throw new Error('Git was not found in a supported absolute location');
 }
 
 export function fetchCurrentGitHubPRStates(
@@ -150,6 +191,7 @@ export function fetchCurrentGitHubPRStates(
 			pullRequest,
 			status: metadata.merged_at !== null ? 'merged' : metadata.state,
 			createdAt: metadata.created_at,
+			mergedAt: metadata.merged_at,
 			headSha: metadata.head.sha,
 			baseSha: metadata.base.sha,
 			changedPaths: [...changedPaths],
@@ -160,7 +202,7 @@ export function fetchCurrentGitHubPRStates(
 async function readWorkingTreeStatus(): Promise<'clean' | 'dirty'> {
 	return new Promise((resolveStatus, reject) => {
 		const gitStatus = spawn(
-			GIT_CLI_PATH,
+			resolveGitCLIPath(),
 			['status', '--porcelain=v1', '--untracked-files=all', '-z'],
 			{
 				stdio: ['ignore', 'pipe', 'inherit'],
@@ -474,6 +516,9 @@ program
 		},
 	);
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (
+	process.argv[1] &&
+	realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))
+) {
 	await program.parseAsync(process.argv);
 }

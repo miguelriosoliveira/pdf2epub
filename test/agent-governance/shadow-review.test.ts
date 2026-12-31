@@ -1,17 +1,19 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
 	evaluatePilotShadowCheck,
 	fetchCurrentGitHubPRStates,
+	resolveGitCLIPath,
 	resolveGitHubCLIPath,
 } from '../../scripts/agent-governance.ts';
 import type { AgentRiskPolicy } from '../../src/agent-governance/policy.ts';
 import {
 	buildShadowPilotReport,
 	evaluateShadowReview,
+	evaluateShadowReviewAgainstGitHubState,
 	parseShadowReviewRecord,
 	type ShadowReviewCurrentPRState,
 	type ShadowReviewRecord,
@@ -65,6 +67,8 @@ function humanReference(
 		standardsResult: 'pass',
 		requirementsCriticalFindings: 0,
 		standardsCriticalFindings: 0,
+		requirementsCriticalMisses: 0,
+		standardsCriticalMisses: 0,
 		scopeConfirmed: true,
 		decision: 'approve',
 		firstDecisionAt: '2026-12-31T10:05:00.000Z',
@@ -165,6 +169,7 @@ function currentPRStates(records: readonly ShadowReviewRecord[]): ShadowReviewCu
 					? 'merged'
 					: 'closed',
 		createdAt: record.createdAt,
+		mergedAt: record.outcome.status === 'clean' ? record.outcome.recordedAt : null,
 		headSha: record.context.headSha,
 		baseSha: record.context.baseSha,
 		changedPaths: record.changedPaths,
@@ -287,6 +292,37 @@ describe('agent shadow review', () => {
 		);
 	});
 
+	it('requires merged outcomes to be recorded after the GitHub merge timestamp', () => {
+		const record = reviewRecord(118);
+		const currentRecordState = currentPRStates([record])[0];
+		if (currentRecordState === undefined) throw new Error('test PR state is missing');
+		const current: ShadowReviewCurrentPRState = {
+			...currentRecordState,
+			mergedAt: '2026-12-31T10:08:00.000Z',
+		};
+		const beforeMerge = evaluateShadowReviewAgainstGitHubState(
+			record,
+			current,
+			false,
+			POLICY,
+			POLICY_SHA,
+		);
+
+		expect(beforeMerge).toMatchObject({
+			status: 'blocked',
+			blockers: ['outcome record predates the GitHub merge timestamp for PR #118'],
+		});
+
+		const afterMerge = evaluateShadowReviewAgainstGitHubState(
+			record,
+			{ ...current, mergedAt: '2026-12-31T10:06:00.000Z' },
+			false,
+			POLICY,
+			POLICY_SHA,
+		);
+		expect(afterMerge.status).toBe('eligible');
+	});
+
 	it('counts false positives and false negatives against separate human requirement and standards labels', () => {
 		const record = reviewRecord(107, {
 			requirementsReview: { ...reviewRecord(107).requirementsReview, result: 'fail' },
@@ -300,6 +336,67 @@ describe('agent shadow review', () => {
 			falseNegatives: 1,
 			criticalMisses: 0,
 		});
+	});
+
+	it('counts human-confirmed critical omissions even when aggregate critical totals match', () => {
+		const record = reviewRecord(114, {
+			requirementsReview: {
+				...reviewRecord(114).requirementsReview,
+				criticalFindings: 1,
+			},
+			humanReference: humanReference({
+				requirementsResult: 'fail',
+				requirementsCriticalFindings: 1,
+				requirementsCriticalMisses: 1,
+				decision: 'request-changes',
+			}),
+		});
+
+		expect(evaluateShadowReview(record, currentState(record))).toMatchObject({
+			status: 'eligible',
+			criticalMisses: 1,
+		});
+	});
+
+	it('rejects critical omission counts greater than human-identified critical findings', () => {
+		const record = reviewRecord(115, {
+			humanReference: humanReference({ requirementsCriticalMisses: 1 }),
+		});
+
+		expect(() => parseShadowReviewRecord(record)).toThrow();
+	});
+
+	it('blocks impossible critical miss labels that undercount the findings missed by the agent', () => {
+		const record = reviewRecord(116, {
+			requirementsReview: {
+				...reviewRecord(116).requirementsReview,
+				criticalFindings: 0,
+			},
+			humanReference: humanReference({
+				requirementsResult: 'fail',
+				requirementsCriticalFindings: 2,
+				requirementsCriticalMisses: 0,
+				decision: 'request-changes',
+			}),
+		});
+
+		expect(evaluateShadowReview(record, currentState(record))).toMatchObject({
+			status: 'blocked',
+			criticalMisses: 0,
+		});
+		expect(evaluateShadowReview(record, currentState(record)).blockers).toContain(
+			'requirements critical miss count is below the minimum implied by findings',
+		);
+	});
+
+	it('blocks a passing human label when it includes critical findings', () => {
+		const record = reviewRecord(117, {
+			humanReference: humanReference({ requirementsCriticalFindings: 1 }),
+		});
+
+		expect(evaluateShadowReview(record, currentState(record)).blockers).toContain(
+			'requirements human result cannot pass with critical findings',
+		);
 	});
 
 	it('requires twenty distinct prospective PRs and pauses on a pilot defect, rollback, or bypass', () => {
@@ -508,6 +605,66 @@ describe('agent shadow review', () => {
 		expect(overLimit.records.filter(record => record.phase === 'pilot')).toHaveLength(11);
 	});
 
+	it('reports pilot false negatives and blocks completion for a critical omission', () => {
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const noncriticalMiss = pilotRecord(21, {
+			humanReference: humanReference({
+				requirementsResult: 'fail',
+				decision: 'request-changes',
+				firstDecisionAt: '2026-12-31T10:14:00.000Z',
+				reviewedAt: '2026-12-31T10:15:00.000Z',
+			}),
+			outcome: {
+				status: 'not-merged',
+				auditRef: null,
+				recordedAt: '2026-12-31T10:16:00.000Z',
+			},
+		});
+		const criticalMiss = pilotRecord(22, {
+			requirementsReview: {
+				...pilotRecord(22).requirementsReview,
+				result: 'pass',
+			},
+			humanReference: humanReference({
+				requirementsResult: 'fail',
+				requirementsCriticalFindings: 1,
+				requirementsCriticalMisses: 1,
+				decision: 'request-changes',
+				firstDecisionAt: '2026-12-31T10:14:00.000Z',
+				reviewedAt: '2026-12-31T10:15:00.000Z',
+			}),
+			outcome: {
+				status: 'not-merged',
+				auditRef: null,
+				recordedAt: '2026-12-31T10:16:00.000Z',
+			},
+		});
+		const noncriticalOnly = report([
+			...shadow,
+			noncriticalMiss,
+			...Array.from({ length: 9 }, (_, index) => pilotRecord(index + 22)),
+		]);
+		const withCriticalMiss = report([
+			...shadow,
+			noncriticalMiss,
+			criticalMiss,
+			...Array.from({ length: 8 }, (_, index) => pilotRecord(index + 23)),
+		]);
+		expect(noncriticalOnly.pilot).toMatchObject({
+			status: 'complete',
+			falseNegatives: 1,
+			criticalMisses: 0,
+		});
+		expect(withCriticalMiss.pilot).toMatchObject({
+			status: 'blocked',
+			falseNegatives: 2,
+			criticalMisses: 1,
+		});
+		expect(withCriticalMiss.pilot.blockers).toContain(
+			'pilot PR #22: critical findings were missed by the agent',
+		);
+	});
+
 	it('blocks promotion for a critical false negative and does not count duplicate PRs twice', () => {
 		const criticalMiss = reviewRecord(108, {
 			requirementsReview: {
@@ -517,6 +674,7 @@ describe('agent shadow review', () => {
 			humanReference: humanReference({
 				requirementsResult: 'fail',
 				requirementsCriticalFindings: 1,
+				requirementsCriticalMisses: 1,
 			}),
 		});
 		const records = [
@@ -615,14 +773,40 @@ describe('agent shadow review', () => {
 				`#!/bin/sh\ncase "$*" in\n  *"--slurp"*"--jq"*|*"--jq"*"--slurp"*|*"--slurp"*"--template"*|*"--template"*"--slurp"*)\n    printf '%s\\n' 'the --slurp option is not supported with --jq or --template' >&2\n    exit 42\n    ;;\n  */files?per_page=100*)\n    [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ] || exit 43\n    case "$4" in\n      *"/pulls/321/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}],[{"filename":"docs/new-name.md","previous_filename":"docs/old-name.md"}]]' ;;\n      *"/pulls/322/files?per_page=100") printf '%s\\n' '[[{"filename":"docs/guide.md","previous_filename":null}]]' ;;\n      *) exit 44 ;;\n    esac\n    ;;\n  *"/pulls/321")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *"/pulls/322")\n    [ "$2" = "--jq" ] || exit 44\n    printf '%s\\n' '{"state":"closed","merged_at":"2026-12-31T10:08:00.000Z","created_at":"2026-12-31T09:00:00.000Z","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2}'\n    ;;\n  *) exit 45 ;;\nesac\n`,
 			);
 			chmodSync(fakeGhPath, 0o755);
-			expect(resolveGitHubCLIPath([resolve(tempDirectory, 'missing-gh'), fakeGhPath])).toBe(
-				fakeGhPath,
+			const previousGhPath = process.env.AGENT_GOVERNANCE_GH_PATH;
+			const previousGitPath = process.env.AGENT_GOVERNANCE_GIT_PATH;
+			process.env.AGENT_GOVERNANCE_GH_PATH = fakeGhPath;
+			process.env.AGENT_GOVERNANCE_GIT_PATH = fakeGhPath;
+			try {
+				expect(resolveGitHubCLIPath()).toBe(fakeGhPath);
+				expect(resolveGitCLIPath()).toBe(fakeGhPath);
+			} finally {
+				if (previousGhPath === undefined) delete process.env.AGENT_GOVERNANCE_GH_PATH;
+				else process.env.AGENT_GOVERNANCE_GH_PATH = previousGhPath;
+				if (previousGitPath === undefined) delete process.env.AGENT_GOVERNANCE_GIT_PATH;
+				else process.env.AGENT_GOVERNANCE_GIT_PATH = previousGitPath;
+			}
+			const configuredGhPath = process.env.AGENT_GOVERNANCE_GH_PATH;
+			delete process.env.AGENT_GOVERNANCE_GH_PATH;
+			try {
+				expect(resolveGitHubCLIPath([resolve(tempDirectory, 'missing-gh'), fakeGhPath])).toBe(
+					fakeGhPath,
+				);
+				expect(() => resolveGitHubCLIPath([])).toThrow(
+					'GitHub CLI was not found in a supported absolute location',
+				);
+				expect(() => resolveGitHubCLIPath(['gh'])).toThrow(
+					'GitHub CLI was not found in a supported absolute location',
+				);
+			} finally {
+				if (configuredGhPath === undefined) delete process.env.AGENT_GOVERNANCE_GH_PATH;
+				else process.env.AGENT_GOVERNANCE_GH_PATH = configuredGhPath;
+			}
+			expect(() => resolveGitHubCLIPath([], 'gh')).toThrow(
+				'AGENT_GOVERNANCE_GH_PATH must be an absolute path',
 			);
-			expect(() => resolveGitHubCLIPath([])).toThrow(
-				'GitHub CLI was not found in a supported absolute location',
-			);
-			expect(() => resolveGitHubCLIPath(['gh'])).toThrow(
-				'GitHub CLI was not found in a supported absolute location',
+			expect(() => resolveGitCLIPath([], 'git')).toThrow(
+				'AGENT_GOVERNANCE_GIT_PATH must be an absolute path',
 			);
 			expect(
 				fetchCurrentGitHubPRStates(
@@ -635,6 +819,7 @@ describe('agent shadow review', () => {
 					pullRequest: 321,
 					status: 'merged',
 					createdAt: '2026-12-31T09:00:00.000Z',
+					mergedAt: '2026-12-31T10:08:00.000Z',
 					headSha: HEAD_SHA,
 					baseSha: BASE_SHA,
 					changedPaths: ['docs/guide.md', 'docs/new-name.md', 'docs/old-name.md'],
@@ -652,6 +837,32 @@ describe('agent shadow review', () => {
 			).toThrow('GitHub CLI path must be absolute');
 			const result = spawnSync(process.execPath, [scriptPath, '--help'], {
 				cwd: repositoryRoot,
+				encoding: 'utf8',
+			});
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain('shadow-report');
+			const symlinkedScriptPath = resolve(tempDirectory, 'agent-governance-link.ts');
+			symlinkSync(scriptPath, symlinkedScriptPath);
+			const symlinkResult = spawnSync(process.execPath, [symlinkedScriptPath, '--help'], {
+				cwd: tempDirectory,
+				encoding: 'utf8',
+			});
+			expect(symlinkResult.status).toBe(0);
+			expect(symlinkResult.stdout).toContain('shadow-report');
+		} finally {
+			rmSync(tempDirectory, { recursive: true, force: true });
+		}
+	});
+
+	it('runs the command entrypoint from a symlinked repository path', () => {
+		const tempDirectory = mkdtempSync(resolve(tmpdir(), 'shadow-review-symlink-'));
+		const repositoryRoot = process.cwd();
+		const symlinkedRepository = resolve(tempDirectory, 'workspace-link');
+		try {
+			symlinkSync(repositoryRoot, symlinkedRepository, 'dir');
+			const scriptPath = resolve(symlinkedRepository, 'scripts/agent-governance.ts');
+			const result = spawnSync(process.execPath, [scriptPath, '--help'], {
+				cwd: tempDirectory,
 				encoding: 'utf8',
 			});
 			expect(result.status).toBe(0);
