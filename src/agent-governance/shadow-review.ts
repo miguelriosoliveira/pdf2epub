@@ -43,6 +43,7 @@ const HumanReferenceCompleteSchema = EvidenceBindingSchema.extend({
 	requirementsCriticalMisses: FindingCountSchema,
 	standardsCriticalMisses: FindingCountSchema,
 	scopeConfirmed: z.boolean(),
+	securityOrSecrecyImpact: z.boolean(),
 	decision: z.enum(['approve', 'request-changes', 'decline']),
 	firstDecisionAt: z.iso.datetime(),
 	reviewedAt: z.iso.datetime(),
@@ -114,10 +115,25 @@ const ResolvedOutcomeSchema = z.strictObject({
 	auditRef: z.null(),
 	recordedAt: z.iso.datetime(),
 });
+const DeterministicLayerReviewEntrySchema = z.strictObject({
+	layer: z.enum(['path-classifier', 'shadow-evaluator', 'evidence-validator', 'runner', 'other']),
+	reviewerId: ReviewerIdSchema,
+	reviewRef: AuditReferenceSchema,
+	reviewedAt: z.iso.datetime(),
+	decision: z.enum(['resume', 'remain-paused']),
+});
+const DeterministicLayerReviewSchema = z.discriminatedUnion('status', [
+	z.strictObject({ status: z.literal('pending') }),
+	z.strictObject({
+		status: z.literal('completed'),
+		reviews: z.array(DeterministicLayerReviewEntrySchema).min(1),
+	}),
+]);
 const AdverseOutcomeSchema = z.strictObject({
 	status: z.enum(['escaped-defect', 'rollback', 'bypass']),
 	auditRef: AuditReferenceSchema,
 	recordedAt: z.iso.datetime(),
+	deterministicReview: DeterministicLayerReviewSchema,
 });
 
 export const ShadowReviewCurrentPRStateSchema = z.strictObject({
@@ -175,6 +191,25 @@ export const ShadowReviewRecordSchema = z
 		}),
 	})
 	.superRefine((record, context) => {
+		if (
+			(record.outcome.status === 'escaped-defect' ||
+				record.outcome.status === 'rollback' ||
+				record.outcome.status === 'bypass') &&
+			record.outcome.deterministicReview.status === 'completed'
+		) {
+			let previousReviewAt = Date.parse(record.outcome.recordedAt);
+			for (const [index, review] of record.outcome.deterministicReview.reviews.entries()) {
+				const reviewedAt = Date.parse(review.reviewedAt);
+				if (reviewedAt <= previousReviewAt) {
+					context.addIssue({
+						code: 'custom',
+						path: ['outcome', 'deterministicReview', 'reviews', index, 'reviewedAt'],
+						message: 'deterministic-layer reviews must follow the adverse outcome and each other',
+					});
+				}
+				previousReviewAt = reviewedAt;
+			}
+		}
 		if (record.phase === 'shadow' && record.admittedAt !== null) {
 			context.addIssue({
 				code: 'custom',
@@ -433,6 +468,34 @@ export function upsertPilotRecord(
 		blockers.push(`duplicate pilot records for PR #${candidate.pullRequest}`);
 	}
 	const isRevalidation = priorMatches.length === 1;
+	const prior = priorMatches[0];
+	if (prior && isAdverseOutcome(prior.outcome)) {
+		if (
+			!isAdverseOutcome(candidate.outcome) ||
+			prior.outcome.status !== candidate.outcome.status ||
+			prior.outcome.auditRef !== candidate.outcome.auditRef ||
+			prior.outcome.recordedAt !== candidate.outcome.recordedAt
+		) {
+			blockers.push(
+				`pilot PR #${candidate.pullRequest} cannot replace an adverse outcome or its audit reference`,
+			);
+		} else if (prior.outcome.deterministicReview.status === 'completed') {
+			const priorReviews = prior.outcome.deterministicReview.reviews;
+			const candidateReview = candidate.outcome.deterministicReview;
+			if (
+				candidateReview.status !== 'completed' ||
+				candidateReview.reviews.length < priorReviews.length ||
+				priorReviews.some(
+					(review, index) =>
+						!sameDeterministicLayerReviewEntry(review, candidateReview.reviews[index]),
+				)
+			) {
+				blockers.push(
+					`pilot PR #${candidate.pullRequest} cannot replace its deterministic-layer review history`,
+				);
+			}
+		}
+	}
 	return {
 		records: [
 			...records.filter(
@@ -443,6 +506,32 @@ export function upsertPilotRecord(
 		isRevalidation,
 		blockers,
 	};
+}
+
+function isAdverseOutcome(
+	outcome: ShadowReviewRecord['outcome'],
+): outcome is Extract<
+	ShadowReviewRecord['outcome'],
+	{ status: 'escaped-defect' | 'rollback' | 'bypass' }
+> {
+	return (
+		outcome.status === 'escaped-defect' ||
+		outcome.status === 'rollback' ||
+		outcome.status === 'bypass'
+	);
+}
+
+function sameDeterministicLayerReviewEntry(
+	left: z.infer<typeof DeterministicLayerReviewEntrySchema>,
+	right: z.infer<typeof DeterministicLayerReviewEntrySchema> | undefined,
+): boolean {
+	return (
+		left.layer === right?.layer &&
+		left.reviewerId === right?.reviewerId &&
+		left.reviewRef === right?.reviewRef &&
+		left.reviewedAt === right?.reviewedAt &&
+		left.decision === right?.decision
+	);
 }
 
 function getCurrentGitHubStateBlocker(
@@ -683,6 +772,9 @@ function getHumanDecisionBlockers(
 ): string[] {
 	const blockers: string[] = [];
 	if (!human.scopeConfirmed) blockers.push('human reference did not confirm Class A scope');
+	if (human.securityOrSecrecyImpact) {
+		blockers.push('human reference reported security or secrecy impact');
+	}
 	if (
 		human.reviewerId === record.requirementsReview.reviewerId ||
 		human.reviewerId === record.standardsReview.reviewerId
@@ -978,11 +1070,22 @@ function buildShadowReviewSummary(
 }
 
 function getPilotPauseReasons(pilotRecords: readonly EvaluatedShadowReview[]): string[] {
-	return pilotRecords
-		.filter(({ record }) =>
-			['escaped-defect', 'rollback', 'bypass'].includes(record.outcome.status),
-		)
-		.map(({ record }) => `pilot ${record.outcome.status} recorded for PR #${record.pullRequest}`);
+	return pilotRecords.flatMap(({ record }) => {
+		if (
+			record.outcome.status !== 'escaped-defect' &&
+			record.outcome.status !== 'rollback' &&
+			record.outcome.status !== 'bypass'
+		) {
+			return [];
+		}
+		const reason = `pilot ${record.outcome.status} for PR #${record.pullRequest}`;
+		if (record.outcome.deterministicReview.status === 'pending') {
+			return [`${reason} is awaiting deterministic-layer review`];
+		}
+		return record.outcome.deterministicReview.reviews.at(-1)?.decision !== 'resume'
+			? [`${reason} remains paused after deterministic-layer review`]
+			: [];
+	});
 }
 
 function getPilotAdmissionThreshold(

@@ -16,7 +16,9 @@ Qualquer outro path bloqueia a avaliação. Isso inclui código de produção,
 dependências, CI, policy, schemas, OCR, publicação, segurança e segredos.
 Paths `test/**` continuam classificados como risco médio pela policy geral;
 eles entram na Classe A somente pela regra estreita acima e pela confirmação
-humana registrada.
+humana registrada. A referência humana também declara explicitamente se a
+alteração permitida tem impacto de segurança ou segredo; qualquer impacto
+reportado bloqueia a amostra, mesmo quando os paths são permitidos.
 
 ## Vereditos e evidência
 
@@ -29,10 +31,16 @@ Cada PR tem um registro JSON estrito com:
 - `humanReference`, ligado aos mesmos valores, com rótulos separados para
   requisitos e padrões, contagens de findings críticos identificados pelo
   humano e de omissões críticas confirmadas pelo humano, confirmação de escopo,
-  primeira decisão humana e decisão registrada;
+  atestação explícita de impacto de segurança ou segredo, primeira decisão
+  humana e decisão registrada;
 - resultado posterior (`pending`, `not-merged`, `clean`, `escaped-defect`,
   `rollback` ou `bypass`), instante em que o resultado foi registrado e
-  referência de auditoria para resultados adversos;
+  referência de auditoria para resultados adversos. `escaped-defect` registra
+  uma regressão descoberta depois do merge; `rollback` e `bypass` são outcomes
+  adversos distintos;
+- revisão da camada determinística responsável para cada outcome adverso,
+  inicialmente `pending`, depois ligada a revisor, referência de auditoria,
+  horário e decisão explícita de retomar ou continuar pausado;
 - `admittedAt` em registros do piloto, antes da criação do PR e depois de toda a
   evidência da amostra e da avaliação estável;
 - espera e duração da execução, custo do provedor, intervenções humanas e
@@ -125,9 +133,10 @@ O runner procura `gh` somente nestes caminhos absolutos: `/opt/homebrew/bin/gh`,
 `/usr/local/bin/gh` e `/usr/bin/gh`. Para uma instalação em outro caminho,
 configure `AGENT_GOVERNANCE_GH_PATH` com o caminho absoluto do executável. O
 `git` usa `/usr/bin/git`, `/opt/homebrew/bin/git` ou `/usr/local/bin/git`, nessa
-ordem; configure `AGENT_GOVERNANCE_GIT_PATH` para outro caminho absoluto. Os
-overrides precisam apontar para arquivos executáveis. O runner não procura
-esses binários via `PATH`.
+ordem; configure `AGENT_GOVERNANCE_GIT_PATH` para outro caminho absoluto. Essa
+resolução de `git` é compartilhada por `classify`, `verify-evidence`,
+`baseline`, `shadow-check` e `shadow-report`. Os overrides precisam apontar
+para arquivos executáveis. O runner não procura esses binários via `PATH`.
 
 Cada PR do piloto deve ser distinto dos 20 PRs shadow e ter sido criado após
 `admittedAt`. A admissão só é válida depois da revisão humana e do outcome dos
@@ -135,8 +144,16 @@ Cada PR do piloto deve ser distinto dos 20 PRs shadow e ter sido criado após
 existente pode ser revalidado pelo `shadow-check`, que o trata como substituição
 do registro anterior e preserva a mesma vaga. Depois, o maintainer atualiza essa
 entrada no ledger JSON; o comando não altera o arquivo. Um PR da amostra shadow
-não pode ser reutilizado no piloto. O processo nunca retoma um piloto pausado
-por defeito, rollback ou bypass.
+não pode ser reutilizado no piloto.
+
+O primeiro `escaped-defect`, `rollback` ou `bypass` pausa o piloto. O registro
+adverso conserva seu tipo, referência de auditoria e instante. A camada
+determinística responsável deve ser revisada com referências auditáveis; as
+decisões são cronológicas e append-only. Uma decisão `remain-paused` mantém a
+pausa. Uma revisão posterior pode registrar `resume` sem apagar as decisões
+anteriores; só a decisão mais recente de `resume` libera novas avaliações.
+Enquanto a revisão estiver pendente ou a última decisão mantiver a pausa, o
+`shadow-check` continua bloqueando o piloto.
 
 ## Limites e promoção
 

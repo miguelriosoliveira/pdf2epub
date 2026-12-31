@@ -72,6 +72,7 @@ function humanReference(
 		requirementsCriticalMisses: 0,
 		standardsCriticalMisses: 0,
 		scopeConfirmed: true,
+		securityOrSecrecyImpact: false,
 		decision: 'approve',
 		firstDecisionAt: '2026-12-31T10:05:00.000Z',
 		reviewedAt: '2026-12-31T10:06:00.000Z',
@@ -149,6 +150,20 @@ function pilotRecord(
 		outcome: { status: 'clean', auditRef: null, recordedAt: '2026-12-31T10:16:00.000Z' },
 		...options,
 	});
+}
+
+function layerReviewEntry(
+	decision: 'resume' | 'remain-paused',
+	reviewRef: string,
+	reviewedAt: string,
+) {
+	return {
+		layer: 'shadow-evaluator' as const,
+		reviewerId: 'maintainer',
+		reviewRef,
+		reviewedAt,
+		decision,
+	};
 }
 
 function currentState(record: ShadowReviewRecord) {
@@ -367,6 +382,18 @@ describe('agent shadow review', () => {
 		);
 		expect(evaluateShadowReview(oldPullRequest, currentState(oldPullRequest)).blockers).toContain(
 			'PR was created before prospective shadow review started',
+		);
+	});
+
+	it('blocks a shadow review when the human reports security or secrecy impact', () => {
+		const record = reviewRecord(107);
+		const impactRecord = {
+			...record,
+			humanReference: { ...record.humanReference, securityOrSecrecyImpact: true },
+		} as unknown as ShadowReviewRecord;
+
+		expect(evaluateShadowReview(impactRecord, currentState(record)).blockers).toContain(
+			'human reference reported security or secrecy impact',
 		);
 	});
 
@@ -618,15 +645,209 @@ describe('agent shadow review', () => {
 			const adverse = [
 				...ready,
 				pilotRecord(21, {
-					outcome: { status, auditRef: 'issue-901', recordedAt: '2026-12-31T10:16:00.000Z' },
+					outcome: {
+						status,
+						auditRef: 'issue-901',
+						recordedAt: '2026-12-31T10:16:00.000Z',
+						deterministicReview: { status: 'pending' },
+					},
 				}),
 			];
 			const result = report(adverse);
 
 			expect(result.pilot.status).toBe('paused');
 			expect(result.pilot.ready).toBe(false);
-			expect(result.pilot.pauseReasons).toContain(`pilot ${status} recorded for PR #21`);
+			expect(result.pilot.pauseReasons).toContain(
+				`pilot ${status} for PR #21 is awaiting deterministic-layer review`,
+			);
 		}
+	});
+
+	it('requires responsible-layer review and an explicit resume decision after a pilot incident', () => {
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const incidentAt = '2026-12-31T10:16:00.000Z';
+		const incidentOutcome = {
+			status: 'escaped-defect' as const,
+			auditRef: 'event-902',
+			recordedAt: incidentAt,
+			deterministicReview: { status: 'pending' as const },
+		};
+		const evaluateIncident = (outcome: unknown) => {
+			const record = pilotRecord(21, {
+				outcome: outcome as ShadowReviewRecord['outcome'],
+			});
+			const records = [...shadow, record];
+			const states = currentPRStates(records).map(state =>
+				state.pullRequest === 21
+					? { ...state, status: 'merged' as const, mergedAt: incidentAt }
+					: state,
+			);
+			return report(records, STABLE_EVALUATION, STABLE_EVALUATION.caseCatalogSha256, states);
+		};
+		const paused = evaluateIncident(incidentOutcome);
+		const resumed = evaluateIncident({
+			...incidentOutcome,
+			deterministicReview: {
+				status: 'completed',
+				reviews: [layerReviewEntry('resume', 'pr-903', '2026-12-31T10:20:00.000Z')],
+			},
+		});
+		const remainsPaused = evaluateIncident({
+			...incidentOutcome,
+			deterministicReview: {
+				status: 'completed',
+				reviews: [layerReviewEntry('remain-paused', 'pr-903', '2026-12-31T10:20:00.000Z')],
+			},
+		});
+
+		expect(paused.pilot.status).toBe('paused');
+		expect(paused.pilot.pauseReasons).toContain(
+			'pilot escaped-defect for PR #21 is awaiting deterministic-layer review',
+		);
+		expect(resumed.pilot.status).toBe('active');
+		expect(resumed.pilot.pauseReasons).toEqual([]);
+		expect(remainsPaused.pilot.status).toBe('paused');
+		expect(remainsPaused.pilot.pauseReasons).toContain(
+			'pilot escaped-defect for PR #21 remains paused after deterministic-layer review',
+		);
+	});
+
+	it('allows a paused pilot to resume only when its incident review is recorded', () => {
+		const tempDirectory = mkdtempSync(resolve(tmpdir(), 'shadow-pilot-resume-'));
+		const recordsPath = resolve(tempDirectory, 'records.json');
+		const evidencePath = resolve(tempDirectory, 'evaluation.json');
+		const shadow = Array.from({ length: 20 }, (_, index) => reviewRecord(index + 1));
+		const incidentAt = '2026-12-31T10:16:00.000Z';
+		const remainPausedIncident = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				auditRef: 'event-902',
+				recordedAt: incidentAt,
+				deterministicReview: {
+					status: 'completed',
+					reviews: [layerReviewEntry('remain-paused', 'pr-903', '2026-12-31T10:20:00.000Z')],
+				},
+			},
+		});
+		const resumedIncident = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				auditRef: 'event-902',
+				recordedAt: incidentAt,
+				deterministicReview: {
+					status: 'completed',
+					reviews: [
+						layerReviewEntry('remain-paused', 'pr-903', '2026-12-31T10:20:00.000Z'),
+						layerReviewEntry('resume', 'pr-904', '2026-12-31T10:25:00.000Z'),
+					],
+				},
+			},
+		});
+		const knownRecords = [...shadow, remainPausedIncident];
+		const statesByPullRequest = new Map(
+			currentPRStates(knownRecords).map(state =>
+				state.pullRequest === 21
+					? [state.pullRequest, { ...state, status: 'merged' as const, mergedAt: incidentAt }]
+					: [state.pullRequest, state],
+			),
+		);
+		const dependencies = {
+			fetchCurrentGitHubPRStates: (
+				_repository: string,
+				requestedRecords: readonly Pick<ShadowReviewRecord, 'pullRequest'>[],
+			) =>
+				[...new Set(requestedRecords.map(({ pullRequest }) => pullRequest))].flatMap(
+					pullRequest => {
+						const state = statesByPullRequest.get(pullRequest);
+						return state ? [state] : [];
+					},
+				),
+			evaluationCatalogShaForRef: () => STABLE_EVALUATION.caseCatalogSha256,
+		};
+		const current = { policy: POLICY, state: { policySha256: POLICY_SHA } };
+		const options = {
+			repository: 'miguelriosoliveira/pdf2epub',
+			head: 'HEAD',
+			records: recordsPath,
+			evaluationEvidence: evidencePath,
+		};
+		try {
+			writeFileSync(recordsPath, JSON.stringify([...shadow, remainPausedIncident]));
+			writeFileSync(evidencePath, JSON.stringify(STABLE_EVALUATION));
+
+			const result = evaluatePilotShadowCheck(options, resumedIncident, current, dependencies);
+
+			expect(result.blockers).toEqual([]);
+			expect(result.report?.pilot.status).toBe('active');
+		} finally {
+			rmSync(tempDirectory, { recursive: true, force: true });
+		}
+	});
+
+	it('does not allow a pilot update to erase an adverse outcome', () => {
+		const incident = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				auditRef: 'event-902',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: { status: 'pending' },
+			},
+		});
+		const erased = pilotRecord(21, {
+			outcome: { status: 'clean', auditRef: null, recordedAt: '2026-12-31T10:16:00.000Z' },
+		});
+
+		expect(upsertPilotRecord([incident], erased).blockers).toContain(
+			'pilot PR #21 cannot replace an adverse outcome or its audit reference',
+		);
+	});
+
+	it('keeps completed deterministic-layer review entries append-only and chronological', () => {
+		const incident = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				auditRef: 'event-902',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: {
+					status: 'completed',
+					reviews: [layerReviewEntry('remain-paused', 'pr-903', '2026-12-31T10:20:00.000Z')],
+				},
+			},
+		});
+		const rewrittenReview = pilotRecord(21, {
+			outcome: {
+				status: 'escaped-defect',
+				auditRef: 'event-902',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: {
+					status: 'completed',
+					reviews: [layerReviewEntry('resume', 'pr-904', '2026-12-31T10:25:00.000Z')],
+				},
+			},
+		});
+		const reviewBeforeIncident = pilotRecord(22, {
+			outcome: {
+				status: 'escaped-defect',
+				auditRef: 'event-905',
+				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: {
+					status: 'completed',
+					reviews: [
+						{
+							...layerReviewEntry('resume', 'pr-906', '2026-12-31T10:15:00.000Z'),
+							layer: 'runner',
+						},
+					],
+				},
+			},
+		});
+
+		expect(upsertPilotRecord([incident], rewrittenReview).blockers).toContain(
+			'pilot PR #21 cannot replace its deterministic-layer review history',
+		);
+		expect(() => parseShadowReviewRecord(reviewBeforeIncident)).toThrow(
+			'deterministic-layer reviews must follow the adverse outcome and each other',
+		);
 	});
 
 	it('keeps an open pilot active and blocks it after the tenth PR', () => {
@@ -746,6 +967,7 @@ describe('agent shadow review', () => {
 				status: 'escaped-defect',
 				auditRef: 'event-902',
 				recordedAt: '2026-12-31T10:16:00.000Z',
+				deterministicReview: { status: 'pending' },
 			},
 		});
 		const wrongAdverseState = report(
