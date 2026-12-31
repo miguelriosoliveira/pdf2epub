@@ -166,9 +166,11 @@ medidas e nunca apresenta custo desconhecido como zero.
 
 Na amostra prospectiva de shadow review, uma decisão desse Environment conta
 como decisão humana. Como a API de aprovações não inclui o instante da decisão,
-`docs/agent-shadow-review.md` define o evento `deployed` do GitHub Actions,
-correlacionado ao run aprovado, como aproximação. Sem correlação verificável, a
-avaliação fica bloqueada.
+`docs/agent-shadow-review.md` usa apenas o início do run como limite inferior:
+um parecer de PR só conta se for comprovadamente anterior a todos os runs com
+decisão de Environment. Se essa ordem não puder ser provada, a cronologia fica
+desconhecida e a avaliação é bloqueada. O evento `deployed` não comprova quando
+a aprovação ocorreu.
 
 O repositório requer instalação por GitHub API:
 

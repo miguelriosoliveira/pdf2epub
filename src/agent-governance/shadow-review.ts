@@ -559,7 +559,7 @@ function getCurrentGitHubStateBlocker(
 	currentState: ShadowReviewCurrentPRState,
 ): string | undefined {
 	if (currentState.environmentDecisionTimestampUnknown === true) {
-		return `Environment decision timestamp proxy is unavailable for PR #${record.pullRequest}`;
+		return `Environment decision chronology cannot be proven for PR #${record.pullRequest}`;
 	}
 	if (!sameTimestamp(currentState.createdAt, record.createdAt)) {
 		return `PR creation time changed for PR #${record.pullRequest}`;
