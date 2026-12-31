@@ -469,6 +469,11 @@ export function upsertPilotRecord(
 	}
 	const isRevalidation = priorMatches.length === 1;
 	const prior = priorMatches[0];
+	let recordForAdmissionCheck = candidate;
+	if (prior && prior.admittedAt !== candidate.admittedAt) {
+		blockers.push(`pilot PR #${candidate.pullRequest} cannot change its admission time`);
+		recordForAdmissionCheck = { ...candidate, admittedAt: prior.admittedAt };
+	}
 	if (prior && isAdverseOutcome(prior.outcome)) {
 		if (
 			!isAdverseOutcome(candidate.outcome) ||
@@ -501,7 +506,7 @@ export function upsertPilotRecord(
 			...records.filter(
 				record => !(record.phase === 'pilot' && record.pullRequest === candidate.pullRequest),
 			),
-			candidate,
+			recordForAdmissionCheck,
 		],
 		isRevalidation,
 		blockers,
