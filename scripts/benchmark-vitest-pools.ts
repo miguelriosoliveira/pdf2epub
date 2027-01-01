@@ -174,8 +174,10 @@ interface Run {
 		baselineBytes: number | null;
 		peakDeltaBytes: number | null;
 		sampleCount: number;
+		currentSamplesBytes: number[];
 	} | null;
 	cpuUsageMicros: number | null;
+	cpuUsageMicrosSamples: number[];
 	stdoutFile: string;
 	stderrFile: string;
 	testResultsFile: string;
@@ -238,16 +240,17 @@ async function runVitest(
 	const start = performance.now();
 	const baselineBytes = cgroup?.memoryCurrent() ?? null;
 	let peakBytes = baselineBytes;
-	let samples = baselineBytes === null ? 0 : 1;
+	const currentSamplesBytes = baselineBytes === null ? [] : [baselineBytes];
 	const sample = () => {
 		const bytes = cgroup?.memoryCurrent() ?? null;
 		if (bytes !== null) {
 			peakBytes = Math.max(peakBytes ?? bytes, bytes);
-			samples += 1;
+			currentSamplesBytes.push(bytes);
 		}
 	};
 	const timer = setInterval(sample, memorySampleIntervalMs);
 	const cpuStart = cgroup?.cpuUsageMicros() ?? null;
+	const cpuUsageMicrosSamples = cpuStart === null ? [] : [cpuStart];
 	const stdout: Buffer[] = [];
 	const stderr: Buffer[] = [];
 	let exitCode: number | null = null;
@@ -289,6 +292,7 @@ async function runVitest(
 			.join('; ');
 	}
 	const cpuEnd = cgroup?.cpuUsageMicros() ?? null;
+	if (cpuEnd !== null) cpuUsageMicrosSamples.push(cpuEnd);
 	const run: Run = {
 		index: index + 1,
 		pair: Math.floor(index / 2) + 1,
@@ -308,8 +312,10 @@ async function runVitest(
 							baselineBytes === null || peakBytes === null
 								? null
 								: Math.max(0, peakBytes - baselineBytes),
-						sampleCount: samples,
+						sampleCount: currentSamplesBytes.length,
+						currentSamplesBytes,
 					},
+		cpuUsageMicrosSamples,
 		cpuUsageMicros: cpuStart === null || cpuEnd === null ? null : Math.max(0, cpuEnd - cpuStart),
 		stdoutFile: `${name}/stdout.log`,
 		stderrFile: `${name}/stderr.log`,
@@ -513,7 +519,10 @@ function cgroupMemoryComplete(runs: Run[], cgroup: Cgroup | null): boolean {
 		runs.length === POOL_ORDER.length &&
 		runs.every(
 			run =>
-				run.memory !== null && run.memory.peakDeltaBytes !== null && run.memory.sampleCount >= 3,
+				run.memory !== null &&
+				run.memory.peakDeltaBytes !== null &&
+				run.memory.sampleCount >= 3 &&
+				run.memory.currentSamplesBytes.length === run.memory.sampleCount,
 		)
 	);
 }
@@ -522,7 +531,7 @@ function cgroupCpuComplete(runs: Run[], cgroup: Cgroup | null): boolean {
 	return (
 		cgroup !== null &&
 		runs.length === POOL_ORDER.length &&
-		runs.every(run => run.cpuUsageMicros !== null)
+		runs.every(run => run.cpuUsageMicros !== null && run.cpuUsageMicrosSamples.length >= 2)
 	);
 }
 
