@@ -29,6 +29,8 @@ export const BENCHMARK_HARNESS_EXCLUDES = [
 	'test/agent-governance/vitest-pool-benchmark.test.ts',
 	'test/agent-governance/vitest-pool-benchmark-cgroup.test.ts',
 ] as const;
+const UNIFIED_CGROUP_CONTROLLER = /^0:{2}/u;
+const SYSTEM_GIT_EXECUTABLE = '/usr/bin/git';
 
 export function parseArgs(args: string[]) {
 	let outputDir: string | undefined;
@@ -52,7 +54,7 @@ export function parseCgroupPath(contents: string): string | null {
 	return (
 		contents
 			.split(/\r?\n/u)
-			.find(line => line.startsWith('0::'))
+			.find(line => UNIFIED_CGROUP_CONTROLLER.test(line))
 			?.slice(3) ?? null
 	);
 }
@@ -124,6 +126,12 @@ interface Cgroup {
 interface BenchmarkDependencies {
 	createCgroup?: () => Cgroup | null;
 	memorySampleIntervalMs?: number;
+	vitestCommand?: VitestCommand;
+}
+
+interface VitestCommand {
+	executable: string;
+	prefixArgs: string[];
 }
 
 function fileContents(path: string): string | null {
@@ -174,7 +182,7 @@ interface Run {
 	coverageDirectory: string;
 }
 
-async function jsonFile(path: string): Promise<unknown | null> {
+async function jsonFile(path: string): Promise<unknown> {
 	try {
 		return JSON.parse(await readFile(path, 'utf8')) as unknown;
 	} catch {
@@ -201,19 +209,18 @@ async function saveReport(path: string, value: unknown): Promise<void> {
 async function runVitest(
 	index: number,
 	pool: Pool,
+	root: string,
 	outputDir: string,
 	cgroup: Cgroup | null,
 	memorySampleIntervalMs: number,
+	vitestCommand: VitestCommand,
 ) {
-	const root = resolve(import.meta.dirname, '..');
 	const name = `run-${String(index + 1).padStart(2, '0')}-${pool}`;
 	const runDir = join(outputDir, name);
 	const coverageDir = join(runDir, 'coverage');
 	const resultPath = join(runDir, 'test-results.json');
 	await mkdir(runDir);
 	const args = [
-		'exec',
-		'vitest',
 		'run',
 		'--coverage',
 		'--coverage.reporter=lcov',
@@ -246,7 +253,7 @@ async function runVitest(
 	let exitCode: number | null = null;
 	let error: string | null = null;
 	try {
-		const child = spawn('pnpm', args, {
+		const child = spawn(vitestCommand.executable, [...vitestCommand.prefixArgs, ...args], {
 			cwd: root,
 			env: { ...process.env, CI: 'true' },
 			stdio: ['ignore', 'pipe', 'pipe'],
@@ -370,6 +377,189 @@ function summarize(runs: Run[]) {
 	};
 }
 
+interface BenchmarkReport {
+	version: number;
+	status: string;
+	metadata: Record<string, unknown>;
+	runs: Run[];
+	[key: string]: unknown;
+}
+
+function createMetadata(
+	root: string,
+	cgroup: Cgroup | null,
+	startedAt: string,
+	memorySampleIntervalMs: number,
+	vitestCommand: VitestCommand,
+) {
+	return {
+		startedAt,
+		headSha: execFileSync(SYSTEM_GIT_EXECUTABLE, ['rev-parse', 'HEAD'], {
+			cwd: root,
+			encoding: 'utf8',
+		}).trim(),
+		branch: process.env.GITHUB_REF_NAME ?? null,
+		runId: process.env.GITHUB_RUN_ID ?? null,
+		runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
+		nodeVersion: process.version,
+		vitestVersion: execFileSync(
+			vitestCommand.executable,
+			[...vitestCommand.prefixArgs, '--version'],
+			{ cwd: root, encoding: 'utf8' },
+		).trim(),
+		platform: process.platform,
+		architecture: process.arch,
+		runnerOs: process.env.RUNNER_OS ?? null,
+		runnerImage: process.env.ImageOS ?? null,
+		runnerImageVersion: process.env.ImageVersion ?? null,
+		availableParallelism: availableParallelism(),
+		cpuModel: cpus()[0]?.model ?? null,
+		hostMemoryBytes: totalmem(),
+		workingTreeClean:
+			execFileSync(SYSTEM_GIT_EXECUTABLE, ['status', '--porcelain'], {
+				cwd: root,
+				encoding: 'utf8',
+			}).trim() === '',
+		cgroup: cgroup
+			? { path: cgroup.path, memoryLimitBytes: cgroup.memoryLimitBytes, cpuMax: cgroup.cpuMax }
+			: null,
+		method: {
+			runsPerPool: PAIR_COUNT,
+			order: POOL_ORDER,
+			isolate: true,
+			shuffle: true,
+			seed: 1000,
+			memorySampleIntervalMs,
+			excludedHarnessTests: BENCHMARK_HARNESS_EXCLUDES,
+		},
+		limitations: [
+			'Cgroup CPU and memory values cover the runner cgroup, not only the Vitest process tree.',
+			'Memory.current is sampled at the recorded interval and can miss shorter peaks.',
+			'GitHub Actions cost is not measured; no billing account or invoice was queried.',
+		],
+	};
+}
+
+async function createInitialReport(
+	root: string,
+	outputDir: string,
+	cgroup: Cgroup | null,
+	startedAt: string,
+	memorySampleIntervalMs: number,
+	vitestCommand: VitestCommand,
+): Promise<BenchmarkReport> {
+	const report: BenchmarkReport = {
+		version: 1,
+		status: 'running',
+		metadata: createMetadata(root, cgroup, startedAt, memorySampleIntervalMs, vitestCommand),
+		runs: [],
+	};
+	await mkdir(outputDir);
+	await saveReport(join(outputDir, 'benchmark.json'), report);
+	return report;
+}
+
+async function runScheduledBenchmarks(
+	options: ReturnType<typeof parseArgs>,
+	report: BenchmarkReport,
+	root: string,
+	outputDir: string,
+	cgroup: Cgroup | null,
+	memorySampleIntervalMs: number,
+	vitestCommand: VitestCommand,
+): Promise<string | null> {
+	if (options.requireCgroup && cgroup === null) {
+		return 'Required Linux cgroup v2 memory.current is unavailable.';
+	}
+	for (let index = 0; index < POOL_ORDER.length; index += 1) {
+		const pool = POOL_ORDER[index];
+		if (pool === undefined) continue;
+		report.runs.push(
+			await runVitest(index, pool, root, outputDir, cgroup, memorySampleIntervalMs, vitestCommand),
+		);
+		await saveReport(join(outputDir, 'benchmark.json'), report);
+	}
+	return null;
+}
+
+function allRunsPassed(runs: Run[]): boolean {
+	return (
+		runs.length === POOL_ORDER.length &&
+		runs.every(run => run.exitCode === 0 && run.tests?.success === true && run.tests.failed === 0)
+	);
+}
+
+function testCountsConsistent(runs: Run[]): boolean {
+	const expected = runs.find(run => run.tests !== null)?.tests;
+	return (
+		expected !== undefined &&
+		expected !== null &&
+		runs.length === POOL_ORDER.length &&
+		runs.every(run => JSON.stringify(run.tests) === JSON.stringify(expected))
+	);
+}
+
+function coverageHashesConsistent(runs: Run[]): boolean {
+	return (
+		runs.length === POOL_ORDER.length &&
+		runs.every(run => run.lcovSha256 !== null) &&
+		new Set(runs.map(run => run.lcovSha256)).size === 1
+	);
+}
+
+function cgroupMemoryComplete(runs: Run[], cgroup: Cgroup | null): boolean {
+	return (
+		cgroup !== null &&
+		runs.length === POOL_ORDER.length &&
+		runs.every(
+			run =>
+				run.memory !== null && run.memory.peakDeltaBytes !== null && run.memory.sampleCount >= 3,
+		)
+	);
+}
+
+function cgroupCpuComplete(runs: Run[], cgroup: Cgroup | null): boolean {
+	return (
+		cgroup !== null &&
+		runs.length === POOL_ORDER.length &&
+		runs.every(run => run.cpuUsageMicros !== null)
+	);
+}
+
+function evaluateRuns(runs: Run[], cgroup: Cgroup | null) {
+	const checks = {
+		allRunsPassed: allRunsPassed(runs),
+		testCountsConsistent: testCountsConsistent(runs),
+		coverageHashesIdentical: coverageHashesConsistent(runs),
+		cgroupMemoryComplete: cgroupMemoryComplete(runs, cgroup),
+		cgroupCpuComplete: cgroupCpuComplete(runs, cgroup),
+	};
+	return { checks, valid: Object.values(checks).every(Boolean) };
+}
+
+async function finalizeReport(
+	report: BenchmarkReport,
+	outputDir: string,
+	failureReason: string | null,
+	cgroup: Cgroup | null,
+): Promise<number> {
+	const evaluation = evaluateRuns(report.runs, cgroup);
+	const valid = failureReason === null && evaluation.valid;
+	Object.assign(report, {
+		status: valid ? 'complete' : 'invalid',
+		completedAt: new Date().toISOString(),
+		failureReason,
+		checks: evaluation.checks,
+		summary: summarize(report.runs),
+	});
+	const reportPath = join(outputDir, 'benchmark.json');
+	await saveReport(reportPath, report);
+	process.stdout.write(
+		`${JSON.stringify({ status: report.status, reportPath, checks: evaluation.checks, summary: report.summary })}\n`,
+	);
+	return valid ? 0 : 1;
+}
+
 export async function main(
 	args: string[],
 	dependencies: BenchmarkDependencies = {},
@@ -392,129 +582,35 @@ export async function main(
 	);
 	const cgroup = dependencies.createCgroup ? dependencies.createCgroup() : createCgroup();
 	const startedAt = new Date().toISOString();
-	const reportPath = join(outputDir, 'benchmark.json');
-	const metadata = {
+	const vitestCommand = dependencies.vitestCommand ?? {
+		executable: process.execPath,
+		prefixArgs: [resolve(root, 'node_modules/vitest/vitest.mjs')],
+	};
+	const report = await createInitialReport(
+		root,
+		outputDir,
+		cgroup,
 		startedAt,
-		headSha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
-		branch: process.env.GITHUB_REF_NAME ?? null,
-		runId: process.env.GITHUB_RUN_ID ?? null,
-		runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
-		nodeVersion: process.version,
-		vitestVersion: execFileSync('pnpm', ['exec', 'vitest', '--version'], {
-			cwd: root,
-			encoding: 'utf8',
-		}).trim(),
-		platform: process.platform,
-		architecture: process.arch,
-		runnerOs: process.env.RUNNER_OS ?? null,
-		runnerImage: process.env.ImageOS ?? null,
-		runnerImageVersion: process.env.ImageVersion ?? null,
-		availableParallelism: availableParallelism(),
-		cpuModel: cpus()[0]?.model ?? null,
-		hostMemoryBytes: totalmem(),
-		workingTreeClean:
-			execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }).trim() === '',
-		cgroup: cgroup
-			? { path: cgroup.path, memoryLimitBytes: cgroup.memoryLimitBytes, cpuMax: cgroup.cpuMax }
-			: null,
-		method: {
-			runsPerPool: PAIR_COUNT,
-			order: POOL_ORDER,
-			isolate: true,
-			shuffle: true,
-			seed: 1000,
-			memorySampleIntervalMs,
-			excludedHarnessTests: BENCHMARK_HARNESS_EXCLUDES,
-		},
-		limitations: [
-			'Cgroup CPU and memory values cover the runner cgroup, not only the Vitest process tree.',
-			'Memory.current is sampled at the recorded interval and can miss shorter peaks.',
-			'GitHub Actions cost is not measured; no billing account or invoice was queried.',
-		],
-	};
-	await mkdir(outputDir);
-	const report: {
-		version: number;
-		status: string;
-		metadata: typeof metadata;
-		runs: Run[];
-		[key: string]: unknown;
-	} = {
-		version: 1,
-		status: 'running',
-		metadata,
-		runs: [],
-	};
-	await saveReport(reportPath, report);
-	let failureReason: string | null = null;
-	if (options.requireCgroup && cgroup === null) {
-		failureReason = 'Required Linux cgroup v2 memory.current is unavailable.';
-	} else {
-		for (let index = 0; index < POOL_ORDER.length; index += 1) {
-			const pool = POOL_ORDER[index];
-			if (!pool) continue;
-			report.runs.push(await runVitest(index, pool, outputDir, cgroup, memorySampleIntervalMs));
-			await saveReport(reportPath, report);
-		}
-	}
-	const runs = report.runs;
-	const firstTests = runs.find(run => run.tests)?.tests;
-	const allRunsPassed =
-		runs.length === POOL_ORDER.length &&
-		runs.every(run => run.exitCode === 0 && run.tests?.success === true && run.tests.failed === 0);
-	const testCountsConsistent =
-		Boolean(firstTests) &&
-		runs.length === POOL_ORDER.length &&
-		runs.every(run => JSON.stringify(run.tests) === JSON.stringify(firstTests));
-	const coverageConsistent =
-		runs.length === POOL_ORDER.length &&
-		runs.every(run => run.lcovSha256 !== null) &&
-		new Set(runs.map(run => run.lcovSha256)).size === 1;
-	const memoryComplete =
-		cgroup !== null &&
-		runs.length === POOL_ORDER.length &&
-		runs.every(
-			run =>
-				run.memory !== null && run.memory.peakDeltaBytes !== null && run.memory.sampleCount >= 3,
-		);
-	const cpuComplete =
-		cgroup !== null &&
-		runs.length === POOL_ORDER.length &&
-		runs.every(run => run.cpuUsageMicros !== null);
-	const valid =
-		failureReason === null &&
-		allRunsPassed &&
-		testCountsConsistent &&
-		coverageConsistent &&
-		memoryComplete &&
-		cpuComplete;
-	Object.assign(report, {
-		status: valid ? 'complete' : 'invalid',
-		completedAt: new Date().toISOString(),
-		failureReason,
-		checks: {
-			allRunsPassed,
-			testCountsConsistent,
-			coverageHashesIdentical: coverageConsistent,
-			cgroupMemoryComplete: memoryComplete,
-			cgroupCpuComplete: cpuComplete,
-		},
-		summary: summarize(runs),
-	});
-	await saveReport(reportPath, report);
-	process.stdout.write(
-		`${JSON.stringify({ status: report.status, reportPath, checks: report.checks, summary: report.summary })}\n`,
+		memorySampleIntervalMs,
+		vitestCommand,
 	);
-	return valid ? 0 : 1;
+	const failureReason = await runScheduledBenchmarks(
+		options,
+		report,
+		root,
+		outputDir,
+		cgroup,
+		memorySampleIntervalMs,
+		vitestCommand,
+	);
+	return finalizeReport(report, outputDir, failureReason, cgroup);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
-	main(process.argv.slice(2))
-		.then(code => {
-			process.exitCode = code;
-		})
-		.catch(error => {
-			process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
-			process.exitCode = 1;
-		});
+	try {
+		process.exitCode = await main(process.argv.slice(2));
+	} catch (error) {
+		process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
+		process.exitCode = 1;
+	}
 }

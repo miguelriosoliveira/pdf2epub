@@ -22,7 +22,7 @@ function expectHarnessExcluded(commands: string[][]) {
 	}
 }
 
-function writePnpmShim(binDir: string, delayMs = 0) {
+function writePnpmShim(binDir: string, delayMs = 0): string {
 	const pnpmPath = join(binDir, 'pnpm');
 	writeFileSync(
 		pnpmPath,
@@ -51,6 +51,7 @@ if (args.includes('vitest') && args.includes('--version')) {
 `,
 	);
 	chmodSync(pnpmPath, 0o755);
+	return pnpmPath;
 }
 
 function runCliBenchmark() {
@@ -61,6 +62,7 @@ function runCliBenchmark() {
 		const argsPath = join(tempRoot, 'vitest-args.jsonl');
 		const preloadPath = join(tempRoot, 'cgroup-preload.mjs');
 		mkdirSync(binDir, { recursive: true });
+		const pnpmPath = writePnpmShim(binDir, 110);
 		writeFileSync(
 			preloadPath,
 			`import fs from 'node:fs';
@@ -68,6 +70,9 @@ import { syncBuiltinESMExports } from 'node:module';
 let memoryRead = 0;
 let cpuRead = 0;
 const originalReadFileSync = fs.readFileSync.bind(fs);
+if (process.env.BENCHMARK_VITEST_EXECUTABLE) {
+	Object.defineProperty(process, 'execPath', { value: process.env.BENCHMARK_VITEST_EXECUTABLE });
+}
 fs.readFileSync = (path, ...args) => {
 	const file = String(path);
 	if (file === '/proc/self/cgroup') return '0::/benchmark\\n';
@@ -87,7 +92,6 @@ syncBuiltinESMExports();
 Object.defineProperty(process, 'platform', { value: 'linux' });
 `,
 		);
-		writePnpmShim(binDir, 110);
 		const result = spawnSync(
 			process.execPath,
 			['--import', preloadPath, scriptPath, '--output-dir', outputDir, '--require-cgroup'],
@@ -96,6 +100,7 @@ Object.defineProperty(process, 'platform', { value: 'linux' });
 				env: {
 					...process.env,
 					PATH: `${binDir}:${process.env.PATH ?? ''}`,
+					BENCHMARK_VITEST_EXECUTABLE: pnpmPath,
 					BENCHMARK_ARGS_FILE: argsPath,
 				},
 				encoding: 'utf8',
@@ -128,13 +133,14 @@ it('exercises the full benchmark pipeline with injected cgroup telemetry', async
 	const originalArgsPath = process.env.BENCHMARK_ARGS_FILE;
 	let cpuRead = 0;
 	mkdirSync(binDir, { recursive: true });
-	writePnpmShim(binDir);
+	const pnpmPath = writePnpmShim(binDir);
 	process.env.PATH = `${binDir}:${originalPath ?? ''}`;
 	process.env.BENCHMARK_ARGS_FILE = argsPath;
 	try {
 		const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
 			createCgroup: () => fakeCgroup(() => (cpuRead += 1000)),
 			memorySampleIntervalMs: 1,
+			vitestCommand: { executable: pnpmPath, prefixArgs: ['exec', 'vitest'] },
 		});
 		const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
 		expectHarnessExcluded(parseCommands(argsPath));
@@ -163,12 +169,13 @@ it('does not call the benchmark complete when cgroup CPU usage is unavailable', 
 	const outputDir = join(tempRoot, 'evidence');
 	const originalPath = process.env.PATH;
 	mkdirSync(binDir, { recursive: true });
-	writePnpmShim(binDir);
+	const pnpmPath = writePnpmShim(binDir);
 	process.env.PATH = `${binDir}:${originalPath ?? ''}`;
 	try {
 		const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
 			createCgroup: () => fakeCgroup(() => null),
 			memorySampleIntervalMs: 1,
+			vitestCommand: { executable: pnpmPath, prefixArgs: ['exec', 'vitest'] },
 		});
 		const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
 		expect(exitCode).toBe(1);
