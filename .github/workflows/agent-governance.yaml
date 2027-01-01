@@ -2,7 +2,7 @@ name: Agent governance
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, review_requested]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -17,7 +17,6 @@ jobs:
       head_sha: ${{ steps.classify.outputs.head_sha }}
       base_sha: ${{ steps.classify.outputs.base_sha }}
       policy_sha: ${{ steps.classify.outputs.policy_sha }}
-      has_current_head_decision: ${{ steps.review.outputs.has_current_head_decision }}
     steps:
       - name: Checkout trusted default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,35 +67,6 @@ jobs:
             --jq '.head.sha')"
           test "$current_head" = "${{ github.event.pull_request.head.sha }}"
 
-      - name: Confirm a human decision exists for the current head
-        id: review
-        if: github.event.action == 'review_requested'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          gh api --paginate --slurp \
-            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews?per_page=100" \
-            > agent-review-pages.json
-          node <<'NODE'
-          const fs = require('node:fs');
-          const reviewPages = JSON.parse(fs.readFileSync('agent-review-pages.json', 'utf8'));
-          if (!Array.isArray(reviewPages) || !reviewPages.every(Array.isArray)) {
-            throw new TypeError('Paginated GitHub review response must be an array of pages');
-          }
-          const reviews = reviewPages.flat();
-          const hasDecision = reviews.some(review =>
-            ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state) &&
-            review.user?.type === 'User' &&
-            review.commit_id === process.env.EXPECTED_HEAD_SHA &&
-            typeof review.submitted_at === 'string' && review.submitted_at.length > 0
-          );
-          fs.appendFileSync(
-            process.env.GITHUB_OUTPUT,
-            'has_current_head_decision=' + hasDecision + '\n',
-          );
-          NODE
-
       - name: Classify changed paths
         id: classify
         run: |
@@ -112,7 +82,7 @@ jobs:
 
   agent-governance:
     name: Agent governance
-    if: github.event.action == 'review_requested' && needs.classify_agent_risk.outputs.has_current_head_decision == 'true'
+    if: github.event.action == 'ready_for_review'
     needs: classify_agent_risk
     runs-on: ubuntu-latest
     environment:

@@ -40,28 +40,37 @@ pnpm agent:governance classify-paths --paths-file /caminho/files.txt
 ## CODEOWNERS
 
 `.github/CODEOWNERS` associa todos os paths — inclusive os futuros paths que
-ficam altos por default — a um responsável humano. O GitHub solicita essa
-revisão e o agente registra a decisão em sua evidência. Nesta Etapa 0, todo PR
-passa pelo Environment `agent-governance-review` e exige uma decisão do
-maintainer. A classificação por risco orienta o histórico e a etapa futura de
-shadow review; ela não concede bypass no controle atual.
+ficam altos por default — a um responsável humano. O GitHub pode solicitar uma
+review, mas o autor não pode aprovar o próprio PR. O ruleset não exige aprovação
+de PR (`required_approving_review_count: 0` e `require_code_owner_review: false`):
+a aprovação obrigatória é o deployment protegido no Environment
+`agent-governance-review`. Seu reviewer configurado é o maintainer, e
+`prevent_self_review: false` permite que ele aprove o deployment do próprio PR.
 
-O workflow confiável de governança usa `pull_request_target` para classificar
-mudanças. Depois de uma review decisória (`approved`, `changes_requested` ou
-dismiss), o maintainer deve re-solicitar a review para emitir `review_requested`
-e iniciar o Environment. O job só inicia se a API confirmar uma decisão humana
-para o head atual. O workflow faz checkout apenas da branch padrão e lê os
-arquivos alterados pela API do GitHub; não executa código, policy, lockfile ou
-scripts do PR. Assim, alterar o classificador, `agent-policy.yml` ou o próprio
-workflow na proposta não muda o gate que avalia a proposta.
+O workflow confiável usa `pull_request_target` para classificar mudanças. O
+maintainer mantém o PR como draft enquanto coleta os pareceres independentes e
+marca-o pronto (`ready_for_review`) depois; esse evento inicia o job protegido,
+que aguarda a aprovação manual do Environment. Depois da aprovação, o job
+confirma que head e base ainda correspondem aos SHAs classificados. Se houver
+nova mudança depois de marcar pronto, retorne o PR a draft e marque-o pronto de
+novo para solicitar a aprovação dos SHAs atuais. Não é necessária uma review
+decisória no GitHub antes do Environment. O workflow faz checkout apenas da
+branch padrão e lê os arquivos alterados pela API do GitHub; não executa código,
+policy, lockfile ou scripts do PR. Assim, alterar o classificador,
+`agent-policy.yml` ou o próprio workflow na proposta não muda o gate que avalia
+a proposta.
+
+PRs que já estavam prontos antes desta mudança — como o #86 — precisam ser
+convertidos para draft e novamente marcados como prontos depois que a correção
+chegar a `main`; isso emite `ready_for_review` para o workflow confiável atual.
 
 Não use `pull_request_review` para iniciar o Environment protegido: GitHub
 executa a definição desse workflow a partir do merge commit do PR. A policy
 Actions atual permite `pull_request_target` e `pull_request_review` somente
-para `.github/workflows/agent-governance.yaml`; o workflow usa apenas o primeiro.
-O relatório ainda consulta os dois tipos de run para preservar decisões de
-Environment feitas antes da migração; `pull_request_review` não inicia novos
-runs nem o Environment protegido.
+para `.github/workflows/agent-governance.yaml`; o workflow usa apenas
+`pull_request_target`. O relatório ainda consulta os dois tipos de run para
+preservar decisões de Environment feitas antes da migração;
+`pull_request_review` não inicia novos runs nem o Environment protegido.
 Para atualizar a regra por API, encontre a policy pelos detalhes do workflow
 (a listagem retorna resumos):
 
@@ -240,8 +249,9 @@ gerar seu próprio check confiável. Para essa única implantação:
    verdes;
 4. confirme que o workflow, a política, o ruleset versionado e o Environment
    estão presentes em `main`;
-5. abra um PR canário, aprove seu deployment protegido e confirme que o job
-   `Agent governance` executa a política de `main`;
+5. abra um PR canário como draft, colete os pareceres, marque-o pronto,
+   aprove o deployment protegido e confirme que o job `Agent governance`
+   executa a política de `main`;
 6. aplique novamente o `.github/agent-ruleset-main.json` completo e inspecione o
    resultado efetivo antes de permitir outros merges.
 
