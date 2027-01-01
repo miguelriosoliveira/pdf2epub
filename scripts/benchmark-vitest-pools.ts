@@ -1,0 +1,487 @@
+#!/usr/bin/env node
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { availableParallelism, cpus, tmpdir, totalmem } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
+export const POOL_ORDER = [
+	'forks',
+	'threads',
+	'threads',
+	'forks',
+	'forks',
+	'threads',
+	'threads',
+	'forks',
+	'forks',
+	'threads',
+] as const;
+export type Pool = (typeof POOL_ORDER)[number];
+
+export function parseArgs(args: string[]) {
+	let outputDir: string | undefined;
+	let requireCgroup = false;
+	let help = false;
+	for (let index = 0; index < args.length; index += 1) {
+		const argument = args[index];
+		if (argument === '--require-cgroup') requireCgroup = true;
+		else if (argument === '--help') help = true;
+		else if (argument === '--output-dir') {
+			const value = args[index + 1];
+			if (!value || value.startsWith('--')) throw new Error('--output-dir requires a path.');
+			outputDir = value;
+			index += 1;
+		} else throw new Error(`Unknown benchmark option: ${argument}`);
+	}
+	return { ...(outputDir === undefined ? {} : { outputDir }), requireCgroup, help };
+}
+
+export function parseCgroupPath(contents: string): string | null {
+	return (
+		contents
+			.split(/\r?\n/u)
+			.find(line => line.startsWith('0::'))
+			?.slice(3) ?? null
+	);
+}
+
+export function parseBytes(contents: string): number | null {
+	const value = contents.trim();
+	if (!/^\d+$/u.test(value)) return null;
+	const bytes = Number(value);
+	return Number.isSafeInteger(bytes) ? bytes : null;
+}
+
+export function parseCpuUsageMicros(contents: string): number | null {
+	const value = contents
+		.split(/\r?\n/u)
+		.find(line => line.startsWith('usage_usec '))
+		?.slice(11);
+	if (!value || !/^\d+$/u.test(value)) return null;
+	const usage = Number(value);
+	return Number.isSafeInteger(usage) ? usage : null;
+}
+
+export function parseTestResults(value: unknown) {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		throw new Error('Vitest JSON report must be an object.');
+	}
+	const report = value as Record<string, unknown>;
+	const count = (key: string) => {
+		const result = report[key];
+		if (typeof result !== 'number' || !Number.isSafeInteger(result) || result < 0) {
+			throw new Error(`Vitest JSON report has an invalid ${key} count.`);
+		}
+		return result;
+	};
+	const results = {
+		total: count('numTotalTests'),
+		passed: count('numPassedTests'),
+		failed: count('numFailedTests'),
+		pending: count('numPendingTests'),
+		todo: count('numTodoTests'),
+		success: report.success,
+	};
+	if (results.passed + results.failed + results.pending + results.todo !== results.total) {
+		throw new Error('Vitest JSON report test counts do not add up to the total.');
+	}
+	if (typeof results.success !== 'boolean')
+		throw new Error('Vitest JSON report has no success value.');
+	return results;
+}
+
+export function median(values: number[]): number | null {
+	if (values.length === 0 || values.some(value => !Number.isFinite(value))) return null;
+	const sorted = [...values].sort((a, b) => a - b);
+	const middle = Math.floor(sorted.length / 2);
+	const upper = sorted[middle];
+	if (upper === undefined) return null;
+	if (sorted.length % 2 !== 0) return upper;
+	const lower = sorted[middle - 1];
+	return lower === undefined ? null : (lower + upper) / 2;
+}
+
+interface Cgroup {
+	path: string;
+	memoryLimitBytes: number | null;
+	cpuMax: string | null;
+	memoryCurrent: () => number | null;
+	cpuUsageMicros: () => number | null;
+}
+
+function fileContents(path: string): string | null {
+	try {
+		return readFileSync(path, 'utf8');
+	} catch {
+		return null;
+	}
+}
+
+function createCgroup(): Cgroup | null {
+	if (process.platform !== 'linux') return null;
+	const cgroupPath = parseCgroupPath(fileContents('/proc/self/cgroup') ?? '');
+	if (cgroupPath === null) return null;
+	const root = '/sys/fs/cgroup';
+	const directory = resolve(root, `.${cgroupPath}`);
+	if (directory !== root && !directory.startsWith(`${root}${sep}`)) return null;
+	const memoryPath = join(directory, 'memory.current');
+	if (parseBytes(fileContents(memoryPath) ?? '') === null) return null;
+	return {
+		path: cgroupPath || '/',
+		memoryLimitBytes: parseBytes(fileContents(join(directory, 'memory.max')) ?? ''),
+		cpuMax: fileContents(join(directory, 'cpu.max'))?.trim() ?? null,
+		memoryCurrent: () => parseBytes(fileContents(memoryPath) ?? ''),
+		cpuUsageMicros: () => parseCpuUsageMicros(fileContents(join(directory, 'cpu.stat')) ?? ''),
+	};
+}
+
+interface Run {
+	index: number;
+	pair: number;
+	pool: Pool;
+	startedAt: string;
+	wallDurationMs: number;
+	exitCode: number | null;
+	error: string | null;
+	tests: ReturnType<typeof parseTestResults> | null;
+	lcovSha256: string | null;
+	memory: {
+		baselineBytes: number | null;
+		peakDeltaBytes: number | null;
+		sampleCount: number;
+	} | null;
+	cpuUsageMicros: number | null;
+	stdoutFile: string;
+	stderrFile: string;
+	testResultsFile: string;
+	coverageDirectory: string;
+}
+
+async function jsonFile(path: string): Promise<unknown | null> {
+	try {
+		return JSON.parse(await readFile(path, 'utf8')) as unknown;
+	} catch {
+		return null;
+	}
+}
+
+async function sha256(path: string): Promise<string | null> {
+	try {
+		return createHash('sha256')
+			.update(await readFile(path))
+			.digest('hex');
+	} catch {
+		return null;
+	}
+}
+
+async function saveReport(path: string, value: unknown): Promise<void> {
+	const temporaryPath = `${path}.tmp`;
+	await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+	await rename(temporaryPath, path);
+}
+
+async function runVitest(index: number, pool: Pool, outputDir: string, cgroup: Cgroup | null) {
+	const root = resolve(import.meta.dirname, '..');
+	const name = `run-${String(index + 1).padStart(2, '0')}-${pool}`;
+	const runDir = join(outputDir, name);
+	const coverageDir = join(runDir, 'coverage');
+	const resultPath = join(runDir, 'test-results.json');
+	await mkdir(runDir);
+	const args = [
+		'exec',
+		'vitest',
+		'run',
+		'--coverage',
+		'--coverage.reporter=lcov',
+		'--coverage.reporter=text-summary',
+		`--coverage.reportsDirectory=${coverageDir}`,
+		`--pool=${pool}`,
+		'--isolate',
+		'--sequence.shuffle',
+		'--sequence.seed=1000',
+		'--reporter=json',
+		`--outputFile=${resultPath}`,
+	];
+	const startedAt = new Date().toISOString();
+	const start = performance.now();
+	const baselineBytes = cgroup?.memoryCurrent() ?? null;
+	let peakBytes = baselineBytes;
+	let samples = baselineBytes === null ? 0 : 1;
+	const sample = () => {
+		const bytes = cgroup?.memoryCurrent() ?? null;
+		if (bytes !== null) {
+			peakBytes = Math.max(peakBytes ?? bytes, bytes);
+			samples += 1;
+		}
+	};
+	const timer = setInterval(sample, 100);
+	const cpuStart = cgroup?.cpuUsageMicros() ?? null;
+	const stdout: Buffer[] = [];
+	const stderr: Buffer[] = [];
+	let exitCode: number | null = null;
+	let error: string | null = null;
+	try {
+		const child = spawn('pnpm', args, {
+			cwd: root,
+			env: { ...process.env, CI: 'true' },
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+		child.stdout?.on('data', chunk => stdout.push(Buffer.from(chunk)));
+		child.stderr?.on('data', chunk => stderr.push(Buffer.from(chunk)));
+		await new Promise<void>(resolveClose => {
+			child.once('error', cause => {
+				error = cause.message;
+				resolveClose();
+			});
+			child.once('close', code => {
+				exitCode = code;
+				resolveClose();
+			});
+		});
+	} finally {
+		clearInterval(timer);
+		sample();
+	}
+	const wallDurationMs = Math.round((performance.now() - start) * 100) / 100;
+	await Promise.all([
+		writeFile(join(runDir, 'stdout.log'), Buffer.concat(stdout)),
+		writeFile(join(runDir, 'stderr.log'), Buffer.concat(stderr)),
+	]);
+	let tests: ReturnType<typeof parseTestResults> | null = null;
+	try {
+		const result = await jsonFile(resultPath);
+		if (result !== null) tests = parseTestResults(result);
+	} catch (cause) {
+		error = [error, cause instanceof Error ? cause.message : String(cause)]
+			.filter(Boolean)
+			.join('; ');
+	}
+	const cpuEnd = cgroup?.cpuUsageMicros() ?? null;
+	const run: Run = {
+		index: index + 1,
+		pair: Math.floor(index / 2) + 1,
+		pool,
+		startedAt,
+		wallDurationMs,
+		exitCode,
+		error,
+		tests,
+		lcovSha256: await sha256(join(coverageDir, 'lcov.info')),
+		memory:
+			cgroup === null
+				? null
+				: {
+						baselineBytes,
+						peakDeltaBytes:
+							baselineBytes === null || peakBytes === null
+								? null
+								: Math.max(0, peakBytes - baselineBytes),
+						sampleCount: samples,
+					},
+		cpuUsageMicros: cpuStart === null || cpuEnd === null ? null : Math.max(0, cpuEnd - cpuStart),
+		stdoutFile: `${name}/stdout.log`,
+		stderrFile: `${name}/stderr.log`,
+		testResultsFile: `${name}/test-results.json`,
+		coverageDirectory: `${name}/coverage`,
+	};
+	return run;
+}
+
+function summarize(runs: Run[]) {
+	const pools = {} as Record<
+		Pool,
+		{
+			count: number;
+			medianWallMs: number | null;
+			wallRangeMs: number[];
+			medianMemoryDeltaBytes: number | null;
+			medianCpuUsageMicros: number | null;
+			coverageHashes: string[];
+		}
+	>;
+	for (const pool of ['forks', 'threads'] as const) {
+		const samples = runs.filter(run => run.pool === pool);
+		const durations = samples.map(run => run.wallDurationMs);
+		pools[pool] = {
+			count: samples.length,
+			medianWallMs: median(durations),
+			wallRangeMs: durations.length ? [Math.min(...durations), Math.max(...durations)] : [],
+			medianMemoryDeltaBytes: median(
+				samples.flatMap(run =>
+					run.memory?.peakDeltaBytes === null || !run.memory ? [] : [run.memory.peakDeltaBytes],
+				),
+			),
+			medianCpuUsageMicros: median(
+				samples.flatMap(run => (run.cpuUsageMicros === null ? [] : [run.cpuUsageMicros])),
+			),
+			coverageHashes: [
+				...new Set(samples.flatMap(run => (run.lcovSha256 ? [run.lcovSha256] : []))),
+			],
+		};
+	}
+	const pairedDifferences = Array.from({ length: 5 }, (_, index) => {
+		const pair = runs.filter(run => run.pair === index + 1);
+		const forks = pair.find(run => run.pool === 'forks');
+		const threads = pair.find(run => run.pool === 'threads');
+		return {
+			pair: index + 1,
+			order: pair.map(run => run.pool),
+			forksMinusThreadsWallMs:
+				forks && threads ? forks.wallDurationMs - threads.wallDurationMs : null,
+			forksMinusThreadsMemoryDeltaBytes:
+				forks?.memory?.peakDeltaBytes != null && threads?.memory?.peakDeltaBytes != null
+					? forks.memory.peakDeltaBytes - threads.memory.peakDeltaBytes
+					: null,
+		};
+	});
+	return {
+		pools,
+		pairedDifferences,
+		medianForksMinusThreadsWallMs: median(
+			pairedDifferences.flatMap(pair =>
+				pair.forksMinusThreadsWallMs === null ? [] : [pair.forksMinusThreadsWallMs],
+			),
+		),
+	};
+}
+
+async function main(args: string[]): Promise<number> {
+	const options = parseArgs(args);
+	if (options.help) {
+		process.stdout.write(
+			'Usage: benchmark-vitest-pools [--output-dir <path>] [--require-cgroup]\n',
+		);
+		return 0;
+	}
+	const root = resolve(import.meta.dirname, '..');
+	const outputDir = resolve(
+		options.outputDir ?? process.env.RUNNER_TEMP ?? tmpdir(),
+		options.outputDir ? '' : `vitest-pool-benchmark-${Date.now()}`,
+	);
+	const cgroup = createCgroup();
+	const startedAt = new Date().toISOString();
+	const reportPath = join(outputDir, 'benchmark.json');
+	const metadata = {
+		startedAt,
+		headSha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
+		branch: process.env.GITHUB_REF_NAME ?? null,
+		runId: process.env.GITHUB_RUN_ID ?? null,
+		runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
+		nodeVersion: process.version,
+		vitestVersion: execFileSync('pnpm', ['exec', 'vitest', '--version'], {
+			cwd: root,
+			encoding: 'utf8',
+		}).trim(),
+		platform: process.platform,
+		architecture: process.arch,
+		runnerOs: process.env.RUNNER_OS ?? null,
+		runnerImage: process.env.ImageOS ?? null,
+		runnerImageVersion: process.env.ImageVersion ?? null,
+		availableParallelism: availableParallelism(),
+		cpuModel: cpus()[0]?.model ?? null,
+		hostMemoryBytes: totalmem(),
+		workingTreeClean:
+			execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }).trim() === '',
+		cgroup: cgroup
+			? { path: cgroup.path, memoryLimitBytes: cgroup.memoryLimitBytes, cpuMax: cgroup.cpuMax }
+			: null,
+		method: {
+			runsPerPool: 5,
+			order: POOL_ORDER,
+			isolate: true,
+			shuffle: true,
+			seed: 1000,
+			memorySampleIntervalMs: 100,
+		},
+		limitations: [
+			'Cgroup CPU and memory values cover the runner cgroup, not only the Vitest process tree.',
+			'Memory.current is sampled every 100 ms and can miss shorter peaks.',
+			'GitHub Actions cost is not measured; no billing account or invoice was queried.',
+		],
+	};
+	await mkdir(outputDir);
+	const report: {
+		version: number;
+		status: string;
+		metadata: typeof metadata;
+		runs: Run[];
+		[key: string]: unknown;
+	} = {
+		version: 1,
+		status: 'running',
+		metadata,
+		runs: [],
+	};
+	await saveReport(reportPath, report);
+	let failureReason: string | null = null;
+	if (options.requireCgroup && cgroup === null) {
+		failureReason = 'Required Linux cgroup v2 memory.current is unavailable.';
+	} else {
+		for (let index = 0; index < POOL_ORDER.length; index += 1) {
+			const pool = POOL_ORDER[index];
+			if (!pool) continue;
+			report.runs.push(await runVitest(index, pool, outputDir, cgroup));
+			await saveReport(reportPath, report);
+		}
+	}
+	const runs = report.runs;
+	const firstTests = runs.find(run => run.tests)?.tests;
+	const allRunsPassed =
+		runs.length === POOL_ORDER.length &&
+		runs.every(run => run.exitCode === 0 && run.tests?.success === true && run.tests.failed === 0);
+	const testCountsConsistent =
+		Boolean(firstTests) &&
+		runs.length === POOL_ORDER.length &&
+		runs.every(run => JSON.stringify(run.tests) === JSON.stringify(firstTests));
+	const coverageConsistent =
+		runs.length === POOL_ORDER.length &&
+		runs.every(run => run.lcovSha256 !== null) &&
+		new Set(runs.map(run => run.lcovSha256)).size === 1;
+	const memoryComplete =
+		cgroup !== null &&
+		runs.length === POOL_ORDER.length &&
+		runs.every(
+			run =>
+				run.memory !== null && run.memory.peakDeltaBytes !== null && run.memory.sampleCount >= 3,
+		);
+	const valid =
+		failureReason === null &&
+		allRunsPassed &&
+		testCountsConsistent &&
+		coverageConsistent &&
+		memoryComplete;
+	Object.assign(report, {
+		status: valid ? 'complete' : 'invalid',
+		completedAt: new Date().toISOString(),
+		failureReason,
+		checks: {
+			allRunsPassed,
+			testCountsConsistent,
+			coverageHashesIdentical: coverageConsistent,
+			cgroupMemoryComplete: memoryComplete,
+		},
+		summary: summarize(runs),
+	});
+	await saveReport(reportPath, report);
+	process.stdout.write(
+		`${JSON.stringify({ status: report.status, reportPath, checks: report.checks, summary: report.summary })}\n`,
+	);
+	return valid ? 0 : 1;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+	main(process.argv.slice(2))
+		.then(code => {
+			process.exitCode = code;
+		})
+		.catch(error => {
+			process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
+			process.exitCode = 1;
+		});
+}

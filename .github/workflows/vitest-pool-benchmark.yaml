@@ -1,0 +1,56 @@
+name: Vitest pool benchmark
+
+on:
+  push:
+    branches:
+      - feat/66-vitest-pool-benchmark
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vitest-pool-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compare-pools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      HUSKY: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Compare isolated Vitest pools
+        run: >-
+          node ./scripts/benchmark-vitest-pools.ts
+          --output-dir "${RUNNER_TEMP}/vitest-pool-benchmark"
+          --require-cgroup
+
+      - name: Upload raw benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vitest-pool-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vitest-pool-benchmark/
+          if-no-files-found: warn
+          retention-days: 7

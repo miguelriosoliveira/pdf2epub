@@ -25,6 +25,7 @@
 		"verify:pdf2epub": "node ./scripts/verify-pdf2epub.ts",
 		"sonar:scan": "sonar-scanner-npm",
 		"eval:coverage": "node ./scripts/eval-coverage.ts",
+		"benchmark:vitest-pools": "node ./scripts/benchmark-vitest-pools.ts",
 		"agent:governance": "node ./scripts/agent-governance.ts",
 		"agent:telemetry": "node ./scripts/agent-telemetry.ts",
 		"eval:agents": "node ./scripts/agent-evals.ts",
