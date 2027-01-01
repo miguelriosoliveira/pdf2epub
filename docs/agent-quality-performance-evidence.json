@@ -171,7 +171,12 @@
 			},
 			"thresholdsPassed": true
 		},
-		"doctorSubcommandAvailable": false
+		"doctorSubcommandAvailable": true,
+		"doctorSubcommandVerification": {
+			"vitestVersion": "5.1.2",
+			"command": "node_modules/.bin/vitest doctor --help",
+			"output": "vitest/5.1.2; Usage: $ vitest doctor [...filters]"
+		}
 	},
 	"appleVisionIntegration": {
 		"command": "/usr/bin/time -l pnpm test:vision",

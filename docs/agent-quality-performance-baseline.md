@@ -161,8 +161,9 @@ A medição não calcula custo financeiro de Actions. Não trocar o pool padrão
 antes de revisar o artefato e confirmar que as coberturas coincidem.
 
 A instalação usa Vitest 5.1.2. A CLI local aceita `--no-isolate`,
-`--sequence.shuffle` e `--sequence.seed`; não tem o subcomando `vitest doctor`.
-O experimento usou flags diretas, sem alterar configuração. Consulte a
+`--sequence.shuffle` e `--sequence.seed`, e também inclui o subcomando
+`vitest doctor` (confirmado por `vitest doctor --help`). O experimento usou
+flags diretas, sem alterar configuração. Consulte a
 [configuração de isolamento](https://vitest.dev/config/isolate) e o
 [guia de desempenho do Vitest](https://vitest.dev/guide/improving-performance).
 
