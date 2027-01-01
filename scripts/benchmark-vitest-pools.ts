@@ -20,7 +20,10 @@ export const POOL_ORDER = [
 	'forks',
 	'forks',
 	'threads',
+	'threads',
+	'forks',
 ] as const;
+export const PAIR_COUNT = POOL_ORDER.length / 2;
 export type Pool = (typeof POOL_ORDER)[number];
 
 export function parseArgs(args: string[]) {
@@ -325,7 +328,7 @@ function summarize(runs: Run[]) {
 			],
 		};
 	}
-	const pairedDifferences = Array.from({ length: 5 }, (_, index) => {
+	const pairedDifferences = Array.from({ length: PAIR_COUNT }, (_, index) => {
 		const pair = runs.filter(run => run.pair === index + 1);
 		const forks = pair.find(run => run.pool === 'forks');
 		const threads = pair.find(run => run.pool === 'threads');
@@ -392,7 +395,7 @@ async function main(args: string[]): Promise<number> {
 			? { path: cgroup.path, memoryLimitBytes: cgroup.memoryLimitBytes, cpuMax: cgroup.cpuMax }
 			: null,
 		method: {
-			runsPerPool: 5,
+			runsPerPool: PAIR_COUNT,
 			order: POOL_ORDER,
 			isolate: true,
 			shuffle: true,
@@ -450,12 +453,17 @@ async function main(args: string[]): Promise<number> {
 			run =>
 				run.memory !== null && run.memory.peakDeltaBytes !== null && run.memory.sampleCount >= 3,
 		);
+	const cpuComplete =
+		cgroup !== null &&
+		runs.length === POOL_ORDER.length &&
+		runs.every(run => run.cpuUsageMicros !== null);
 	const valid =
 		failureReason === null &&
 		allRunsPassed &&
 		testCountsConsistent &&
 		coverageConsistent &&
-		memoryComplete;
+		memoryComplete &&
+		cpuComplete;
 	Object.assign(report, {
 		status: valid ? 'complete' : 'invalid',
 		completedAt: new Date().toISOString(),
@@ -465,6 +473,7 @@ async function main(args: string[]): Promise<number> {
 			testCountsConsistent,
 			coverageHashesIdentical: coverageConsistent,
 			cgroupMemoryComplete: memoryComplete,
+			cgroupCpuComplete: cpuComplete,
 		},
 		summary: summarize(runs),
 	});

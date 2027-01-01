@@ -134,18 +134,20 @@ Esse ganho não justifica a troca antes de a revisão avaliar o custo de memóri
 ### Medição comparativa no runner Ubuntu
 
 Em 2027-01-01 foi preparado `.github/workflows/vitest-pool-benchmark.yaml` para
-medir `forks` e `threads` no mesmo job `ubuntu-latest`. O runner executa cinco
+medir `forks` e `threads` no mesmo job `ubuntu-latest`. O runner executa seis
 pares em ordem contrabalançada, com isolamento, cobertura, shuffle e seed 1000
 iguais. Cada run guarda tempo externo, contagens de testes, resumo e digest das
 coberturas, `lcov.info`, logs e amostras de `memory.current` e `cpu.stat` do
-cgroup v2. O artefato fica disponível por sete dias.
+cgroup v2. O resultado só é completo quando memória e CPU foram medidas em
+todos os runs. O artefato fica disponível por sete dias.
 
 O workflow só dispara ao enviar a branch
 `feat/66-vitest-pool-benchmark` ou por `workflow_dispatch`. Este documento
 registra o método, ainda sem resultados Ubuntu: o histórico local de macOS não
 deve ser tratado como substituto. O script invalida a comparação se os testes
-falharem, as contagens variarem, os hashes de cobertura divergirem ou o cgroup
-exigido não estiver disponível.
+falharem, as contagens variarem, os hashes de cobertura divergirem, a
+telemetria de memória ou CPU ficar incompleta ou o cgroup exigido não estiver
+disponível.
 
 Limites para a leitura futura: a memória e CPU observadas pertencem ao cgroup do
 runner, incluem o baseline do job e podem incluir outros processos; a memória é

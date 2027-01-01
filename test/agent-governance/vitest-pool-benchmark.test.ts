@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import {
 	median,
+	PAIR_COUNT,
 	POOL_ORDER,
 	parseArgs,
 	parseBytes,
@@ -24,10 +25,18 @@ describe('Vitest pool benchmark', () => {
 		expect(() => parseArgs(['--unknown'])).toThrow('Unknown benchmark option');
 	});
 
-	it('runs five counterbalanced pairs and uploads evidence after failure', () => {
-		const pairs = Array.from({ length: 5 }, (_, index) =>
+	it('runs six counterbalanced pairs and uploads evidence after failure', () => {
+		const pairs = Array.from({ length: PAIR_COUNT }, (_, index) =>
 			POOL_ORDER.slice(index * 2, index * 2 + 2),
 		);
+		const firstPoolCounts = {
+			forks: pairs.filter(([first]) => first === 'forks').length,
+			threads: pairs.filter(([first]) => first === 'threads').length,
+		};
+		const secondPoolCounts = {
+			forks: pairs.filter(([, second]) => second === 'forks').length,
+			threads: pairs.filter(([, second]) => second === 'threads').length,
+		};
 		const workflow = parse(
 			readFileSync(
 				resolve(import.meta.dirname, '../../.github/workflows/vitest-pool-benchmark.yaml'),
@@ -38,14 +47,16 @@ describe('Vitest pool benchmark', () => {
 			jobs: Record<string, { 'runs-on': string; steps: Array<Record<string, unknown>> }>;
 		};
 
-		expect(POOL_ORDER.filter(pool => pool === 'forks')).toHaveLength(5);
-		expect(POOL_ORDER.filter(pool => pool === 'threads')).toHaveLength(5);
+		expect(POOL_ORDER.filter(pool => pool === 'forks')).toHaveLength(6);
+		expect(POOL_ORDER.filter(pool => pool === 'threads')).toHaveLength(6);
+		expect(firstPoolCounts).toEqual(secondPoolCounts);
 		expect(pairs.map(pair => pair.join('/'))).toEqual([
 			'forks/threads',
 			'threads/forks',
 			'forks/threads',
 			'threads/forks',
 			'forks/threads',
+			'threads/forks',
 		]);
 		expect(workflow.on.push.branches).toEqual(['feat/66-vitest-pool-benchmark']);
 		expect(workflow.on.workflow_dispatch).toBeNull();
