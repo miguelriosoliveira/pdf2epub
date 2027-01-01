@@ -3,9 +3,37 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
+import { main } from '../../scripts/benchmark-vitest-pools.ts';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const scriptPath = join(repoRoot, 'scripts/benchmark-vitest-pools.ts');
+
+function writePnpmShim(binDir: string) {
+	const pnpmPath = join(binDir, 'pnpm');
+	writeFileSync(
+		pnpmPath,
+		`#!/usr/bin/env node
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+const args = process.argv.slice(2);
+if (args.includes('vitest') && args.includes('--version')) {
+	process.stdout.write('vitest 5.1.2\\n');
+} else if (args.includes('--version')) {
+	process.stdout.write('pnpm 12.31.0\\n');
+} else {
+	const resultPath = args.find(arg => arg.startsWith('--outputFile='))?.slice('--outputFile='.length);
+	const coverageDir = args.find(arg => arg.startsWith('--coverage.reportsDirectory='))?.slice('--coverage.reportsDirectory='.length);
+	if (!resultPath || !coverageDir) process.exit(2);
+	await mkdir(dirname(resultPath), { recursive: true });
+	await mkdir(coverageDir, { recursive: true });
+	await writeFile(resultPath, JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true }));
+	await writeFile(join(coverageDir, 'lcov.info'), 'TN:\\nSF:src/example.ts\\nend_of_record\\n');
+	await new Promise(resolve => setTimeout(resolve, 250));
+}
+`,
+	);
+	chmodSync(pnpmPath, 0o755);
+}
 
 function runBenchmark(cpuStatsAvailable: boolean) {
 	const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-benchmark-'));
@@ -45,30 +73,7 @@ syncBuiltinESMExports();
 Object.defineProperty(process, 'platform', { value: 'linux' });
 `,
 		);
-		const pnpmPath = join(binDir, 'pnpm');
-		writeFileSync(
-			pnpmPath,
-			`#!/usr/bin/env node
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-const args = process.argv.slice(2);
-if (args.includes('vitest') && args.includes('--version')) {
-	process.stdout.write('vitest 5.1.2\\n');
-} else if (args.includes('--version')) {
-	process.stdout.write('pnpm 12.31.0\\n');
-} else {
-	const resultPath = args.find(arg => arg.startsWith('--outputFile='))?.slice('--outputFile='.length);
-	const coverageDir = args.find(arg => arg.startsWith('--coverage.reportsDirectory='))?.slice('--coverage.reportsDirectory='.length);
-	if (!resultPath || !coverageDir) process.exit(2);
-	await mkdir(dirname(resultPath), { recursive: true });
-	await mkdir(coverageDir, { recursive: true });
-	await writeFile(resultPath, JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true }));
-	await writeFile(join(coverageDir, 'lcov.info'), 'TN:\\nSF:src/example.ts\\nend_of_record\\n');
-	await new Promise(resolve => setTimeout(resolve, 250));
-}
-`,
-		);
-		chmodSync(pnpmPath, 0o755);
+		writePnpmShim(binDir);
 		const result = spawnSync(
 			process.execPath,
 			['--import', preloadPath, scriptPath, '--output-dir', outputDir, '--require-cgroup'],
@@ -85,6 +90,42 @@ if (args.includes('vitest') && args.includes('--version')) {
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
 }
+
+it('exercises the full benchmark pipeline with complete injected cgroup telemetry', async () => {
+	const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-in-process-'));
+	const binDir = join(tempRoot, 'bin');
+	const outputDir = join(tempRoot, 'evidence');
+	const originalPath = process.env.PATH;
+	mkdirSync(binDir, { recursive: true });
+	writePnpmShim(binDir);
+	process.env.PATH = `${binDir}:${originalPath ?? ''}`;
+	let memoryRead = 0;
+	let cpuRead = 0;
+	try {
+		const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
+			createCgroup: () => ({
+				path: '/benchmark',
+				memoryLimitBytes: null,
+				cpuMax: '100000 100000',
+				memoryCurrent: () => 1000 + memoryRead++,
+				cpuUsageMicros: () => (cpuRead += 1000),
+			}),
+		});
+		const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
+		expect(exitCode).toBe(0);
+		expect(report.runs).toHaveLength(12);
+		expect(report.summary.pools.forks.count).toBe(6);
+		expect(report.summary.pools.threads.count).toBe(6);
+		expect(report.summary.pools.forks.medianCpuUsageMicros).toBe(1000);
+		expect(report.checks.cgroupMemoryComplete).toBe(true);
+		expect(report.checks.cgroupCpuComplete).toBe(true);
+		expect(report.status).toBe('complete');
+	} finally {
+		if (originalPath === undefined) delete process.env.PATH;
+		else process.env.PATH = originalPath;
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+}, 20_000);
 
 it('reports a complete benchmark when cgroup CPU usage is available for every run', () => {
 	const { report, result } = runBenchmark(true);

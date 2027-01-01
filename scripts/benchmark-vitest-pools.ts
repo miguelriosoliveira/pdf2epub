@@ -117,6 +117,10 @@ interface Cgroup {
 	cpuUsageMicros: () => number | null;
 }
 
+interface BenchmarkDependencies {
+	createCgroup?: () => Cgroup | null;
+}
+
 function fileContents(path: string): string | null {
 	try {
 		return readFileSync(path, 'utf8');
@@ -354,7 +358,10 @@ function summarize(runs: Run[]) {
 	};
 }
 
-async function main(args: string[]): Promise<number> {
+export async function main(
+	args: string[],
+	dependencies: BenchmarkDependencies = {},
+): Promise<number> {
 	const options = parseArgs(args);
 	if (options.help) {
 		process.stdout.write(
@@ -367,7 +374,7 @@ async function main(args: string[]): Promise<number> {
 		options.outputDir ?? process.env.RUNNER_TEMP ?? tmpdir(),
 		options.outputDir ? '' : `vitest-pool-benchmark-${Date.now()}`,
 	);
-	const cgroup = createCgroup();
+	const cgroup = dependencies.createCgroup ? dependencies.createCgroup() : createCgroup();
 	const startedAt = new Date().toISOString();
 	const reportPath = join(outputDir, 'benchmark.json');
 	const metadata = {
