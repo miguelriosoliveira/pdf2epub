@@ -25,6 +25,10 @@ export const POOL_ORDER = [
 ] as const;
 export const PAIR_COUNT = POOL_ORDER.length / 2;
 export type Pool = (typeof POOL_ORDER)[number];
+export const BENCHMARK_HARNESS_EXCLUDES = [
+	'test/agent-governance/vitest-pool-benchmark.test.ts',
+	'test/agent-governance/vitest-pool-benchmark-cgroup.test.ts',
+] as const;
 
 export function parseArgs(args: string[]) {
 	let outputDir: string | undefined;
@@ -119,6 +123,7 @@ interface Cgroup {
 
 interface BenchmarkDependencies {
 	createCgroup?: () => Cgroup | null;
+	memorySampleIntervalMs?: number;
 }
 
 function fileContents(path: string): string | null {
@@ -193,7 +198,13 @@ async function saveReport(path: string, value: unknown): Promise<void> {
 	await rename(temporaryPath, path);
 }
 
-async function runVitest(index: number, pool: Pool, outputDir: string, cgroup: Cgroup | null) {
+async function runVitest(
+	index: number,
+	pool: Pool,
+	outputDir: string,
+	cgroup: Cgroup | null,
+	memorySampleIntervalMs: number,
+) {
 	const root = resolve(import.meta.dirname, '..');
 	const name = `run-${String(index + 1).padStart(2, '0')}-${pool}`;
 	const runDir = join(outputDir, name);
@@ -214,6 +225,7 @@ async function runVitest(index: number, pool: Pool, outputDir: string, cgroup: C
 		'--sequence.seed=1000',
 		'--reporter=json',
 		`--outputFile=${resultPath}`,
+		...BENCHMARK_HARNESS_EXCLUDES.map(test => `--exclude=${test}`),
 	];
 	const startedAt = new Date().toISOString();
 	const start = performance.now();
@@ -227,7 +239,7 @@ async function runVitest(index: number, pool: Pool, outputDir: string, cgroup: C
 			samples += 1;
 		}
 	};
-	const timer = setInterval(sample, 100);
+	const timer = setInterval(sample, memorySampleIntervalMs);
 	const cpuStart = cgroup?.cpuUsageMicros() ?? null;
 	const stdout: Buffer[] = [];
 	const stderr: Buffer[] = [];
@@ -363,6 +375,10 @@ export async function main(
 	dependencies: BenchmarkDependencies = {},
 ): Promise<number> {
 	const options = parseArgs(args);
+	const memorySampleIntervalMs = dependencies.memorySampleIntervalMs ?? 100;
+	if (!Number.isSafeInteger(memorySampleIntervalMs) || memorySampleIntervalMs <= 0) {
+		throw new Error('Memory sample interval must be a positive safe integer.');
+	}
 	if (options.help) {
 		process.stdout.write(
 			'Usage: benchmark-vitest-pools [--output-dir <path>] [--require-cgroup]\n',
@@ -407,11 +423,12 @@ export async function main(
 			isolate: true,
 			shuffle: true,
 			seed: 1000,
-			memorySampleIntervalMs: 100,
+			memorySampleIntervalMs,
+			excludedHarnessTests: BENCHMARK_HARNESS_EXCLUDES,
 		},
 		limitations: [
 			'Cgroup CPU and memory values cover the runner cgroup, not only the Vitest process tree.',
-			'Memory.current is sampled every 100 ms and can miss shorter peaks.',
+			'Memory.current is sampled at the recorded interval and can miss shorter peaks.',
 			'GitHub Actions cost is not measured; no billing account or invoice was queried.',
 		],
 	};
@@ -436,7 +453,7 @@ export async function main(
 		for (let index = 0; index < POOL_ORDER.length; index += 1) {
 			const pool = POOL_ORDER[index];
 			if (!pool) continue;
-			report.runs.push(await runVitest(index, pool, outputDir, cgroup));
+			report.runs.push(await runVitest(index, pool, outputDir, cgroup, memorySampleIntervalMs));
 			await saveReport(reportPath, report);
 		}
 	}

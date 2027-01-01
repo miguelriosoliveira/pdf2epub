@@ -3,16 +3,31 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { main } from '../../scripts/benchmark-vitest-pools.ts';
+import { BENCHMARK_HARNESS_EXCLUDES, main } from '../../scripts/benchmark-vitest-pools.ts';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const scriptPath = join(repoRoot, 'scripts/benchmark-vitest-pools.ts');
 
-function writePnpmShim(binDir: string) {
+function parseCommands(argsPath: string): string[][] {
+	return readFileSync(argsPath, 'utf8')
+		.trim()
+		.split('\n')
+		.map(line => JSON.parse(line) as string[]);
+}
+
+function expectHarnessExcluded(commands: string[][]) {
+	expect(commands).toHaveLength(12);
+	for (const testFile of BENCHMARK_HARNESS_EXCLUDES) {
+		expect(commands.every(args => args.includes(`--exclude=${testFile}`))).toBe(true);
+	}
+}
+
+function writePnpmShim(binDir: string, delayMs = 0) {
 	const pnpmPath = join(binDir, 'pnpm');
 	writeFileSync(
 		pnpmPath,
 		`#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 const args = process.argv.slice(2);
@@ -21,6 +36,9 @@ if (args.includes('vitest') && args.includes('--version')) {
 } else if (args.includes('--version')) {
 	process.stdout.write('pnpm 12.31.0\\n');
 } else {
+	if (process.env.BENCHMARK_ARGS_FILE) {
+		appendFileSync(process.env.BENCHMARK_ARGS_FILE, JSON.stringify(args) + '\\n');
+	}
 	const resultPath = args.find(arg => arg.startsWith('--outputFile='))?.slice('--outputFile='.length);
 	const coverageDir = args.find(arg => arg.startsWith('--coverage.reportsDirectory='))?.slice('--coverage.reportsDirectory='.length);
 	if (!resultPath || !coverageDir) process.exit(2);
@@ -28,18 +46,19 @@ if (args.includes('vitest') && args.includes('--version')) {
 	await mkdir(coverageDir, { recursive: true });
 	await writeFile(resultPath, JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true }));
 	await writeFile(join(coverageDir, 'lcov.info'), 'TN:\\nSF:src/example.ts\\nend_of_record\\n');
-	await new Promise(resolve => setTimeout(resolve, 250));
+	if (${delayMs} > 0) await new Promise(resolve => setTimeout(resolve, ${delayMs}));
 }
 `,
 	);
 	chmodSync(pnpmPath, 0o755);
 }
 
-function runBenchmark(cpuStatsAvailable: boolean) {
+function runCliBenchmark() {
 	const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-benchmark-'));
 	try {
 		const binDir = join(tempRoot, 'bin');
 		const outputDir = join(tempRoot, 'evidence');
+		const argsPath = join(tempRoot, 'vitest-args.jsonl');
 		const preloadPath = join(tempRoot, 'cgroup-preload.mjs');
 		mkdirSync(binDir, { recursive: true });
 		writeFileSync(
@@ -59,13 +78,8 @@ fs.readFileSync = (path, ...args) => {
 	if (file === '/sys/fs/cgroup/benchmark/memory.max') return 'max\\n';
 	if (file === '/sys/fs/cgroup/benchmark/cpu.max') return '100000 100000\\n';
 	if (file === '/sys/fs/cgroup/benchmark/cpu.stat') {
-		if (${cpuStatsAvailable}) {
-			cpuRead += 1000;
-			return 'usage_usec ' + cpuRead + '\\n';
-		}
-		const error = new Error('cpu.stat is unavailable in this cgroup');
-		error.code = 'ENOENT';
-		throw error;
+		cpuRead += 1000;
+		return 'usage_usec ' + cpuRead + '\\n';
 	}
 	return originalReadFileSync(path, ...args);
 };
@@ -73,25 +87,77 @@ syncBuiltinESMExports();
 Object.defineProperty(process, 'platform', { value: 'linux' });
 `,
 		);
-		writePnpmShim(binDir);
+		writePnpmShim(binDir, 110);
 		const result = spawnSync(
 			process.execPath,
 			['--import', preloadPath, scriptPath, '--output-dir', outputDir, '--require-cgroup'],
 			{
 				cwd: repoRoot,
-				env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` },
+				env: {
+					...process.env,
+					PATH: `${binDir}:${process.env.PATH ?? ''}`,
+					BENCHMARK_ARGS_FILE: argsPath,
+				},
 				encoding: 'utf8',
-				timeout: 30_000,
+				timeout: 15_000,
 			},
 		);
 		const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
-		return { report, result };
+		return { report, result, commands: parseCommands(argsPath) };
 	} finally {
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
 }
 
-it('exercises the full benchmark pipeline with complete injected cgroup telemetry', async () => {
+function fakeCgroup(cpuUsageMicros: () => number | null) {
+	return {
+		path: '/benchmark',
+		memoryLimitBytes: null,
+		cpuMax: '100000 100000',
+		memoryCurrent: () => 1000,
+		cpuUsageMicros,
+	};
+}
+
+it('exercises the full benchmark pipeline with injected cgroup telemetry', async () => {
+	const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-in-process-'));
+	const binDir = join(tempRoot, 'bin');
+	const outputDir = join(tempRoot, 'evidence');
+	const argsPath = join(tempRoot, 'vitest-args.jsonl');
+	const originalPath = process.env.PATH;
+	const originalArgsPath = process.env.BENCHMARK_ARGS_FILE;
+	let cpuRead = 0;
+	mkdirSync(binDir, { recursive: true });
+	writePnpmShim(binDir);
+	process.env.PATH = `${binDir}:${originalPath ?? ''}`;
+	process.env.BENCHMARK_ARGS_FILE = argsPath;
+	try {
+		const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
+			createCgroup: () => fakeCgroup(() => (cpuRead += 1000)),
+			memorySampleIntervalMs: 1,
+		});
+		const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
+		expectHarnessExcluded(parseCommands(argsPath));
+		expect(exitCode).toBe(0);
+		expect(report.runs).toHaveLength(12);
+		expect(report.summary.pools.forks.count).toBe(6);
+		expect(report.summary.pools.threads.count).toBe(6);
+		expect(report.summary.pools.forks.medianCpuUsageMicros).toBe(1000);
+		expect(report.metadata.method.memorySampleIntervalMs).toBe(1);
+		expect(report.metadata.method.excludedHarnessTests).toEqual(BENCHMARK_HARNESS_EXCLUDES);
+		expect(report.checks.cgroupMemoryComplete).toBe(true);
+		expect(report.checks.cgroupCpuComplete).toBe(true);
+		expect(report.status).toBe('complete');
+	} finally {
+		if (originalPath === undefined) delete process.env.PATH;
+		else process.env.PATH = originalPath;
+		if (originalArgsPath === undefined) delete process.env.BENCHMARK_ARGS_FILE;
+		else process.env.BENCHMARK_ARGS_FILE = originalArgsPath;
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+}, 10_000);
+
+it('does not call the benchmark complete when cgroup CPU usage is unavailable', async () => {
 	const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-in-process-'));
 	const binDir = join(tempRoot, 'bin');
 	const outputDir = join(tempRoot, 'evidence');
@@ -99,48 +165,37 @@ it('exercises the full benchmark pipeline with complete injected cgroup telemetr
 	mkdirSync(binDir, { recursive: true });
 	writePnpmShim(binDir);
 	process.env.PATH = `${binDir}:${originalPath ?? ''}`;
-	let memoryRead = 0;
-	let cpuRead = 0;
 	try {
 		const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
-			createCgroup: () => ({
-				path: '/benchmark',
-				memoryLimitBytes: null,
-				cpuMax: '100000 100000',
-				memoryCurrent: () => 1000 + memoryRead++,
-				cpuUsageMicros: () => (cpuRead += 1000),
-			}),
+			createCgroup: () => fakeCgroup(() => null),
+			memorySampleIntervalMs: 1,
 		});
 		const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
-		expect(exitCode).toBe(0);
-		expect(report.runs).toHaveLength(12);
-		expect(report.summary.pools.forks.count).toBe(6);
-		expect(report.summary.pools.threads.count).toBe(6);
-		expect(report.summary.pools.forks.medianCpuUsageMicros).toBe(1000);
+		expect(exitCode).toBe(1);
 		expect(report.checks.cgroupMemoryComplete).toBe(true);
-		expect(report.checks.cgroupCpuComplete).toBe(true);
-		expect(report.status).toBe('complete');
+		expect(report.checks.cgroupCpuComplete).toBe(false);
+		expect(report.summary.pools.forks.medianCpuUsageMicros).toBeNull();
+		expect(report.status).toBe('invalid');
 	} finally {
 		if (originalPath === undefined) delete process.env.PATH;
 		else process.env.PATH = originalPath;
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
-}, 20_000);
+}, 10_000);
 
-it('reports a complete benchmark when cgroup CPU usage is available for every run', () => {
-	const { report, result } = runBenchmark(true);
+it('reports complete telemetry when the CLI reads a Linux cgroup', () => {
+	const { report, result, commands } = runCliBenchmark();
 	expect(result.status, `expected complete benchmark status, got stdout: ${result.stdout}`).toBe(0);
+	expectHarnessExcluded(commands);
 	expect(report.checks.cgroupMemoryComplete).toBe(true);
 	expect(report.checks.cgroupCpuComplete).toBe(true);
 	expect(report.summary.pools.forks.medianCpuUsageMicros).toBe(1000);
+	expect(report.metadata.method.memorySampleIntervalMs).toBe(100);
 	expect(report.status).toBe('complete');
-}, 20_000);
+}, 15_000);
 
-it('does not call a benchmark complete when cgroup CPU usage is unavailable', () => {
-	const { report, result } = runBenchmark(false);
-	expect(result.status, `expected invalid benchmark status, got stdout: ${result.stdout}`).toBe(1);
-	expect(report.checks.cgroupMemoryComplete).toBe(true);
-	expect(report.checks.cgroupCpuComplete).toBe(false);
-	expect(report.summary.pools.forks.medianCpuUsageMicros).toBeNull();
-	expect(report.status).toBe('invalid');
-}, 20_000);
+it('rejects a non-positive memory sampling interval before starting runs', async () => {
+	await expect(main(['--help'], { memorySampleIntervalMs: 0 })).rejects.toThrow(
+		'Memory sample interval must be a positive safe integer.',
+	);
+});

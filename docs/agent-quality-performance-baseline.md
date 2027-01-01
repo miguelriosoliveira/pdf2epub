@@ -138,8 +138,12 @@ medir `forks` e `threads` no mesmo job `ubuntu-latest`. O runner executa seis
 pares em ordem contrabalançada, com isolamento, cobertura, shuffle e seed 1000
 iguais. Cada run guarda tempo externo, contagens de testes, resumo e digest das
 coberturas, `lcov.info`, logs e amostras de `memory.current` e `cpu.stat` do
-cgroup v2. O resultado só é completo quando memória e CPU foram medidas em
-todos os runs. O artefato fica disponível por sete dias.
+cgroup v2. Os testes sintéticos do próprio benchmark ficam fora dos runs
+comparativos para não medir a infraestrutura do harness; a lista exata é
+registrada em `metadata.method.excludedHarnessTests` no JSON bruto. A suíte
+normal de `pnpm test:cov` continua incluindo esses testes. O resultado só é
+completo quando memória e CPU foram medidas em todos os runs. O artefato fica
+disponível por sete dias.
 
 O workflow só dispara ao enviar a branch
 `feat/66-vitest-pool-benchmark` ou por `workflow_dispatch`. Este documento
@@ -151,10 +155,10 @@ disponível.
 
 Limites para a leitura futura: a memória e CPU observadas pertencem ao cgroup do
 runner, incluem o baseline do job e podem incluir outros processos; a memória é
-amostrada a cada 100 ms e picos menores podem escapar. O caminho e limites do
-cgroup ficam no JSON bruto para indicar o escopo. A medição não calcula custo
-financeiro de Actions. Não trocar o pool padrão antes de revisar o artefato e
-confirmar que as coberturas coincidem.
+amostrada a cada 100 ms e picos menores podem escapar. O caminho, limites do
+cgroup, intervalo e testes excluídos ficam no JSON bruto para indicar o escopo.
+A medição não calcula custo financeiro de Actions. Não trocar o pool padrão
+antes de revisar o artefato e confirmar que as coberturas coincidem.
 
 A instalação usa Vitest 5.1.2. A CLI local aceita `--no-isolate`,
 `--sequence.shuffle` e `--sequence.seed`; não tem o subcomando `vitest doctor`.
