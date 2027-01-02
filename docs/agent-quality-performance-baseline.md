@@ -6,7 +6,7 @@
 
 ## Decisão
 
-Não há evidência para otimizar conversão ou OCR. Quatro medições Ubuntu válidas
+Não há evidência para otimizar conversão ou OCR. Cinco medições Ubuntu válidas
 indicam que `threads` com isolamento pode reduzir a duração da suíte em 0,6–4,0%,
 com delta de memória do cgroup 25–29% maior. A vantagem de tempo é pequena e
 variou entre jobs; não mudar a configuração antes de uma revisão independente
@@ -174,8 +174,11 @@ checkout mudar entre os pontos de inspeção, a telemetria de memória ou CPU
 ficar incompleta, ou o cgroup exigido não estiver disponível.
 
 As primeiras comparações Ubuntu foram invalidadas por `pdfinfo`, arquivos
-gerados no checkout e outcomes de cobertura inconsistentes. Quatro comparações
-válidas foram executadas no mesmo código de benchmark: o
+gerados no checkout e outcomes de cobertura inconsistentes. O run
+[`53323681268`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53323681268),
+no SHA `237aa84`, também foi invalidado: os seis runs passaram, mas os outcomes
+de cobertura divergiram e o checkout mudou. Seus tempos e recursos não entram
+na comparação. Cinco comparações válidas foram executadas no mesmo código de benchmark: o
 [`run 53331210822`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53331210822)
 no commit `3efaf0d` e o
 [`run 53332058831`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53332058831)
@@ -183,7 +186,9 @@ no commit `3b8aa52`, além do
 [`run 53333071057`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53333071057)
 no commit `bf61acb`, e o
 [`run 53333782524`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53333782524)
-no commit `2438cb6`. Cada artefato bruto, retido por sete dias pelo GitHub
+no commit `2438cb6`, além do
+[`run 53336518034`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53336518034)
+no commit `8290244`. Cada artefato bruto, retido por sete dias pelo GitHub
 Actions, contém `benchmark.json`, os 12 LCOVs, resultados JSON e logs por run.
 
 No Ubuntu 26.04, Node 26.15.1 e Vitest 5.1.2, em cada job válido os pools
@@ -204,6 +209,8 @@ checkout imutável e telemetria completa de CPU e memória do cgroup.
 | 53333071057 | `threads` |        13,837 s | 13,136–14,393 s |                  745.412.608 bytes |
 | 53333782524 | `forks`   |        14,549 s | 14,219–15,031 s |                  585.187.328 bytes |
 | 53333782524 | `threads` |        13,966 s | 13,841–14,051 s |                  748.199.936 bytes |
+| 53336518034 | `forks`   |        14,446 s | 13,984–16,675 s |                  581.339.136 bytes |
+| 53336518034 | `threads` |        14,073 s | 13,831–14,648 s |                  753.379.328 bytes |
 
 No primeiro job, `threads` foi 485 ms (3,4%) mais rápido na diferença entre
 medianas, com delta pareado mediano de 498 ms; os seis pares favoreceram
@@ -215,10 +222,14 @@ mediana de memória foi 142–166 MB (25–29%) maior com `threads`; cinco ou se
 pares de cada job também tiveram mais delta de memória nesse pool. No quarto
 job, a diferença entre medianas foi 583 ms (4,0%), o delta pareado mediano foi
 588 ms e os seis pares favoreceram `threads`; cinco dos seis pares também
-tiveram mais delta de memória com `threads`. Isso sustenta
-a comparabilidade do benchmark, mas deixa o ganho de tempo incerto e pequeno
-diante do custo de memória. É uma comparação desta carga de CI, não um benchmark
-de conversão nem uma estimativa de custo.
+tiveram mais delta de memória com `threads`. No quinto job, a diferença entre
+medianas foi 372 ms (2,6%), o delta pareado mediano foi 174 ms e cinco dos seis
+pares favoreceram `threads`; cinco também tiveram mais delta de memória nesse
+pool. Entre os cinco jobs, 25/30 pares favoreceram `threads`, enquanto o delta
+de memória foi 142–172 MB (25–30%) maior. Isso sustenta a comparabilidade do
+benchmark, mas deixa o ganho de tempo incerto e pequeno diante do custo de
+memória. É uma comparação desta carga de CI, não um benchmark de conversão nem
+uma estimativa de custo.
 
 A única exceção declarada de cobertura é o par de branches do gate temporal em
 `src/coverage/metrics.ts:1404`, cujo resultado pode variar conforme o
@@ -286,7 +297,7 @@ incerteza; não representam economia estimada nem impacto esperado no produto.
 
 | Rank | Hipótese e baseline                                                                                                                                                                                                                                       | Método e condições adversas                                                                                                                                             | Benefício estimado                                                                                        | Incerteza                                                                                                                            | Risco de merge                                                           | Disposição                                                                                                                                                                                           |
 | ---: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|    1 | `pool: 'threads'` com isolamento: em quatro jobs Ubuntu, medianas 13,608–16,466 s contra 14,093–16,565 s em `forks`; delta de memória 710–748 MB contra 568–585 MB.                                                                                       | Quatro jobs, seis pares contrabalançados por job, seed e cobertura iguais; todos incluem a qualificação de 50 páginas e têm artefatos brutos.                           | 0,099–0,583 s (0,6–4,0%) mais rápido; delta de memória 142–166 MB (25–29%) maior.                         | Alta: um runner, quatro jobs; 20/24 pares favoreceram `threads`, mas o ganho é pequeno; memória do cgroup é amostrada a cada 100 ms. | Alto: `vitest.config.ts` é configuração de teste classificada como alto. | Não adotado: ganho pequeno diante do custo de memória consistente. Revisão independente em `f758633` encontrou e motivou a correção do resumo de três jobs; a conclusão de manter `forks` permanece. |
+|    1 | `pool: 'threads'` com isolamento: em cinco jobs Ubuntu, medianas 13,608–16,466 s contra 14,093–16,565 s em `forks`; delta de memória 710–753 MB contra 568–585 MB.                                                                                       | Cinco jobs, seis pares contrabalançados por job, seed e cobertura iguais; todos incluem a qualificação de 50 páginas e têm artefatos brutos.                           | 0,099–0,583 s (0,6–4,0%) mais rápido; delta de memória 142–172 MB (25–30%) maior.                         | Alta: um runner, cinco jobs; 25/30 pares favoreceram `threads`, mas o ganho é pequeno; memória do cgroup é amostrada a cada 100 ms. | Alto: `vitest.config.ts` é configuração de teste classificada como alto. | Não adotado: ganho pequeno diante do custo de memória consistente. Revisão independente em `f758633` encontrou e motivou a correção do resumo de três jobs; a conclusão de manter `forks` permanece. |
 |    2 | Procurar setup removível na CI. `ci` mede 97 s e cobertura 11 s; macOS mede 83 s e o teste Vision 53 s. O [run 53333782524](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53333782524) gastou ~18 s instalando Poppler no job de benchmark. | Baseline de 30 dias e log detalhado de um job; capturar durações por etapa/cache em runs Ubuntu e macOS pareados e testar uma mudança por A/B controlado.               | Economia desconhecida; ~18 s é duração observada de setup num job de benchmark, não economia demonstrada. | Alta: uma medição de setup no job de benchmark; sem decomposição pareada de etapas da CI principal.                                  | Alto: alterações de workflow.                                            | Revisor confirmou candidato mensurável no job de benchmark, mas não economia na CI principal. Medir setup, cache e duração total pareados antes de alterar cache, runner, setup ou sharding.         |
 |    3 | Medir espera, runtime e recursos dos agentes antes de otimizar tool calls. O schema existe, mas não há amostra real consentida nem adapter nativo.                                                                                                        | Piloto opt-in de viabilidade em um harness e runs rotineiros selecionados antes; primeiro reportar disponibilidade/proveniência dos campos, depois resumos comparáveis. | Nenhuma economia estimada; só verificar se há métricas utilizáveis.                                       | Alta: fixtures sintéticas; wait agrega camadas; recursos sem janela uniforme; amostra selecionada pode ser enviesada.                | Alto para coleta de telemetria e dados de custo.                         | Revisor não encontrou dado para otimizar tool calls. Não resumir latência/custo como representativos sem definições consistentes e método de amostragem.                                             |
 |    4 | Perfilar o overhead da verificação. No head final `36007ec`, três pares Vision aquecidos de 50 páginas mediram +0,502–0,657 s (16,3–21,9%); `0a807f8` mediu +86–139% em outro head.                                                                       | Timers por etapa (inventory/reconciliation/recovery) em runs pareados frios/quentes; process-tree RSS/CPU, temporários e I/O.                                           | Nenhum ganho de código estimado; o próximo passo é medir as etapas.                                       | Alta: heads diferentes; caches frios não controlados; RSS Swift, temporários e I/O sem medição; JSONs brutos históricos ausentes.    | Médio para produto.                                                      | Revisor encontrou overhead aquecido real, mas só uma hipótese de profiling. Não otimizar sem confirmar etapas, estado frio/quente e relevância para uso do produto.                                  |
@@ -307,8 +318,10 @@ Este PR entrega o relatório primeiro e não implementa otimizações. Na revis�
 independente do SHA `f758633`, um revisor em contexto separado conferiu o quarto
 job e encontrou que a linha ranqueada de `threads` ainda descrevia só os três
 jobs anteriores. A linha foi atualizada para quatro jobs, 20/24 pares de wall
-favoráveis a `threads` e o mesmo custo de memória de 25–29%; a revisão não
-encontrou evidência para trocar o pool padrão. O revisor também confirmou que
+favoráveis a `threads` e custo de memória de 25–29%; a revisão não encontrou
+evidência para trocar o pool padrão. O quinto job, no run `53336518034`, depois
+manteve a vantagem pequena: 25/30 pares favoreceram `threads`, com 142–172 MB
+(25–30%) mais memória. A decisão de manter `forks` continua. O revisor também confirmou que
 os workloads frios/quentes de produto e métricas externas de disco/I/O/rede
 continuam sem medição suficiente.
 
