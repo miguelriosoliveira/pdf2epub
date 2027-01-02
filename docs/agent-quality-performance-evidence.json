@@ -9,42 +9,72 @@
 		"runs": [
 			{
 				"flowMs": 175,
-				"stepsMs": { "scan": 41, "status": 1, "review": 20, "build": 12 },
+				"stepsMs": {
+					"scan": 41,
+					"status": 1,
+					"review": 20,
+					"build": 12
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 169,
-				"stepsMs": { "scan": 42, "status": 1, "review": 13, "build": 11 },
+				"stepsMs": {
+					"scan": 42,
+					"status": 1,
+					"review": 13,
+					"build": 11
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 153,
-				"stepsMs": { "scan": 41, "status": 1, "review": 13, "build": 11 },
+				"stepsMs": {
+					"scan": 41,
+					"status": 1,
+					"review": 13,
+					"build": 11
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 161,
-				"stepsMs": { "scan": 42, "status": 1, "review": 13, "build": 11 },
+				"stepsMs": {
+					"scan": 42,
+					"status": 1,
+					"review": 13,
+					"build": 11
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 165,
-				"stepsMs": { "scan": 45, "status": 1, "review": 13, "build": 11 },
+				"stepsMs": {
+					"scan": 45,
+					"status": 1,
+					"review": 13,
+					"build": 11
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 166,
-				"stepsMs": { "scan": 42, "status": 1, "review": 13, "build": 12 },
+				"stepsMs": {
+					"scan": 42,
+					"status": 1,
+					"review": 13,
+					"build": 12
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
@@ -57,7 +87,13 @@
 			"scanMsMedian": 42,
 			"reviewMsMedian": 13,
 			"buildMsMedian": 11,
-			"externalPnpmWallMs": [562.5, 604.8, 622.3, 630.4, 640.1],
+			"externalPnpmWallMs": [
+				562.5,
+				604.8,
+				622.3,
+				630.4,
+				640.1
+			],
 			"externalPnpmWallMsMedian": 622.3,
 			"peakMemoryBytes": null,
 			"temporaryDiskPeakBytes": null,
@@ -152,8 +188,16 @@
 			"runnerMemoryMeasured": false
 		},
 		"sameSeedIsolationProbe": {
-			"noIsolation": { "passed": 572, "failed": 8, "skipped": 6 },
-			"isolationOn": { "passed": 580, "failed": 0, "skipped": 6 },
+			"noIsolation": {
+				"passed": 572,
+				"failed": 8,
+				"skipped": 6
+			},
+			"isolationOn": {
+				"passed": 580,
+				"failed": 0,
+				"skipped": 6
+			},
 			"seed": 1000
 		},
 		"firstPairedCoverageSummary": {
@@ -256,7 +300,7 @@
 				"onSeconds": 3.604,
 				"addedPercent": 16.8,
 				"nodeRssMiB": 253.7,
-				"nodeHeapMiB": 93.0
+				"nodeHeapMiB": 93
 			}
 		],
 		"coverageStoreBytes": 474029,
@@ -269,6 +313,63 @@
 			"OS and Vision model cache residency uncontrolled",
 			"Swift subprocess memory and OS temporary files not measured",
 			"historical raw JSON artifacts are not present in this checkout"
+		]
+	},
+	"visionCliScanFixture": {
+		"measuredHead": "78b8772b2f0a7608fc55a7ccb2a28ab7c66d3290",
+		"environment": {
+			"os": "macOS 27.3.1",
+			"architecture": "arm64",
+			"node": "v26.15.1"
+		},
+		"fixture": {
+			"path": "test/fixtures/vision-regressions.pdf",
+			"sha256": "48ddfe2f4f9b46ebe4756920a25c88e42ebc468936a4f37ea17d1d7cbf8ea335",
+			"bytes": 7257,
+			"pages": 13,
+			"synthetic": true
+		},
+		"command": "/usr/bin/time -l node src/cli/index.ts scan test/fixtures/vision-regressions.pdf --out <outside-checkout> --engine macos-vision --batch-size 10",
+		"results": [
+			{
+				"wallSeconds": 5.02,
+				"userSeconds": 2.54,
+				"systemSeconds": 0.83,
+				"maxResidentSetBytes": 302088192,
+				"workspaceBytes": 393789,
+				"workspaceFiles": 31,
+				"scannedPages": 13,
+				"cleanPages": 10,
+				"flaggedPages": 3
+			},
+			{
+				"wallSeconds": 2.03,
+				"userSeconds": 0.94,
+				"systemSeconds": 0.3,
+				"maxResidentSetBytes": 179355648,
+				"workspaceBytes": 393789,
+				"workspaceFiles": 31,
+				"scannedPages": 13,
+				"cleanPages": 10,
+				"flaggedPages": 3
+			},
+			{
+				"wallSeconds": 2.08,
+				"userSeconds": 0.96,
+				"systemSeconds": 0.3,
+				"maxResidentSetBytes": 179339264,
+				"workspaceBytes": 393789,
+				"workspaceFiles": 31,
+				"scannedPages": 13,
+				"cleanPages": 10,
+				"flaggedPages": 3
+			}
+		],
+		"limits": [
+			"The first run compiled the Swift Vision helper because the temporary checkout had no compiled helper; later processes reused it.",
+			"Apple Vision model and operating-system cache states were not controlled, so the first run is not claimed as a cold-model measurement.",
+			"The fixture is synthetic and this forced macos-vision path is not a representative default-conversion corpus; no OCR-quality claim is made.",
+			"Peak temporary storage, per-child resource use, and network use were not measured."
 		]
 	}
 }
