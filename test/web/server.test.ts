@@ -13,6 +13,242 @@ import type { PageDocument } from '../../src/types/domain.ts';
 import { startReviewServer } from '../../src/web/server.ts';
 import { createTempDir } from '../support/temporary-directory.ts';
 
+const voidMarkupElements = new Set([
+	'area',
+	'base',
+	'br',
+	'col',
+	'embed',
+	'hr',
+	'img',
+	'input',
+	'link',
+	'meta',
+	'param',
+	'source',
+	'track',
+	'wbr',
+]);
+const targetControlIds = new Set([
+	'prev-btn',
+	'save-btn',
+	'mark-reviewed-btn',
+	'page-select',
+	'next-btn',
+	'next-flagged-btn',
+	'md-editor',
+	'edit-view-btn',
+	'preview-view-btn',
+	'flagged-container',
+]);
+
+const matchMarkupTags = (markup: string) =>
+	markup.matchAll(/<!--[\s\S]*?-->|<\/?([a-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/giu);
+
+const readMarkupAttributes = (tag: string): Map<string, string | true> => {
+	const tagNameLength = /^<[a-z][\w:-]*/iu.exec(tag)?.[0].length ?? 0;
+	const attributes = new Map<string, string | true>();
+	const attributePattern =
+		/(?:^|\s)([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/gu;
+	for (const match of tag.slice(tagNameLength).matchAll(attributePattern)) {
+		const name = match[1]?.toLowerCase();
+		if (name) attributes.set(name, match[2] ?? match[3] ?? match[4] ?? true);
+	}
+	return attributes;
+};
+
+const isHiddenByMarkup = (attributes: Map<string, string | true>): boolean => {
+	const ariaHidden = attributes.get('aria-hidden');
+	if (
+		attributes.has('hidden') ||
+		attributes.has('inert') ||
+		(typeof ariaHidden === 'string' && ariaHidden.trim().toLowerCase() === 'true')
+	) {
+		return true;
+	}
+	const style = attributes.get('style');
+	if (typeof style !== 'string') return false;
+	return style.split(';').some(declaration => {
+		const separator = declaration.indexOf(':');
+		if (separator < 0) return false;
+		const property = declaration.slice(0, separator).trim().toLowerCase();
+		const value = declaration
+			.slice(separator + 1)
+			.replace(/\s*!important\s*$/iu, '')
+			.trim()
+			.toLowerCase();
+		return (
+			(property === 'display' && value === 'none') ||
+			(property === 'visibility' && ['hidden', 'collapse'].includes(value)) ||
+			(property === 'content-visibility' && value === 'hidden')
+		);
+	});
+};
+
+type RuntimeElementVisibilityState = {
+	attributes: ReadonlyMap<string, string>;
+	hidden: boolean;
+	inert?: boolean;
+};
+
+const hasHiddenRuntimeAncestor = (ancestors: readonly RuntimeElementVisibilityState[]): boolean =>
+	ancestors.some(ancestor => {
+		const attributes = new Map<string, string | true>();
+		for (const [name, value] of ancestor.attributes) attributes.set(name, value);
+		if (ancestor.hidden) attributes.set('hidden', true);
+		if (ancestor.inert) attributes.set('inert', true);
+		return isHiddenByMarkup(attributes);
+	});
+
+const hasHiddenTargetControl = (markup: string): boolean => {
+	const ancestors: Array<{ tagName: string; hidden: boolean }> = [];
+	for (const match of matchMarkupTags(markup)) {
+		const tag = match[0];
+		if (tag.startsWith('<!--')) continue;
+		const tagName = match[1]?.toLowerCase();
+		if (!tagName) continue;
+		if (tag.startsWith('</')) {
+			for (let index = ancestors.length - 1; index >= 0; index--) {
+				if (ancestors[index]?.tagName === tagName) {
+					ancestors.splice(index);
+					break;
+				}
+			}
+			continue;
+		}
+		const attributes = readMarkupAttributes(tag);
+		const id = attributes.get('id');
+		const hidden = isHiddenByMarkup(attributes);
+		if (
+			typeof id === 'string' &&
+			targetControlIds.has(id) &&
+			(hidden || ancestors.some(ancestor => ancestor.hidden))
+		) {
+			return true;
+		}
+		if (!voidMarkupElements.has(tagName) && !/\/\s*>$/u.test(tag)) {
+			ancestors.push({ tagName, hidden });
+		}
+	}
+	return false;
+};
+
+const markupTextWithoutHiddenContent = (markup: string): string => {
+	const ancestors: Array<{ tagName: string; hidden: boolean }> = [];
+	const textParts: string[] = [];
+	let cursor = 0;
+	for (const match of matchMarkupTags(markup)) {
+		const tag = match[0];
+		const tagIndex = match.index;
+		if (tagIndex === undefined) continue;
+		if (!ancestors.some(ancestor => ancestor.hidden)) {
+			textParts.push(markup.slice(cursor, tagIndex));
+		}
+		cursor = tagIndex + tag.length;
+		if (tag.startsWith('<!--')) continue;
+		const tagName = match[1]?.toLowerCase();
+		if (!tagName) continue;
+		if (tag.startsWith('</')) {
+			for (let index = ancestors.length - 1; index >= 0; index--) {
+				if (ancestors[index]?.tagName === tagName) {
+					ancestors.splice(index);
+					break;
+				}
+			}
+			continue;
+		}
+		const hidden = isHiddenByMarkup(readMarkupAttributes(tag));
+		if (!voidMarkupElements.has(tagName) && !/\/\s*>$/u.test(tag)) {
+			ancestors.push({ tagName, hidden });
+		}
+	}
+	if (!ancestors.some(ancestor => ancestor.hidden)) textParts.push(markup.slice(cursor));
+	return textParts.join(' ').replace(/\s+/gu, ' ').trim();
+};
+
+const buttonMarkupForId = (markup: string, id: string): string => {
+	for (const match of matchMarkupTags(markup)) {
+		const tag = match[0];
+		if (tag.startsWith('<!--') || tag.startsWith('</') || match[1]?.toLowerCase() !== 'button') {
+			continue;
+		}
+		if (readMarkupAttributes(tag).get('id') !== id || match.index === undefined) continue;
+		const contentStart = match.index + tag.length;
+		const closingTag = '</button>';
+		const closingIndex = markup.indexOf(closingTag, contentStart);
+		return closingIndex < 0 ? '' : markup.slice(match.index, closingIndex + closingTag.length);
+	}
+	return '';
+};
+
+const hasAccessibleNativeButtonName = (markup: string, id: string, name: string): boolean => {
+	const buttonMarkup = buttonMarkupForId(markup, id);
+	const openingTag = buttonMarkup.match(/^<button\b[^>]*>/iu)?.[0] ?? '';
+	if (!openingTag) return false;
+	const attributes = readMarkupAttributes(openingTag);
+	if (attributes.has('role') || attributes.has('aria-label') || attributes.has('aria-labelledby')) {
+		return false;
+	}
+	const contentMarkup = buttonMarkup.slice(openingTag.length).replace(/<\/button>$/iu, '');
+	return markupTextWithoutHiddenContent(contentMarkup) === name;
+};
+
+// This static guard reads emitted HTML and inline hiding styles; it does not compute stylesheet visibility or keyboard behavior.
+describe('review control accessibility markup guard', () => {
+	it.each([
+		[
+			'unquoted aria-hidden',
+			'<section aria-hidden=true><button id="save-btn">Save</button></section>',
+		],
+		[
+			'quoted delimiter before aria-hidden',
+			'<main data-note="a > b" aria-hidden="true"><button id="save-btn">Save</button></main>',
+		],
+		['hidden ancestor', '<section hidden><button id="save-btn">Save</button></section>'],
+		['inert ancestor', '<section inert><button id="save-btn">Save</button></section>'],
+		['dynamic action container', '<section inert><div id="flagged-container"></div></section>'],
+		[
+			'inline display none',
+			'<section style="display: none"><button id="save-btn">Save</button></section>',
+		],
+		['inline visibility hidden', '<button id="save-btn" style="visibility:hidden">Save</button>'],
+	])('detects controls hidden by %s', (_reason, markup) => {
+		expect(hasHiddenTargetControl(markup)).toBe(true);
+	});
+
+	it('does not treat explicit accessible states or unrelated hidden content as a blocked control', () => {
+		expect(
+			hasHiddenTargetControl(
+				'<section aria-hidden="false"><button id="save-btn">Save</button></section><div hidden>note</div>',
+			),
+		).toBe(false);
+	});
+
+	it.each([
+		['hidden property', { hidden: true, attributes: new Map<string, string>() }],
+		['hidden attribute', { hidden: false, attributes: new Map([['hidden', '']]) }],
+		['aria-hidden attribute', { hidden: false, attributes: new Map([['aria-hidden', 'true']]) }],
+		['inert attribute', { hidden: false, attributes: new Map([['inert', '']]) }],
+		['inert property', { hidden: false, attributes: new Map<string, string>(), inert: true }],
+	])('detects dynamic ancestors hidden by %s', (_reason, ancestor) => {
+		expect(hasHiddenRuntimeAncestor([ancestor])).toBe(true);
+	});
+
+	it('excludes aria-hidden descendant text when deriving a visible button name', () => {
+		expect(markupTextWithoutHiddenContent('<span aria-hidden="true">Prev Page</span>')).toBe('');
+	});
+
+	it('rejects a native button whose role overrides its button semantics', () => {
+		expect(
+			hasAccessibleNativeButtonName(
+				'<button id="save-btn" role="presentation">Save Markdown</button>',
+				'save-btn',
+				'Save Markdown',
+			),
+		).toBe(false);
+	});
+});
+
 describe('review page preview layout', () => {
 	it('shows local alternative OCR for a flagged region without changing the page', async () => {
 		const bookDir = createTempDir();
@@ -128,6 +364,82 @@ describe('review page preview layout', () => {
 		});
 		try {
 			const html = await (await fetch(reviewServer.url)).text();
+			const controlsMarkup = html.split('<script>', 1)[0] ?? '';
+			const expectButtonWithName = (id: string, name: string) => {
+				expect(hasAccessibleNativeButtonName(controlsMarkup, id, name)).toBe(true);
+			};
+			const paneTags = [
+				...controlsMarkup.matchAll(/<section\b(?=[^>]*\bclass="[^"]*\bpane\b[^"]*")[^>]*>/giu),
+			].map(match => match[0]);
+			const toolbarTags = [
+				...controlsMarkup.matchAll(/<div\b(?=[^>]*\bclass="[^"]*\btoolbar\b[^"]*")[^>]*>/giu),
+			].map(match => match[0]);
+			const relevantTags = [
+				controlsMarkup.match(/<body\b[^>]*>/iu)?.[0],
+				controlsMarkup.match(/<header\b[^>]*>/iu)?.[0],
+				controlsMarkup.match(/<main\b[^>]*>/iu)?.[0],
+				...paneTags,
+				...toolbarTags,
+				controlsMarkup.match(/<button\b(?=[^>]*\sid="save-btn")[^>]*>/iu)?.[0],
+				controlsMarkup.match(/<select\b(?=[^>]*\sid="page-select")[^>]*>/iu)?.[0],
+				controlsMarkup.match(/<textarea\b(?=[^>]*\sid="md-editor")[^>]*>/iu)?.[0],
+				controlsMarkup.match(/<button\b(?=[^>]*\sid="edit-view-btn")[^>]*>/iu)?.[0],
+				controlsMarkup.match(/<button\b(?=[^>]*\sid="preview-view-btn")[^>]*>/iu)?.[0],
+			].filter((tag): tag is string => tag !== undefined);
+			// A hidden ancestor removes the control from the accessibility tree.
+			expect(hasHiddenTargetControl(controlsMarkup)).toBe(false);
+			const saveButtonTag = relevantTags.find(tag => /\sid="save-btn"/iu.test(tag)) ?? '';
+			const pageSelectTag = relevantTags.find(tag => /\sid="page-select"/iu.test(tag)) ?? '';
+			const editorTag = relevantTags.find(tag => /\sid="md-editor"/iu.test(tag)) ?? '';
+			const viewGroupTag =
+				relevantTags.find(tag => /\sclass="[^"]*\bview-switch\b[^"]*"/iu.test(tag)) ?? '';
+			const viewGroupMarkup =
+				controlsMarkup.match(
+					/<div\b(?=[^>]*\sclass="[^"]*\bview-switch\b[^"]*")[^>]*>[\s\S]*?<\/div>/iu,
+				)?.[0] ?? '';
+			const viewButtonTags = relevantTags.filter(tag =>
+				/\sid="(?:edit|preview)-view-btn"/iu.test(tag),
+			);
+			expect(saveButtonTag).toContain('id="save-btn"');
+			expect(viewButtonTags).toHaveLength(2);
+			const saveButtonMarkup =
+				controlsMarkup.match(/<button\b(?=[^>]*\sid="save-btn")[^>]*>[\s\S]*?<\/button>/iu)?.[0] ??
+				'';
+			expect(saveButtonMarkup).toMatch(/>\s*Save Markdown\s*<\/button>/iu);
+			expect(saveButtonTag).not.toMatch(/\baria-(?:label|labelledby)\s*=/iu);
+			expect(pageSelectTag).not.toMatch(/\srole\s*=/iu);
+			expect(pageSelectTag).not.toMatch(/\baria-labelledby\s*=/iu);
+			expect(pageSelectTag.match(/\baria-label\s*=/giu) ?? []).toHaveLength(1);
+			expect(pageSelectTag).toContain('aria-label="Select page"');
+			expect(editorTag).not.toMatch(/\srole\s*=/iu);
+			expect(editorTag).not.toMatch(/\baria-labelledby\s*=/iu);
+			expect(editorTag.match(/\baria-label\s*=/giu) ?? []).toHaveLength(1);
+			expect(editorTag).toContain('aria-label="Page Markdown editor"');
+			expect(viewGroupTag).toContain('role="group"');
+			expect(viewGroupTag).not.toMatch(/\baria-labelledby\s*=/iu);
+			expect(viewGroupTag.match(/\baria-label\s*=/giu) ?? []).toHaveLength(1);
+			expect(viewGroupTag).toContain('aria-label="Markdown view"');
+			expect(viewGroupMarkup).toMatch(
+				/<button\b(?=[^>]*\sid="edit-view-btn")(?=[^>]*\saria-pressed="true")[^>]*>\s*Edit\s*<\/button>/iu,
+			);
+			expect(viewGroupMarkup).toMatch(
+				/<button\b(?=[^>]*\sid="preview-view-btn")(?=[^>]*\saria-pressed="false")[^>]*>\s*Preview\s*<\/button>/iu,
+			);
+			for (const viewButtonTag of viewButtonTags) {
+				expect(viewButtonTag).not.toMatch(/\baria-(?:label|labelledby)\s*=/iu);
+			}
+			expectButtonWithName('save-btn', 'Save Markdown');
+			expectButtonWithName('prev-btn', 'Prev Page');
+			expectButtonWithName('next-btn', 'Next Page');
+			expectButtonWithName('next-flagged-btn', 'Next Flagged');
+			expectButtonWithName('mark-reviewed-btn', 'Mark Reviewed');
+			expectButtonWithName('edit-view-btn', 'Edit');
+			expectButtonWithName('preview-view-btn', 'Preview');
+			expect(controlsMarkup).toMatch(/<button\b[^>]*>\s*Save Markdown\s*<\/button>/);
+			expect(controlsMarkup).toMatch(/<select\b[^>]*aria-label="Select page"[^>]*><\/select>/);
+			expect(controlsMarkup).toMatch(
+				/<textarea\b[^>]*aria-label="Page Markdown editor"[^>]*><\/textarea>/,
+			);
 			expect(html).toContain('Compare OCR');
 			const savedSuggestion = await fetch(`${reviewServer.url}/api/pages/51/ocr-alternative`, {
 				method: 'POST',
@@ -182,43 +494,52 @@ describe('review page preview layout', () => {
 			const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
 			if (!script) throw new Error('Review page script not found');
 			type ElementStub = {
+				tagName: string;
+				attributes: Map<string, string>;
 				value: string;
 				textContent: string;
 				innerHTML: string;
 				className: string;
 				hidden: boolean;
+				inert: boolean;
 				disabled: boolean;
 				children: ElementStub[];
 				onclick: (() => Promise<void>) | null;
 				appendChild: (element: ElementStub) => void;
 				setAttribute: (name: string, value: string) => void;
 			};
-			const makeElement = (): ElementStub => {
+			const makeElement = (tagName = 'div'): ElementStub => {
 				const children: ElementStub[] = [];
+				const attributes = new Map<string, string>();
 				return {
+					tagName: tagName.toUpperCase(),
+					attributes,
 					value: '',
 					textContent: '',
 					innerHTML: '',
 					className: '',
 					hidden: false,
+					inert: false,
 					disabled: false,
 					children,
 					onclick: null,
 					appendChild: element => {
 						children.push(element);
 					},
-					setAttribute: () => {},
+					setAttribute: (name, value) => {
+						attributes.set(name.toLowerCase(), value);
+					},
 				};
 			};
 			const elements = new Map<string, ElementStub>();
 			const documentStub = {
 				getElementById: (id: string) => {
-					const element = elements.get(id) ?? makeElement();
+					const element = elements.get(id) ?? makeElement('unknown');
 					elements.set(id, element);
 					return element;
 				},
-				createElement: () => makeElement(),
-				createElementNS: () => makeElement(),
+				createElement: (tagName: string) => makeElement(tagName),
+				createElementNS: (_namespace: string, tagName: string) => makeElement(tagName),
 			};
 			const context = createContext({
 				document: documentStub,
@@ -229,8 +550,33 @@ describe('review page preview layout', () => {
 			await runInContext('selectPage(51)', context);
 			const editor = documentStub.getElementById('md-editor');
 			editor.value = 'Unsaved user edits';
-			const row = documentStub.getElementById('flagged-container').children.at(-1);
+			const flaggedContainer = documentStub.getElementById('flagged-container');
+			const row = flaggedContainer.children.at(-1);
 			const actions = row?.children.find(element => element.className === 'flagged-actions');
+			if (!row || !actions) throw new Error('Dynamic flagged review controls were not rendered');
+			expect(row.className).toBe('flagged-item');
+			expect(actions.className).toBe('flagged-actions');
+			expect(hasHiddenRuntimeAncestor([flaggedContainer, row, actions])).toBe(false);
+			expect(actions.children.map(element => element.tagName)).toEqual([
+				'BUTTON',
+				'BUTTON',
+				'BUTTON',
+			]);
+			expect(actions?.children.map(element => element.textContent)).toEqual([
+				'Compare OCR',
+				'Repair Block with LLM',
+				'Accept Block',
+			]);
+			for (const button of actions?.children ?? []) {
+				expect(button.hidden).toBe(false);
+				expect(button.inert).toBe(false);
+				expect(button.attributes.has('aria-label')).toBe(false);
+				expect(button.attributes.has('aria-labelledby')).toBe(false);
+				expect(button.attributes.get('aria-hidden')?.toLowerCase()).not.toBe('true');
+				expect(button.attributes.has('role')).toBe(false);
+				expect(button.attributes.has('hidden')).toBe(false);
+				expect(button.attributes.has('inert')).toBe(false);
+			}
 			const compare = actions?.children.find(element => element.textContent === 'Compare OCR');
 			const output = row?.children.find(element => element.className === 'alternative-result');
 			expect(compare?.onclick).toBeTypeOf('function');
