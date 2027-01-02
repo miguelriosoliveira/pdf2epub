@@ -2,9 +2,9 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { availableParallelism, cpus, tmpdir, totalmem } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +49,25 @@ export function parseArgs(args: string[]) {
 		} else throw new Error(`Unknown benchmark option: ${argument}`);
 	}
 	return { ...(outputDir === undefined ? {} : { outputDir }), requireCgroup, help };
+}
+
+async function realpathWithMissingSegments(path: string): Promise<string> {
+	try {
+		return await realpath(path);
+	} catch (error) {
+		if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
+		const parent = dirname(path);
+		if (parent === path) throw error;
+		return resolve(await realpathWithMissingSegments(parent), basename(path));
+	}
+}
+
+function pathIsWithinDirectory(directory: string, path: string): boolean {
+	const relativePath = relative(directory, path);
+	return (
+		relativePath === '' ||
+		(!isAbsolute(relativePath) && relativePath !== '..' && !relativePath.startsWith(`..${sep}`))
+	);
 }
 
 export function parseCgroupPath(contents: string): string | null {
@@ -237,9 +256,9 @@ async function coverageDigests(
 		const asHit = (_entry: string, prefix: string) => `${prefix}1`;
 		const outcomes = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 			.decode(contents)
-			.replace(/^(FNDA:)[1-9]\d*(?=,)/gmu, asHit)
-			.replace(/^(DA:\d+,)[1-9]\d*(?=,|$)/gmu, asHit)
-			.replace(/^(BRDA:\d+,[^,\r\n]+,[^,\r\n]+,)[1-9]\d*$/gmu, asHit);
+			.replace(/^(FNDA:)0*[1-9]\d*(?=,)/gmu, asHit)
+			.replace(/^(DA:\d+,)0*[1-9]\d*(?=,|$)/gmu, asHit)
+			.replace(/^(BRDA:\d+,[^,\r\n]+,[^,\r\n]+,)0*[1-9]\d*$/gmu, asHit);
 		return {
 			lcovSha256,
 			coverageOutcomeSha256: createHash('sha256').update(outcomes).digest('hex'),
@@ -648,7 +667,8 @@ export async function main(
 	}
 	if (options.help) {
 		process.stdout.write(
-			'Usage: benchmark-vitest-pools [--output-dir <path>] [--require-cgroup]\n',
+			'Usage: benchmark-vitest-pools [--output-dir <path>] [--require-cgroup]\n' +
+				'Benchmark evidence must be written outside the repository checkout.\n',
 		);
 		return 0;
 	}
@@ -657,6 +677,11 @@ export async function main(
 		options.outputDir ?? process.env.RUNNER_TEMP ?? tmpdir(),
 		options.outputDir ? '' : `vitest-pool-benchmark-${Date.now()}`,
 	);
+	const realRoot = await realpathWithMissingSegments(root);
+	const realOutputDir = await realpathWithMissingSegments(outputDir);
+	if (pathIsWithinDirectory(realRoot, realOutputDir)) {
+		throw new Error('--output-dir must be outside the repository checkout.');
+	}
 	const cgroup = dependencies.createCgroup ? dependencies.createCgroup() : createCgroup();
 	const startedAt = new Date().toISOString();
 	const vitestCommand = dependencies.vitestCommand ?? {

@@ -151,10 +151,13 @@ disponível por sete dias.
 
 O workflow só dispara ao enviar a branch
 `feat/66-vitest-pool-benchmark` ou por `workflow_dispatch`. Este documento
-registra o método para o Ubuntu. O script invalida a comparação se os testes
-falharem, mudarem as contagens de resultados, as linhas ou branches cobertos
-divergirem, o SHA ou o status do checkout mudar entre os pontos de inspeção, a telemetria de memória
-ou CPU ficar incompleta, ou o cgroup exigido não estiver disponível.
+registra o método para o Ubuntu. A evidência deve ser gravada fora do checkout;
+a CLI rejeita um diretório de saída dentro da árvore medida para que os próprios
+artefatos não invalidem a integridade do checkout. O script invalida a
+comparação se os testes falharem, mudarem as contagens de resultados, as linhas
+ou branches cobertos divergirem, o SHA ou o status do checkout mudar entre os
+pontos de inspeção, a telemetria de memória ou CPU ficar incompleta, ou o
+cgroup exigido não estiver disponível.
 
 A primeira tentativa Ubuntu falhou nos 12 runs por falta de `pdfinfo`. A
 [segunda tentativa](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53284778303)

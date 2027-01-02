@@ -6,6 +6,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +39,7 @@ type ShimFault =
 	| 'missing-test-report'
 	| 'different-coverage'
 	| 'different-hit-counts'
+	| 'different-padded-hit-counts'
 	| 'invalid-coverage-encoding';
 
 function writePnpmShim(binDir: string, delayMs = 0, fault?: ShimFault): string {
@@ -69,12 +71,14 @@ if (args.includes('vitest') && args.includes('--version')) {
 	await mkdir(coverageDir, { recursive: true });
 	await writeFile(resultPath, JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true }));
 	const hits = fault === 'different-hit-counts' ? 7 : 1;
+	const hitCount = fault === 'different-padded-hit-counts' ? '0007' : String(hits);
 	const branchHits = fault === 'different-coverage' ? 0 : hits;
+	const branchHitCount = fault === 'different-padded-hit-counts' ? '0007' : String(branchHits);
 	const invalidEncoding = ${JSON.stringify(fault)} === 'invalid-coverage-encoding';
 	const filename = invalidEncoding ? String.fromCharCode(args.includes('--pool=threads') ? 129 : 128) : 'example';
 	const lcov = [
-		'TN:', 'SF:src/' + filename + '.ts', 'FN:1,work', 'FNDA:' + hits + ',work', 'FNF:1', 'FNH:1',
-		'DA:1,' + hits, 'BRDA:1,0,0,' + branchHits, 'BRF:1', 'BRH:' + Number(branchHits > 0),
+		'TN:', 'SF:src/' + filename + '.ts', 'FN:1,work', 'FNDA:' + hitCount + ',work', 'FNF:1', 'FNH:1',
+		'DA:1,' + hitCount, 'BRDA:1,0,0,' + branchHitCount, 'BRF:1', 'BRH:' + Number(branchHits > 0),
 		'LF:1', 'LH:1', 'end_of_record', '',
 	].join('\\n');
 	await writeFile(join(coverageDir, 'lcov.info'), Buffer.from(lcov, 'latin1'));
@@ -195,6 +199,35 @@ it('exercises the full benchmark pipeline with injected cgroup telemetry', async
 	}
 }, 10_000);
 
+it('rejects benchmark evidence output inside the measured checkout', async () => {
+	const checkoutTempRoot = mkdtempSync(join(repoRoot, 'vitest-pool-output-dir-'));
+	const outputDir = join(checkoutTempRoot, 'evidence');
+	const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-output-dir-test-'));
+	const binDir = join(tempRoot, 'bin');
+	const outputAlias = join(tempRoot, 'checkout-link');
+	const originalPath = process.env.PATH;
+	mkdirSync(binDir, { recursive: true });
+	symlinkSync(checkoutTempRoot, outputAlias, 'dir');
+	const pnpmPath = writePnpmShim(binDir);
+	process.env.PATH = `${binDir}:${originalPath ?? ''}`;
+	try {
+		for (const path of [outputDir, join(outputAlias, 'evidence')]) {
+			await expect(
+				main(['--output-dir', path], {
+					createCgroup: () => fakeCgroup(() => 1000),
+					memorySampleIntervalMs: 1,
+					vitestCommand: { executable: pnpmPath, prefixArgs: ['exec', 'vitest'] },
+				}),
+			).rejects.toThrow('--output-dir must be outside the repository checkout.');
+		}
+	} finally {
+		if (originalPath === undefined) delete process.env.PATH;
+		else process.env.PATH = originalPath;
+		rmSync(checkoutTempRoot, { recursive: true, force: true });
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+}, 15_000);
+
 it('does not call the benchmark complete when cgroup CPU usage is unavailable', async () => {
 	const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-in-process-'));
 	const binDir = join(tempRoot, 'bin');
@@ -305,6 +338,11 @@ it.each([
 	{ scenario: 'missing-test-report', fault: 'missing-test-report', valid: false },
 	{ scenario: 'different-coverage', fault: 'different-coverage', valid: false },
 	{ scenario: 'different-hit-counts', fault: 'different-hit-counts', valid: true },
+	{
+		scenario: 'different zero-padded positive hit counts',
+		fault: 'different-padded-hit-counts',
+		valid: true,
+	},
 	{ scenario: 'checkout mutation', fault: undefined, valid: false },
 	{ scenario: 'commit changes with clean status', fault: undefined, valid: false },
 	{ scenario: 'invalid-coverage-encoding', fault: 'invalid-coverage-encoding', valid: false },
