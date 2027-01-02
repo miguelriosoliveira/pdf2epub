@@ -31,7 +31,7 @@ export const BENCHMARK_HARNESS_EXCLUDES = [
 	'test/agent-governance/vitest-pool-benchmark-raw-cgroup.test.ts',
 ] as const;
 export const BENCHMARK_TEST_NAME_PATTERN =
-	'^(?!.*runs the full deterministic offline qualification script cleanly and formats aggregate results without private data).*$';
+	'^(?!.*(?:runs the full deterministic offline qualification script cleanly and formats aggregate results without private data|reports median and dispersion for paired runs and each measured phase)).*$';
 const UNIFIED_CGROUP_CONTROLLER = /^0:{2}/u;
 const SYSTEM_GIT_EXECUTABLE = '/usr/bin/git';
 

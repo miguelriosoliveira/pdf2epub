@@ -145,10 +145,11 @@ a indicação de branch não executado são preservados. Um LCOV com codificaç�
 inválida ou com sintaxe de registro inválida conserva o digest bruto e invalida
 a comparação. Os testes do próprio benchmark ficam fora dos runs comparativos.
 A lista exata é registrada em `metadata.method.excludedHarnessTests` no JSON
-bruto. Um teste que mede uma qualificação por tempo é excluído pelo padrão em
-`metadata.method.testNamePattern`, pois a condição medida pode mudar com a
-pressão do runner e não representa uma diferença entre pools. A suíte normal de
-`pnpm test:cov` continua incluindo esse teste. O parser valida `LF`/`LH` contra
+bruto. Testes sintéticos que medem qualificação e tempos quase instantâneos são
+excluídos pelo padrão em `metadata.method.testNamePattern`, pois o ruído do
+runner pode mudar seus gates de tempo e não representa uma diferença entre
+pools. A suíte normal de `pnpm test:cov` continua incluindo esses testes. O
+parser valida `LF`/`LH` contra
 os registros `DA`, `FNF`/`FNH` contra `FN`/`FNDA`, e `BRF`/`BRH` contra
 `BRDA`; cada nome `FN` precisa ter exatamente um `FNDA` com o mesmo nome. O
 resultado só é completo quando memória e CPU foram medidas em todos os runs. O

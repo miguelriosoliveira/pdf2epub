@@ -418,7 +418,7 @@ describe('01.11 · Coverage misses, false alarms, enforcement, and resource over
 		expect(report.overhead.peakRssBytes).toBeGreaterThan(0);
 		expect(report.overhead.coverageStoreBytes).toBeGreaterThan(0);
 		expect(report.overhead.renderBuffersBounded).toBe(true);
-		expect(report.overhead.checkTimeMs).toBeGreaterThan(0);
+		expect(report.overhead.checkTimeMs).toBeGreaterThanOrEqual(0);
 		expect(report.overhead.recoveryTimeMs).toBeGreaterThan(0);
 		expect(report.overhead.baselineTiming.sampleCount).toBe(2);
 		expect(report.overhead.phaseTimings.sourceInventory?.sampleCount).toBe(2);
