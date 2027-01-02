@@ -17,11 +17,14 @@ describe('deterministic product verification', () => {
 	it('verifies scan, status, review and build with SHA-bound artifacts', async () => {
 		const artifactDir = mkdtempSync(join(tmpdir(), 'pdf2epub-verification-artifacts-'));
 		directories.push(artifactDir);
+		const rootTraineddataExisted = existsSync('eng.traineddata');
 
 		const evidence = await runProductVerification({
 			artifactDir,
 			baseRef: 'HEAD',
 		});
+		if (process.platform !== 'darwin' && !rootTraineddataExisted)
+			expect(existsSync('eng.traineddata')).toBe(false);
 
 		expect(evidence.version).toBe(1);
 		expect(evidence.mode).toBe('deterministic-offline');

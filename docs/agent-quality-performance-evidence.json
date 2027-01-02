@@ -9,42 +9,72 @@
 		"runs": [
 			{
 				"flowMs": 175,
-				"stepsMs": { "scan": 41, "status": 1, "review": 20, "build": 12 },
+				"stepsMs": {
+					"scan": 41,
+					"status": 1,
+					"review": 20,
+					"build": 12
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 169,
-				"stepsMs": { "scan": 42, "status": 1, "review": 13, "build": 11 },
+				"stepsMs": {
+					"scan": 42,
+					"status": 1,
+					"review": 13,
+					"build": 11
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 153,
-				"stepsMs": { "scan": 41, "status": 1, "review": 13, "build": 11 },
+				"stepsMs": {
+					"scan": 41,
+					"status": 1,
+					"review": 13,
+					"build": 11
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 161,
-				"stepsMs": { "scan": 42, "status": 1, "review": 13, "build": 11 },
+				"stepsMs": {
+					"scan": 42,
+					"status": 1,
+					"review": 13,
+					"build": 11
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 165,
-				"stepsMs": { "scan": 45, "status": 1, "review": 13, "build": 11 },
+				"stepsMs": {
+					"scan": 45,
+					"status": 1,
+					"review": 13,
+					"build": 11
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
 			},
 			{
 				"flowMs": 166,
-				"stepsMs": { "scan": 42, "status": 1, "review": 13, "build": 12 },
+				"stepsMs": {
+					"scan": 42,
+					"status": 1,
+					"review": 13,
+					"build": 12
+				},
 				"packageStatus": "valid",
 				"packageErrors": 0,
 				"workspaceRemoved": true
@@ -152,8 +182,16 @@
 			"runnerMemoryMeasured": false
 		},
 		"sameSeedIsolationProbe": {
-			"noIsolation": { "passed": 572, "failed": 8, "skipped": 6 },
-			"isolationOn": { "passed": 580, "failed": 0, "skipped": 6 },
+			"noIsolation": {
+				"passed": 572,
+				"failed": 8,
+				"skipped": 6
+			},
+			"isolationOn": {
+				"passed": 580,
+				"failed": 0,
+				"skipped": 6
+			},
 			"seed": 1000
 		},
 		"firstPairedCoverageSummary": {
@@ -171,7 +209,12 @@
 			},
 			"thresholdsPassed": true
 		},
-		"doctorSubcommandAvailable": false
+		"doctorSubcommandAvailable": true,
+		"doctorSubcommandVerification": {
+			"vitestVersion": "5.1.2",
+			"command": "node_modules/.bin/vitest doctor --help",
+			"output": "vitest/5.1.2; Usage: $ vitest doctor [...filters]"
+		}
 	},
 	"appleVisionIntegration": {
 		"command": "/usr/bin/time -l pnpm test:vision",
@@ -251,7 +294,7 @@
 				"onSeconds": 3.604,
 				"addedPercent": 16.8,
 				"nodeRssMiB": 253.7,
-				"nodeHeapMiB": 93.0
+				"nodeHeapMiB": 93
 			}
 		],
 		"coverageStoreBytes": 474029,
@@ -264,6 +307,66 @@
 			"OS and Vision model cache residency uncontrolled",
 			"Swift subprocess memory and OS temporary files not measured",
 			"historical raw JSON artifacts are not present in this checkout"
+		]
+	},
+	"visionCliScanFixture": {
+		"measuredHead": "78b8772b2f0a7608fc55a7ccb2a28ab7c66d3290",
+		"environment": {
+			"os": "macOS 27.3.1",
+			"architecture": "arm64",
+			"node": "v26.15.1"
+		},
+		"fixture": {
+			"path": "test/fixtures/vision-regressions.pdf",
+			"sha256": "48ddfe2f4f9b46ebe4756920a25c88e42ebc468936a4f37ea17d1d7cbf8ea335",
+			"bytes": 7257,
+			"pages": 13,
+			"synthetic": true
+		},
+		"command": "/usr/bin/time -l node src/cli/index.ts scan test/fixtures/vision-regressions.pdf --out <outside-checkout>/workspace --engine macos-vision --batch-size 10",
+		"results": [
+			{
+				"wallSeconds": 5.02,
+				"userSeconds": 2.54,
+				"systemSeconds": 0.83,
+				"maxResidentSetBytes": 302088192,
+				"workspaceBytes": 393789,
+				"workspaceFiles": 31,
+				"scannedPages": 13,
+				"cleanPages": 10,
+				"flaggedPages": 3,
+				"rawTimeOutput": "        5.02 real         2.54 user         0.83 sys\n           302088192  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n              105873  page reclaims\n               13439  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                  51  messages sent\n                  19  messages received\n                   0  signals received\n                2701  voluntary context switches\n               25038  involuntary context switches\n          6244125415  instructions retired\n          2099719858  cycles elapsed\n           124383352  peak memory footprint\n"
+			},
+			{
+				"wallSeconds": 2.03,
+				"userSeconds": 0.94,
+				"systemSeconds": 0.3,
+				"maxResidentSetBytes": 179355648,
+				"workspaceBytes": 393789,
+				"workspaceFiles": 31,
+				"scannedPages": 13,
+				"cleanPages": 10,
+				"flaggedPages": 3,
+				"rawTimeOutput": "        2.03 real         0.94 user         0.30 sys\n           179355648  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               69997  page reclaims\n                 122  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                  51  messages sent\n                  19  messages received\n                   0  signals received\n                  21  voluntary context switches\n               15809  involuntary context switches\n          5965104684  instructions retired\n          1951331436  cycles elapsed\n           125252088  peak memory footprint\n"
+			},
+			{
+				"wallSeconds": 2.08,
+				"userSeconds": 0.96,
+				"systemSeconds": 0.3,
+				"maxResidentSetBytes": 179339264,
+				"workspaceBytes": 393789,
+				"workspaceFiles": 31,
+				"scannedPages": 13,
+				"cleanPages": 10,
+				"flaggedPages": 3,
+				"rawTimeOutput": "        2.08 real         0.96 user         0.30 sys\n           179339264  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               69963  page reclaims\n                 210  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                  51  messages sent\n                  19  messages received\n                   0  signals received\n                  15  voluntary context switches\n               16287  involuntary context switches\n          5967829650  instructions retired\n          2052468980  cycles elapsed\n           125088032  peak memory footprint\n"
+			}
+		],
+		"limits": [
+			"The first run compiled the Swift Vision helper because the temporary checkout had no compiled helper; later processes reused it.",
+			"Apple Vision model and operating-system cache states were not controlled, so the first run is not claimed as a cold-model measurement.",
+			"The fixture is synthetic and this forced macos-vision path is not a representative default-conversion corpus; no OCR-quality claim is made.",
+			"Peak temporary storage, per-child resource use, and network use were not measured."
 		]
 	}
 }

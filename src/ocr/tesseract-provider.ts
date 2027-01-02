@@ -409,7 +409,13 @@ export class TesseractOcrProvider implements OcrProvider {
 				: options.pages.filter(p => p >= 1 && p <= totalPages);
 
 		const tempDir = mkdtempSync(join(tmpdir(), 'pdf2epub-tess-'));
-		const worker = await createWorker(normalizeTesseractLang(options.language));
+		const cachePath = process.env.PDF2EPUB_TESSERACT_CACHE_PATH;
+		if (cachePath !== undefined) mkdirSync(cachePath, { recursive: true });
+		const language = normalizeTesseractLang(options.language);
+		const worker =
+			cachePath === undefined
+				? await createWorker(language)
+				: await createWorker(language, undefined, { cachePath });
 
 		try {
 			const pages: OcrPageResult[] = [];
