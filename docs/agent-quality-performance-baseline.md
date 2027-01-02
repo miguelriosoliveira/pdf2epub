@@ -290,6 +290,36 @@ do sistema não foram isolados. Os JSONs brutos históricos citados no log de #9
 não estão neste checkout; por isso, os tempos servem de baseline histórico
 documentado, não de uma nova análise independente dos registros brutos.
 
+### Scan CLI com Apple Vision no fixture sintético
+
+No head `78b8772`, executei três scans completos do fixture
+`test/fixtures/vision-regressions.pdf` (13 páginas, 7.257 bytes; SHA-256
+`48ddfe2f4f9b46ebe4756920a25c88e42ebc468936a4f37ea17d1d7cbf8ea335`) em
+processos Node novos, com `--engine macos-vision --batch-size 10`. A saída de
+cada run foi escrita fora do checkout. Ambiente: macOS 27.3.1, arm64, Node
+26.15.1.
+
+| Run | Wall time | CPU user | CPU system | RSS máximo reportado | Workspace escrito |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5,02 s | 2,54 s | 0,83 s | 302.088.192 bytes | 393.789 bytes, 31 arquivos |
+| 2 | 2,03 s | 0,94 s | 0,30 s | 179.355.648 bytes | 393.789 bytes, 31 arquivos |
+| 3 | 2,08 s | 0,96 s | 0,30 s | 179.339.264 bytes | 393.789 bytes, 31 arquivos |
+
+A mediana dos três tempos de parede foi 2,08 s (intervalo 2,03–5,02 s), ou
+6,25 páginas/s pela mediana; a faixa observada foi 2,59–6,40 páginas/s. A
+mediana do RSS reportado foi 179.355.648 bytes. Todos os runs digitalizaram 13
+páginas; 10 ficaram limpas e três precisaram de revisão.
+
+O primeiro run compilou o helper Swift do Vision, ausente no checkout
+temporário; os dois processos seguintes reutilizaram o binário compilado. Isso
+explica parte da diferença de tempo e não representa um estado frio do modelo.
+O estado do cache do Apple Vision e do sistema operacional não foi controlado.
+O fixture é sintético e o engine foi selecionado explicitamente; portanto, esta
+medição não representa um livro nem a conversão padrão e não sustenta uma
+afirmação de qualidade de OCR. O tamanho persistido do workspace foi medido
+depois de cada run; pico de armazenamento temporário, recursos isolados dos
+processos filhos e uso de rede não foram medidos.
+
 ## Oportunidades ranqueadas
 
 Os ranks ordenam a evidência disponível e a ação mais útil para reduzir a
