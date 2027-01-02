@@ -139,11 +139,14 @@ pares em ordem contrabalançada, com isolamento, cobertura, shuffle e seed 1000
 iguais. Cada run guarda tempo externo, contagens de testes, resumo e digest das
 coberturas, `lcov.info`, SHA e status do checkout antes e depois de medir, logs e
 amostras de `memory.current` e `cpu.stat` do cgroup v2. O digest bruto do
-LCOV preserva o arquivo original. A comparação normaliza apenas contagens
-positivas de linhas, branches e funções para um hit. As coordenadas, os zeros e
-a indicação de branch não executado são preservados. Um LCOV com codificação
-inválida ou com sintaxe de registro inválida conserva o digest bruto e invalida
-a comparação. Os testes do próprio benchmark ficam fora dos runs comparativos.
+LCOV preserva o arquivo original. A comparação normaliza contagens positivas de
+linhas, branches e funções para um hit. Também exclui da comparação de outcomes
+o par de branches em `src/coverage/metrics.ts:1404` que informa se um limite de
+tempo foi atingido; esse resultado pode mudar com o pool enquanto a suíte
+continua passando. As demais coordenadas, os zeros e branches não executados
+são preservados. Um LCOV com codificação inválida ou sintaxe de registro
+inválida conserva o digest bruto e invalida a comparação. Os testes do próprio
+benchmark ficam fora dos runs comparativos.
 A lista exata é registrada em `metadata.method.excludedHarnessTests` no JSON
 bruto. Testes sintéticos que medem qualificação e tempos quase instantâneos são
 excluídos pelo padrão em `metadata.method.testNamePattern`, pois o ruído do

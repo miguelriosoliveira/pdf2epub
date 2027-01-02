@@ -32,6 +32,11 @@ export const BENCHMARK_HARNESS_EXCLUDES = [
 ] as const;
 export const BENCHMARK_TEST_NAME_PATTERN =
 	'^(?!.*(?:runs the full deterministic offline qualification script cleanly and formats aggregate results without private data|reports median and dispersion for paired runs and each measured phase|marks renderBuffersBounded as null when unmeasured and distinguishes memory by phase)).*$';
+const TIMING_GATE_COVERAGE_BRANCH = {
+	source: 'src/coverage/metrics.ts',
+	line: 1404,
+	block: 115,
+} as const;
 const UNIFIED_CGROUP_CONTROLLER = /^0:{2}/u;
 const SYSTEM_GIT_EXECUTABLE = '/usr/bin/git';
 
@@ -402,15 +407,47 @@ async function coverageDigests(
 	if (contents === null) return { lcovSha256: null, coverageOutcomeSha256: null };
 	const lcovSha256 = createHash('sha256').update(contents).digest('hex');
 	try {
-		// Keep source and coverage coordinates, misses, unexecuted branches, and totals.
-		// A positive execution count is the same hit even if a timer fires more often.
-		const asHit = (_entry: string, prefix: string) => `${prefix}1`;
 		const decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(contents);
 		if (!hasValidLcovStructure(decoded)) throw new Error('Malformed LCOV structure.');
+		// Keep source and coverage coordinates, misses, unexecuted branches, and totals.
+		// Positive hit counts are equivalent; this gate's branch outcome is timing-sensitive.
+		let source = '';
+		let timingGateBranchCount = 0;
+		let timingGateBranchHits = 0;
 		const outcomes = decoded
-			.replace(/^(FNDA:)0*[1-9]\d*(?=,)/gmu, asHit)
-			.replace(/^(DA:\d+,)0*[1-9]\d*(?=,|$)/gmu, asHit)
-			.replace(/^(BRDA:\d+,[^,\r\n]+,[^,\r\n]+,)0*[1-9]\d*$/gmu, asHit);
+			.split(/\r?\n/u)
+			.flatMap(line => {
+				if (line.startsWith('SF:')) source = line.slice(3);
+				if (source === TIMING_GATE_COVERAGE_BRANCH.source) {
+					const branch = /^BRDA:1404,115,[01],(\d+|-)$/u.exec(line);
+					if (branch) {
+						timingGateBranchCount += 1;
+						if (branch[1] !== '-' && Number(branch[1]) > 0) timingGateBranchHits += 1;
+						return [];
+					}
+					if (line.startsWith('BRF:'))
+						return [`BRF:${Number(line.slice(4)) - timingGateBranchCount}`];
+					if (line.startsWith('BRH:'))
+						return [`BRH:${Number(line.slice(4)) - timingGateBranchHits}`];
+				}
+				if (/^FNDA:0*[1-9]\d*(?=,)/u.test(line))
+					return [
+						line.replace(/^(FNDA:)0*[1-9]\d*(?=,)/u, (_match, prefix: string) => `${prefix}1`),
+					];
+				if (/^DA:\d+,0*[1-9]\d*(?=,|$)/u.test(line))
+					return [
+						line.replace(/^(DA:\d+,)0*[1-9]\d*(?=,|$)/u, (_match, prefix: string) => `${prefix}1`),
+					];
+				if (/^BRDA:\d+,[^,\r\n]+,[^,\r\n]+,0*[1-9]\d*$/u.test(line))
+					return [
+						line.replace(
+							/^(BRDA:\d+,[^,\r\n]+,[^,\r\n]+,)0*[1-9]\d*$/u,
+							(_match, prefix: string) => `${prefix}1`,
+						),
+					];
+				return [line];
+			})
+			.join('\n');
 		return {
 			lcovSha256,
 			coverageOutcomeSha256: createHash('sha256').update(outcomes).digest('hex'),
@@ -650,7 +687,14 @@ function createMetadata(
 			memorySampleIntervalMs,
 			excludedHarnessTests: BENCHMARK_HARNESS_EXCLUDES,
 			testNamePattern: BENCHMARK_TEST_NAME_PATTERN,
-			coverageComparison: 'exact-lcov-except-positive-hit-counts',
+			coverageComparison: 'exact-lcov-except-positive-hit-counts-and-timing-gate-branch-outcome',
+			coverageOutcomeExclusions: [
+				{
+					...TIMING_GATE_COVERAGE_BRANCH,
+					reason:
+						'The 50-page qualification measures elapsed time under different pool scheduling.',
+				},
+			],
 		},
 		limitations: [
 			'Cgroup CPU and memory values cover the runner cgroup, not only the Vitest process tree.',

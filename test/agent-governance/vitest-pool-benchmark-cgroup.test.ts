@@ -43,6 +43,7 @@ function expectHarnessExcluded(commands: string[][]) {
 type ShimFault =
 	| 'missing-test-report'
 	| 'different-coverage'
+	| 'different-timing-gate-outcome'
 	| 'different-hit-counts'
 	| 'different-padded-hit-counts'
 	| 'malformed-lcov'
@@ -73,7 +74,7 @@ if (args.includes('vitest') && args.includes('--version')) {
 	const resultPath = args.find(arg => arg.startsWith('--outputFile='))?.slice('--outputFile='.length);
 	const coverageDir = args.find(arg => arg.startsWith('--coverage.reportsDirectory='))?.slice('--coverage.reportsDirectory='.length);
 	if (!resultPath || !coverageDir) process.exit(2);
-	const fault = ${JSON.stringify(fault)} === 'malformed-record-body' || ${JSON.stringify(fault)} === 'inconsistent-lcov-line-totals' || ${JSON.stringify(fault)} === 'inconsistent-lcov-function-totals' || ${JSON.stringify(fault)} === 'inconsistent-lcov-branch-totals' || ${JSON.stringify(fault)} === 'mismatched-lcov-function-records'
+	const fault = ${JSON.stringify(fault)} === 'malformed-record-body' || ${JSON.stringify(fault)} === 'inconsistent-lcov-line-totals' || ${JSON.stringify(fault)} === 'inconsistent-lcov-function-totals' || ${JSON.stringify(fault)} === 'inconsistent-lcov-branch-totals' || ${JSON.stringify(fault)} === 'mismatched-lcov-function-records' || ${JSON.stringify(fault)} === 'different-timing-gate-outcome'
 		? ${JSON.stringify(fault)}
 		: args.includes('--pool=threads') ? ${JSON.stringify(fault ?? null)} : null;
 	if (fault === 'missing-test-report') {
@@ -91,6 +92,24 @@ if (args.includes('vitest') && args.includes('--version')) {
 	const filename = invalidEncoding ? String.fromCharCode(args.includes('--pool=threads') ? 129 : 128) : 'example';
 	const lcov = ${JSON.stringify(fault)} === 'malformed-lcov'
 		? 'this is not LCOV\\n'
+		: ${JSON.stringify(fault)} === 'different-timing-gate-outcome'
+			? [
+				'TN:',
+				'SF:src/coverage/metrics.ts',
+				'FN:1404,timingGate',
+				'FNDA:1,timingGate',
+				'FNF:1',
+				'FNH:1',
+				'DA:1404,1',
+				'BRDA:1404,115,0,1',
+				'BRDA:1404,115,1,' + Number(args.includes('--pool=threads')),
+				'BRF:2',
+				'BRH:' + (1 + Number(args.includes('--pool=threads'))),
+				'LF:1',
+				'LH:1',
+				'end_of_record',
+				'',
+			].join('\\n')
 		: ${JSON.stringify(fault)} === 'malformed-record-body'
 			? 'SF:src/example.ts\\nnot LCOV\\nend_of_record\\n'
 			: ${JSON.stringify(fault)} === 'inconsistent-lcov-line-totals'
@@ -363,6 +382,7 @@ it('records why a required cgroup is unavailable and starts no measurements', as
 it.each([
 	{ scenario: 'missing-test-report', fault: 'missing-test-report', valid: false },
 	{ scenario: 'different-coverage', fault: 'different-coverage', valid: false },
+	{ scenario: 'timing gate outcome differs', fault: 'different-timing-gate-outcome', valid: true },
 	{ scenario: 'different-hit-counts', fault: 'different-hit-counts', valid: true },
 	{ scenario: 'malformed-lcov', fault: 'malformed-lcov', valid: false },
 	{ scenario: 'malformed record body', fault: 'malformed-record-body', valid: false },
@@ -424,7 +444,18 @@ it.each([
 				},
 			});
 			const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
-			expect(exitCode).toBe(valid ? 0 : 1);
+			expect(
+				exitCode,
+				JSON.stringify({
+					checks: report.checks,
+					coverage: report.runs.map(
+						(run: { pool: string; coverageOutcomeSha256: string | null }) => ({
+							pool: run.pool,
+							digest: run.coverageOutcomeSha256,
+						}),
+					),
+				}),
+			).toBe(valid ? 0 : 1);
 			expect(report.status).toBe(valid ? 'complete' : 'invalid');
 			expect(report.runs).toHaveLength(12);
 			expect(report.checks.coverageOutcomesIdentical).toBe(valid || fault === undefined);
@@ -454,6 +485,17 @@ it.each([
 				expect(report.checks.testCountsConsistent).toBe(true);
 				expect(report.runs[0].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
 				expect(report.runs[1].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
+				if (fault === 'different-timing-gate-outcome') {
+					expect(report.runs[0].lcovSha256).not.toBe(report.runs[1].lcovSha256);
+					expect(report.runs[0].coverageOutcomeSha256).toBe(report.runs[1].coverageOutcomeSha256);
+					expect(report.metadata.method.coverageOutcomeExclusions).toContainEqual({
+						source: 'src/coverage/metrics.ts',
+						line: 1404,
+						block: 115,
+						reason:
+							'The 50-page qualification measures elapsed time under different pool scheduling.',
+					});
+				}
 				if (
 					fault !== 'malformed-lcov' &&
 					fault !== 'malformed-record-body' &&
