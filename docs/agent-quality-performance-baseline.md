@@ -1,18 +1,18 @@
 # Baseline de desempenho e oportunidades (#66)
 
 - **Data:** 2027-01-02
-- **SHA medido:** `3efaf0d856c9a67109f8000bcce520eb8bb173b6`
+- **SHA medido:** `3b8aa520015159bfcc346144747f2e8a65ab47ed`
 - **Base:** `c4bedbffa619d6d15280a803efb37fe19ed8003b`
 
 ## Decisão
 
-Não há evidência para otimizar conversão ou OCR. Há uma candidata mensurada na
-suíte: o pool `threads` preservando isolamento baixou o tempo mediano local em
-11%, mas elevou o RSS máximo reportado em cerca de 557 MB. O RSS total
-simultâneo por worker e por job não foi medido. Não mudar a configuração
-antes da revisão independente e de uma medição equivalente no runner de CI.
-Desabilitar isolamento globalmente falhou oito testes numa ordem embaralhada
-com seed fixo; o controle isolado passou os mesmos testes.
+Não há evidência para otimizar conversão ou OCR. Duas medições Ubuntu válidas
+indicam que `threads` com isolamento pode reduzir a duração da suíte em 0,6–3,4%,
+com delta de memória do cgroup 25–29% maior. A vantagem de tempo é pequena e
+variou entre jobs; não mudar a configuração antes de uma revisão independente
+e de uma decisão explícita sobre o custo de memória. Desabilitar isolamento
+globalmente falhou oito testes numa ordem embaralhada com seed fixo; o controle
+isolado passou os mesmos testes.
 
 Também há uma falha pequena de reprodutibilidade no diretório de evidência do
 verificador: duas execuções iniciadas no mesmo segundo colidiram. Ela não reduz
@@ -168,38 +168,43 @@ O workflow só dispara ao enviar a branch
 registra o método para o Ubuntu. A evidência deve ser gravada fora do checkout;
 a CLI rejeita um diretório de saída dentro da árvore medida para que os próprios
 artefatos não invalidem a integridade do checkout. O script invalida a
-comparação se os testes falharem, mudarem as contagens de resultados, as linhas
-ou branches cobertos divergirem, o SHA ou o status do checkout mudar entre os
-pontos de inspeção, a telemetria de memória ou CPU ficar incompleta, ou o
-cgroup exigido não estiver disponível.
+comparação se os testes falharem, mudarem as contagens de resultados, divergirem
+outcomes fora do par temporal explicitamente excluído, o SHA ou o status do
+checkout mudar entre os pontos de inspeção, a telemetria de memória ou CPU
+ficar incompleta, ou o cgroup exigido não estiver disponível.
 
 As primeiras comparações Ubuntu foram invalidadas por `pdfinfo`, arquivos
-gerados no checkout e outcomes de cobertura inconsistentes. A medição válida
-mais recente foi executada no commit
-[`3efaf0d`](https://github.com/miguelriosoliveira/pdf2epub/commit/3efaf0d856c9a67109f8000bcce520eb8bb173b6),
-no [run 53331210822](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53331210822).
-O artefato bruto, retido por sete dias pelo GitHub Actions, contém `benchmark.json`,
-os 12 LCOVs, resultados JSON e logs por run.
+gerados no checkout e outcomes de cobertura inconsistentes. Duas comparações
+válidas foram executadas no mesmo código de benchmark: o
+[`run 53331210822`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53331210822)
+no commit `3efaf0d` e o
+[`run 53332058831`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53332058831)
+no SHA deste relatório. Cada artefato bruto, retido por sete dias pelo GitHub
+Actions, contém `benchmark.json`, os 12 LCOVs, resultados JSON e logs por run.
 
-No Ubuntu 26.04, Node 26.15.1 e Vitest 5.1.2, cada pool passou seis vezes com
-619 testes aprovados, zero falhas e 17 pendentes. O conjunto conserva o teste
-de qualificação de 50 páginas e exclui três probes sintéticos de tempo, além
-dos três testes do próprio harness. A ordem foi contrabalançada, com isolamento,
-shuffle e seed 1000 iguais. Todos os checks de comparabilidade passaram:
-contagens iguais, outcomes de cobertura comparáveis, checkout imutável e
-telemetria completa de CPU e memória do cgroup.
+No Ubuntu 26.04, Node 26.15.1 e Vitest 5.1.2, em cada job válido os pools
+passaram seis vezes com 619 testes aprovados, zero falhas e 17 pendentes. O
+conjunto conserva o teste de qualificação de 50 páginas e exclui três probes
+sintéticos de tempo, além dos três testes do próprio harness. A ordem foi
+contrabalançada, com isolamento, shuffle e seed 1000 iguais. Todos os checks de
+comparabilidade passaram: contagens iguais, outcomes de cobertura comparáveis,
+checkout imutável e telemetria completa de CPU e memória do cgroup.
 
-| Pool      | Mediana externa |       Intervalo | Delta mediano de memória do cgroup |   CPU mediana |
-| --------- | --------------: | --------------: | ---------------------------------: | ------------: |
-| `forks`   |        14,093 s | 14,012–15,510 s |                  574.828.544 bytes | 48.319.461 µs |
-| `threads` |        13,608 s | 13,418–13,621 s |                  739.287.040 bytes | 46.135.942 µs |
+| Run         | Pool      | Mediana externa |       Intervalo | Delta mediano de memória do cgroup |
+| ----------- | --------- | --------------: | --------------: | ---------------------------------: |
+| 53331210822 | `forks`   |        14,093 s | 14,012–15,510 s |                  574.828.544 bytes |
+| 53331210822 | `threads` |        13,608 s | 13,418–13,621 s |                  739.287.040 bytes |
+| 53332058831 | `forks`   |        16,565 s | 15,920–17,767 s |                  567.851.008 bytes |
+| 53332058831 | `threads` |        16,466 s | 15,598–17,164 s |                  710.146.048 bytes |
 
-`threads` foi 485 ms mais rápido na diferença entre medianas (3,4%); os seis deltas pareados
-de wall time favoreceram `threads`, com mediana de 498,1 ms e intervalo de
-391,6–1.988,9 ms. O delta mediano de memória foi 164.458.496 bytes (28,6%) maior
-em `threads`; cinco dos seis pares também usaram mais memória com esse pool.
-CPU mediana caiu 4,5%. O resultado é uma comparação válida desta carga CI, não
-um benchmark de conversão nem uma estimativa de custo.
+No primeiro job, `threads` foi 485 ms (3,4%) mais rápido na diferença entre
+medianas, com delta pareado mediano de 498 ms; os seis pares favoreceram
+`threads`. No segundo, a diferença entre medianas caiu a 99 ms (0,6%), o delta
+pareado mediano foi 205 ms e quatro dos seis pares favoreceram `threads`. Em
+ambos os jobs, cinco de seis pares tiveram mais delta de memória com `threads`,
+e a mediana foi 142–164 MB (25–29%) maior. Isso sustenta a comparabilidade do benchmark, mas deixa o ganho de
+tempo incerto e pequeno diante do custo de memória. É uma comparação desta
+carga de CI, não um benchmark de conversão nem uma estimativa de custo.
 
 A única exceção declarada de cobertura é o par de branches do gate temporal em
 `src/coverage/metrics.ts:1404`, cujo resultado pode variar conforme o
@@ -213,7 +218,8 @@ runner, incluem o baseline do job e podem incluir outros processos; a memória �
 amostrada a cada 100 ms e picos menores podem escapar. O caminho, limites do
 cgroup, intervalo e testes excluídos ficam no JSON bruto para indicar o escopo.
 A medição não calcula custo financeiro de Actions. Não trocar o pool padrão
-antes de revisar o artefato e confirmar que as coberturas coincidem.
+antes de revisão independente e decisão sobre o custo de memória; a comparação
+de cobertura segue a exceção temporal explícita acima.
 
 A instalação usa Vitest 5.1.2. A CLI local aceita `--no-isolate`,
 `--sequence.shuffle` e `--sequence.seed`, e também inclui o subcomando
@@ -261,13 +267,13 @@ documentado, não de uma nova análise independente dos registros brutos.
 
 ## Oportunidades ranqueadas
 
-| Rank | Hipótese e baseline                                                                                                                        | Método e condições adversas                                                                                                                                     | Benefício estimado                                                                         | Incerteza                                                                 | Risco de merge                                                           | Disposição                                                                                                    |
-| ---: | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-|    1 | `pool: 'threads'` com isolamento no Ubuntu: 13,608 s contra 14,093 s em `forks`; delta mediano de memória 739 MB contra 575 MB.            | Seis pares contrabalançados, seed e cobertura iguais; o workflow e o harness guardam evidência bruta. A medição inclui os testes de qualificação de 50 páginas. | 0,484 s (3,4%) menos no Vitest; custo/benefício de memória desfavorável em 164 MB (28,6%). | Média: um runner e uma janela; RSS é do cgroup e amostrado a cada 100 ms. | Alto: `vitest.config.ts` é configuração de teste classificada como alto. | Candidato mensurado; não adotado. Revisão independente e medição repetida ainda devem desafiar ganho e custo. |
-|    2 | Tornar único o diretório de evidência do verificador. Uma repetição imediata no mesmo segundo colidiu; cinco execuções espaçadas passaram. | Reproduzir duas invocações em um segundo e comparar com execuções espaçadas; confirmar em mais de um timestamp e head.                                          | Nenhum ganho de runtime; evita perder uma amostra e repetir a medição.                     | Baixa para a colisão observada; média para a frequência em uso real.      | Alto: `src/verification/**` é código classificado como alto.             | Candidato de confiabilidade; revisão independente deve tentar refutar a causa.                                |
-|    3 | Procurar setup removível na CI. `ci` mede 97 s e cobertura 11 s; macOS mede 83 s e o teste Vision 53 s.                                    | Capturar duração por etapa para amostras pareadas de Linux e macOS, incluindo sucesso e falha; comparar checkout, instalação e testes.                          | Não estimável sem duração por etapa.                                                       | Alta: amostra pequena de jobs, não de todos os passos.                    | Alto: alterações de workflow.                                            | Não alterar cache, runner, setup ou sharding ainda.                                                           |
-|    4 | Medir espera, runtime e recursos dos agentes antes de otimizar tool calls. O schema existe, mas não há amostra real consentida.            | Obter conjunto opt-in redigido de producers nativos; conferir valores indisponíveis e retries sem exportar prompts, respostas ou caminhos pessoais.             | Desconhecido; não estimar custo ou economia.                                               | Alta até haver dados.                                                     | Alto para coleta de telemetria e dados de custo.                         | Sem alteração nem acesso a contas nesta PR.                                                                   |
-|    — | Otimizar OCR ou coverage. O baseline Vision de 50 páginas mede 16–22% de overhead.                                                         | Verificações determinísticas, teste Vision repetido e qualificação #9; faltam métricas frias e I/O.                                                             | Nenhum benefício comprovado.                                                               | Média para runtime aquecido; alta para estado frio e I/O.                 | Médio para produto.                                                      | Rejeitado por falta de gargalo medido.                                                                        |
+| Rank | Hipótese e baseline                                                                                                                                               | Método e condições adversas                                                                                                                         | Benefício estimado                                                                | Incerteza                                                                                               | Risco de merge                                                           | Disposição                                                                                                                                |
+| ---: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+|    1 | `pool: 'threads'` com isolamento: em dois jobs Ubuntu, medianas 13,608–16,466 s contra 14,093–16,565 s em `forks`; delta de memória 710–739 MB contra 568–575 MB. | Dois jobs, seis pares contrabalançados por job, seed e cobertura iguais; ambos incluem a qualificação de 50 páginas e têm artefatos brutos.         | 0,099–0,485 s (0,6–3,4%) mais rápido; delta de memória 142–164 MB (25–29%) maior. | Alta: um runner e duas janelas; diferença de wall variou e memória do cgroup é amostrada a cada 100 ms. | Alto: `vitest.config.ts` é configuração de teste classificada como alto. | Não adotado: ganho pequeno e variável com custo de memória consistente. A revisão independente ainda precisa desafiar os dois resultados. |
+|    2 | Tornar único o diretório de evidência do verificador. Uma repetição imediata no mesmo segundo colidiu; cinco execuções espaçadas passaram.                        | Reproduzir duas invocações em um segundo e comparar com execuções espaçadas; confirmar em mais de um timestamp e head.                              | Nenhum ganho de runtime; evita perder uma amostra e repetir a medição.            | Baixa para a colisão observada; média para a frequência em uso real.                                    | Alto: `src/verification/**` é código classificado como alto.             | Candidato de confiabilidade; revisão independente deve tentar refutar a causa.                                                            |
+|    3 | Procurar setup removível na CI. `ci` mede 97 s e cobertura 11 s; macOS mede 83 s e o teste Vision 53 s.                                                           | Capturar duração por etapa para amostras pareadas de Linux e macOS, incluindo sucesso e falha; comparar checkout, instalação e testes.              | Não estimável sem duração por etapa.                                              | Alta: amostra pequena de jobs, não de todos os passos.                                                  | Alto: alterações de workflow.                                            | Não alterar cache, runner, setup ou sharding ainda.                                                                                       |
+|    4 | Medir espera, runtime e recursos dos agentes antes de otimizar tool calls. O schema existe, mas não há amostra real consentida.                                   | Obter conjunto opt-in redigido de producers nativos; conferir valores indisponíveis e retries sem exportar prompts, respostas ou caminhos pessoais. | Desconhecido; não estimar custo ou economia.                                      | Alta até haver dados.                                                                                   | Alto para coleta de telemetria e dados de custo.                         | Sem alteração nem acesso a contas nesta PR.                                                                                               |
+|    — | Otimizar OCR ou coverage. O baseline Vision de 50 páginas mede 16–22% de overhead.                                                                                | Verificações determinísticas, teste Vision repetido e qualificação #9; faltam métricas frias e I/O.                                                 | Nenhum benefício comprovado.                                                      | Média para runtime aquecido; alta para estado frio e I/O.                                               | Médio para produto.                                                      | Rejeitado por falta de gargalo medido.                                                                                                    |
 
 ## Verificação independente e próximos passos
 
