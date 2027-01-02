@@ -34,7 +34,9 @@ function expectHarnessExcluded(commands: string[][]) {
 	}
 }
 
-function writePnpmShim(binDir: string, delayMs = 0): string {
+type ShimFault = 'missing-test-report' | 'different-coverage';
+
+function writePnpmShim(binDir: string, delayMs = 0, fault?: ShimFault): string {
 	const pnpmPath = join(binDir, 'pnpm');
 	writeFileSync(
 		pnpmPath,
@@ -54,10 +56,16 @@ if (args.includes('vitest') && args.includes('--version')) {
 	const resultPath = args.find(arg => arg.startsWith('--outputFile='))?.slice('--outputFile='.length);
 	const coverageDir = args.find(arg => arg.startsWith('--coverage.reportsDirectory='))?.slice('--coverage.reportsDirectory='.length);
 	if (!resultPath || !coverageDir) process.exit(2);
+	const fault = args.includes('--pool=threads') ? ${JSON.stringify(fault ?? null)} : null;
+	if (fault === 'missing-test-report') {
+		process.stderr.write('Vitest stopped before writing its reports.\\n');
+		process.exit(1);
+	}
 	await mkdir(dirname(resultPath), { recursive: true });
 	await mkdir(coverageDir, { recursive: true });
 	await writeFile(resultPath, JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true }));
-	await writeFile(join(coverageDir, 'lcov.info'), 'TN:\\nSF:src/example.ts\\nend_of_record\\n');
+	const coveredFile = fault === 'different-coverage' ? 'src/other.ts' : 'src/example.ts';
+	await writeFile(join(coverageDir, 'lcov.info'), 'TN:\\nSF:' + coveredFile + '\\nend_of_record\\n');
 	if (${delayMs} > 0) await new Promise(resolve => setTimeout(resolve, ${delayMs}));
 }
 `,
@@ -259,3 +267,67 @@ it('rejects a non-positive memory sampling interval before starting runs', async
 		'Memory sample interval must be a positive safe integer.',
 	);
 });
+
+it('records why a required cgroup is unavailable and starts no measurements', async () => {
+	const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-no-cgroup-'));
+	const outputDir = join(tempRoot, 'evidence');
+	try {
+		const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
+			createCgroup: () => null,
+			vitestCommand: { executable: writePnpmShim(tempRoot), prefixArgs: ['exec', 'vitest'] },
+		});
+		const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
+		expect(exitCode).toBe(1);
+		expect(report).toMatchObject({
+			status: 'invalid',
+			failureReason: 'Required Linux cgroup v2 memory.current is unavailable.',
+			metadata: { cgroup: null },
+			runs: [],
+		});
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+});
+
+it.each(['missing-test-report', 'different-coverage'] as const)(
+	'preserves partial evidence and rejects measurements with %s',
+	async fault => {
+		const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-invalid-measurement-'));
+		const outputDir = join(tempRoot, 'evidence');
+		try {
+			let cpuUsage = 0;
+			const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
+				createCgroup: () => fakeCgroup(() => ++cpuUsage),
+				memorySampleIntervalMs: 1,
+				vitestCommand: {
+					executable: writePnpmShim(tempRoot, 20, fault),
+					prefixArgs: ['exec', 'vitest'],
+				},
+			});
+			const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
+			expect(exitCode).toBe(1);
+			expect(report.status).toBe('invalid');
+			expect(report.runs).toHaveLength(12);
+			expect(report.checks.coverageHashesIdentical).toBe(false);
+			if (fault === 'missing-test-report') {
+				expect(report.checks.allRunsPassed).toBe(false);
+				expect(report.runs[1]).toMatchObject({
+					pool: 'threads',
+					exitCode: 1,
+					tests: null,
+					lcovSha256: null,
+				});
+				expect(readFileSync(join(outputDir, report.runs[1].stderrFile), 'utf8')).toContain(
+					'Vitest stopped before writing its reports.',
+				);
+			} else {
+				expect(report.checks.allRunsPassed).toBe(true);
+				expect(report.checks.testCountsConsistent).toBe(true);
+				expect(report.runs[0].lcovSha256).not.toBe(report.runs[1].lcovSha256);
+			}
+		} finally {
+			rmSync(tempRoot, { recursive: true, force: true });
+		}
+	},
+	10_000,
+);
