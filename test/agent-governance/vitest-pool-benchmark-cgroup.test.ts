@@ -40,6 +40,7 @@ type ShimFault =
 	| 'different-coverage'
 	| 'different-hit-counts'
 	| 'different-padded-hit-counts'
+	| 'malformed-lcov'
 	| 'invalid-coverage-encoding';
 
 function writePnpmShim(binDir: string, delayMs = 0, fault?: ShimFault): string {
@@ -76,7 +77,7 @@ if (args.includes('vitest') && args.includes('--version')) {
 	const branchHitCount = fault === 'different-padded-hit-counts' ? '0007' : String(branchHits);
 	const invalidEncoding = ${JSON.stringify(fault)} === 'invalid-coverage-encoding';
 	const filename = invalidEncoding ? String.fromCharCode(args.includes('--pool=threads') ? 129 : 128) : 'example';
-	const lcov = [
+	const lcov = ${JSON.stringify(fault)} === 'malformed-lcov' ? 'this is not LCOV\\n' : [
 		'TN:', 'SF:src/' + filename + '.ts', 'FN:1,work', 'FNDA:' + hitCount + ',work', 'FNF:1', 'FNH:1',
 		'DA:1,' + hitCount, 'BRDA:1,0,0,' + branchHitCount, 'BRF:1', 'BRH:' + Number(branchHits > 0),
 		'LF:1', 'LH:1', 'end_of_record', '',
@@ -338,6 +339,7 @@ it.each([
 	{ scenario: 'missing-test-report', fault: 'missing-test-report', valid: false },
 	{ scenario: 'different-coverage', fault: 'different-coverage', valid: false },
 	{ scenario: 'different-hit-counts', fault: 'different-hit-counts', valid: true },
+	{ scenario: 'malformed-lcov', fault: 'malformed-lcov', valid: false },
 	{
 		scenario: 'different zero-padded positive hit counts',
 		fault: 'different-padded-hit-counts',
@@ -406,9 +408,12 @@ it.each([
 				expect(report.checks.testCountsConsistent).toBe(true);
 				expect(report.runs[0].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
 				expect(report.runs[1].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
-				expect(report.runs[0].lcovSha256).not.toBe(report.runs[1].lcovSha256);
+				if (fault !== 'malformed-lcov') {
+					expect(report.runs[0].lcovSha256).not.toBe(report.runs[1].lcovSha256);
+				}
 				if (fault === 'invalid-coverage-encoding')
 					expect(report.runs[0].coverageOutcomeSha256).toBeNull();
+				if (fault === 'malformed-lcov') expect(report.runs[0].coverageOutcomeSha256).toBeNull();
 			}
 		} finally {
 			rmSync(tempRoot, { recursive: true, force: true });

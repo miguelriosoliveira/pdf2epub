@@ -254,8 +254,27 @@ async function coverageDigests(
 		// Keep source and coverage coordinates, misses, unexecuted branches, and totals.
 		// A positive execution count is the same hit even if a timer fires more often.
 		const asHit = (_entry: string, prefix: string) => `${prefix}1`;
-		const outcomes = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-			.decode(contents)
+		const decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(contents);
+		if (decoded.includes('\0')) throw new Error('LCOV contains a NUL byte.');
+		let inRecord = false;
+		let recordCount = 0;
+		for (const line of decoded.split(/\r?\n/u)) {
+			if (line === '') continue;
+			if (line.startsWith('SF:')) {
+				if (inRecord || line.length === 3) throw new Error('Malformed LCOV source record.');
+				inRecord = true;
+				recordCount += 1;
+			} else if (line === 'end_of_record') {
+				if (!inRecord) throw new Error('Malformed LCOV record terminator.');
+				inRecord = false;
+			} else if (!inRecord) {
+				if (line !== 'TN:' && !line.startsWith('TN:')) {
+					throw new Error('LCOV content is outside a source record.');
+				}
+			}
+		}
+		if (recordCount === 0 || inRecord) throw new Error('LCOV has no complete source record.');
+		const outcomes = decoded
 			.replace(/^(FNDA:)0*[1-9]\d*(?=,)/gmu, asHit)
 			.replace(/^(DA:\d+,)0*[1-9]\d*(?=,|$)/gmu, asHit)
 			.replace(/^(BRDA:\d+,[^,\r\n]+,[^,\r\n]+,)0*[1-9]\d*$/gmu, asHit);
