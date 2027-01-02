@@ -294,8 +294,7 @@ function consumeLcovLineTotal(line: string, totals: LcovLineTotals): boolean {
 
 function lcovLineTotalsMatch(totals: LcovLineTotals | null): boolean {
 	return (
-		totals !== null &&
-		totals.foundTotal !== undefined &&
+		totals?.foundTotal !== undefined &&
 		totals.hitTotal !== undefined &&
 		totals.foundTotal === totals.dataRecords &&
 		totals.hitTotal === totals.hitRecords
