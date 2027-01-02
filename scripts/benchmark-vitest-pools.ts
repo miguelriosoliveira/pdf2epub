@@ -128,7 +128,7 @@ interface BenchmarkDependencies {
 	createCgroup?: () => Cgroup | null;
 	memorySampleIntervalMs?: number;
 	vitestCommand?: VitestCommand;
-	readCheckoutStatus?: (root: string) => string[];
+	readCheckout?: (root: string) => CheckoutState;
 }
 
 interface VitestCommand {
@@ -136,17 +136,22 @@ interface VitestCommand {
 	prefixArgs: string[];
 }
 
+interface CheckoutState {
+	headSha: string;
+	status: string[];
+}
+
 interface BenchmarkRuntime {
 	cgroup: Cgroup | null;
 	memorySampleIntervalMs: number;
 	vitestCommand: VitestCommand;
-	checkoutStatus: () => string[];
+	checkout: () => CheckoutState;
 }
 
-function readCheckoutStatus(root: string): string[] {
-	return execFileSync(
+function readCheckout(root: string): CheckoutState {
+	const records = execFileSync(
 		SYSTEM_GIT_EXECUTABLE,
-		['status', '--porcelain=v1', '-z', '--untracked-files=all'],
+		['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'],
 		{
 			cwd: root,
 			encoding: 'utf8',
@@ -154,6 +159,10 @@ function readCheckoutStatus(root: string): string[] {
 	)
 		.split('\0')
 		.filter(Boolean);
+	const headSha = /^# branch\.oid ((?:[a-f0-9]{40}|[a-f0-9]{64}))$/u.exec(records[0] ?? '')?.[1];
+	if (headSha === undefined) throw new Error('Git status did not identify a checked-out commit.');
+	const firstPath = records.findIndex(record => !record.startsWith('# '));
+	return { headSha, status: firstPath === -1 ? [] : records.slice(firstPath) };
 }
 
 function fileContents(path: string): string | null {
@@ -193,7 +202,7 @@ interface Run {
 	tests: ReturnType<typeof parseTestResults> | null;
 	lcovSha256: string | null;
 	coverageOutcomeSha256: string | null;
-	checkout: { before: string[]; after: string[] };
+	checkout: { before: CheckoutState; after: CheckoutState };
 	memory: {
 		baselineBytes: number | null;
 		peakDeltaBytes: number | null;
@@ -219,22 +228,24 @@ async function jsonFile(path: string): Promise<unknown> {
 async function coverageDigests(
 	path: string,
 ): Promise<Pick<Run, 'lcovSha256' | 'coverageOutcomeSha256'>> {
+	const contents = await readFile(path).catch(() => null);
+	if (contents === null) return { lcovSha256: null, coverageOutcomeSha256: null };
+	const lcovSha256 = createHash('sha256').update(contents).digest('hex');
 	try {
-		const contents = await readFile(path);
 		// Keep source and coverage coordinates, misses, unexecuted branches, and totals.
 		// A positive execution count is the same hit even if a timer fires more often.
 		const asHit = (_entry: string, prefix: string) => `${prefix}1`;
-		const outcomes = contents
-			.toString('utf8')
+		const outcomes = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+			.decode(contents)
 			.replace(/^(FNDA:)[1-9]\d*(?=,)/gmu, asHit)
 			.replace(/^(DA:\d+,)[1-9]\d*(?=,|$)/gmu, asHit)
 			.replace(/^(BRDA:\d+,[^,\r\n]+,[^,\r\n]+,)[1-9]\d*$/gmu, asHit);
 		return {
-			lcovSha256: createHash('sha256').update(contents).digest('hex'),
+			lcovSha256,
 			coverageOutcomeSha256: createHash('sha256').update(outcomes).digest('hex'),
 		};
 	} catch {
-		return { lcovSha256: null, coverageOutcomeSha256: null };
+		return { lcovSha256, coverageOutcomeSha256: null };
 	}
 }
 
@@ -431,14 +442,11 @@ function createMetadata(
 	startedAt: string,
 	memorySampleIntervalMs: number,
 	vitestCommand: VitestCommand,
-	initialCheckoutStatus: string[],
+	initialCheckout: CheckoutState,
 ) {
 	return {
 		startedAt,
-		headSha: execFileSync(SYSTEM_GIT_EXECUTABLE, ['rev-parse', 'HEAD'], {
-			cwd: root,
-			encoding: 'utf8',
-		}).trim(),
+		headSha: initialCheckout.headSha,
 		branch: process.env.GITHUB_REF_NAME ?? null,
 		runId: process.env.GITHUB_RUN_ID ?? null,
 		runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
@@ -456,8 +464,8 @@ function createMetadata(
 		availableParallelism: availableParallelism(),
 		cpuModel: cpus()[0]?.model ?? null,
 		hostMemoryBytes: totalmem(),
-		workingTreeClean: initialCheckoutStatus.length === 0,
-		initialCheckoutStatus,
+		workingTreeClean: initialCheckout.status.length === 0,
+		initialCheckoutStatus: initialCheckout.status,
 		cgroup: cgroup
 			? { path: cgroup.path, memoryLimitBytes: cgroup.memoryLimitBytes, cpuMax: cgroup.cpuMax }
 			: null,
@@ -486,7 +494,7 @@ async function createInitialReport(
 	startedAt: string,
 	memorySampleIntervalMs: number,
 	vitestCommand: VitestCommand,
-	initialCheckoutStatus: string[],
+	initialCheckout: CheckoutState,
 ): Promise<BenchmarkReport> {
 	const report: BenchmarkReport = {
 		version: 2,
@@ -497,7 +505,7 @@ async function createInitialReport(
 			startedAt,
 			memorySampleIntervalMs,
 			vitestCommand,
-			initialCheckoutStatus,
+			initialCheckout,
 		),
 		runs: [],
 	};
@@ -513,14 +521,14 @@ async function runScheduledBenchmarks(
 	outputDir: string,
 	runtime: BenchmarkRuntime,
 ): Promise<string | null> {
-	const { cgroup, memorySampleIntervalMs, vitestCommand, checkoutStatus } = runtime;
+	const { cgroup, memorySampleIntervalMs, vitestCommand, checkout } = runtime;
 	if (options.requireCgroup && cgroup === null) {
 		return 'Required Linux cgroup v2 memory.current is unavailable.';
 	}
 	for (let index = 0; index < POOL_ORDER.length; index += 1) {
 		const pool = POOL_ORDER[index];
 		if (pool === undefined) continue;
-		const before = checkoutStatus();
+		const before = checkout();
 		const run = await runVitest(
 			index,
 			pool,
@@ -530,7 +538,7 @@ async function runScheduledBenchmarks(
 			memorySampleIntervalMs,
 			vitestCommand,
 		);
-		report.runs.push({ ...run, checkout: { before, after: checkoutStatus() } });
+		report.runs.push({ ...run, checkout: { before, after: checkout() } });
 		await saveReport(join(outputDir, 'benchmark.json'), report);
 	}
 	return null;
@@ -561,15 +569,13 @@ function coverageOutcomesConsistent(runs: Run[]): boolean {
 	);
 }
 
-function checkoutStatusUnchanged(runs: Run[], initialCheckoutStatus: string[]): boolean {
-	const expected = JSON.stringify(initialCheckoutStatus);
+function checkoutStateUnchanged(runs: Run[], initialCheckout: CheckoutState): boolean {
+	const expectedStatus = JSON.stringify(initialCheckout.status);
+	const matches = (state: CheckoutState) =>
+		state.headSha === initialCheckout.headSha && JSON.stringify(state.status) === expectedStatus;
 	return (
 		runs.length === POOL_ORDER.length &&
-		runs.every(
-			run =>
-				JSON.stringify(run.checkout.before) === expected &&
-				JSON.stringify(run.checkout.after) === expected,
-		)
+		runs.every(run => matches(run.checkout.before) && matches(run.checkout.after))
 	);
 }
 
@@ -595,12 +601,12 @@ function cgroupCpuComplete(runs: Run[], cgroup: Cgroup | null): boolean {
 	);
 }
 
-function evaluateRuns(runs: Run[], cgroup: Cgroup | null, initialCheckoutStatus: string[]) {
+function evaluateRuns(runs: Run[], cgroup: Cgroup | null, initialCheckout: CheckoutState) {
 	const checks = {
 		allRunsPassed: allRunsPassed(runs),
 		testCountsConsistent: testCountsConsistent(runs),
 		coverageOutcomesIdentical: coverageOutcomesConsistent(runs),
-		checkoutStatusUnchanged: checkoutStatusUnchanged(runs, initialCheckoutStatus),
+		checkoutStateUnchanged: checkoutStateUnchanged(runs, initialCheckout),
 		cgroupMemoryComplete: cgroupMemoryComplete(runs, cgroup),
 		cgroupCpuComplete: cgroupCpuComplete(runs, cgroup),
 	};
@@ -612,9 +618,9 @@ async function finalizeReport(
 	outputDir: string,
 	failureReason: string | null,
 	cgroup: Cgroup | null,
-	initialCheckoutStatus: string[],
+	initialCheckout: CheckoutState,
 ): Promise<number> {
-	const evaluation = evaluateRuns(report.runs, cgroup, initialCheckoutStatus);
+	const evaluation = evaluateRuns(report.runs, cgroup, initialCheckout);
 	const valid = failureReason === null && evaluation.valid;
 	Object.assign(report, {
 		status: valid ? 'complete' : 'invalid',
@@ -657,8 +663,8 @@ export async function main(
 		executable: process.execPath,
 		prefixArgs: [resolve(root, 'node_modules/vitest/vitest.mjs')],
 	};
-	const checkoutStatus = () => (dependencies.readCheckoutStatus ?? readCheckoutStatus)(root);
-	const initialCheckoutStatus = checkoutStatus();
+	const checkout = () => (dependencies.readCheckout ?? readCheckout)(root);
+	const initialCheckout = checkout();
 	const report = await createInitialReport(
 		root,
 		outputDir,
@@ -666,15 +672,15 @@ export async function main(
 		startedAt,
 		memorySampleIntervalMs,
 		vitestCommand,
-		initialCheckoutStatus,
+		initialCheckout,
 	);
 	const failureReason = await runScheduledBenchmarks(options, report, root, outputDir, {
 		cgroup,
 		memorySampleIntervalMs,
 		vitestCommand,
-		checkoutStatus,
+		checkout,
 	});
-	return finalizeReport(report, outputDir, failureReason, cgroup, initialCheckoutStatus);
+	return finalizeReport(report, outputDir, failureReason, cgroup, initialCheckout);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {

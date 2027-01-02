@@ -34,7 +34,11 @@ function expectHarnessExcluded(commands: string[][]) {
 	}
 }
 
-type ShimFault = 'missing-test-report' | 'different-coverage' | 'different-hit-counts';
+type ShimFault =
+	| 'missing-test-report'
+	| 'different-coverage'
+	| 'different-hit-counts'
+	| 'invalid-coverage-encoding';
 
 function writePnpmShim(binDir: string, delayMs = 0, fault?: ShimFault): string {
 	const pnpmPath = join(binDir, 'pnpm');
@@ -66,11 +70,14 @@ if (args.includes('vitest') && args.includes('--version')) {
 	await writeFile(resultPath, JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true }));
 	const hits = fault === 'different-hit-counts' ? 7 : 1;
 	const branchHits = fault === 'different-coverage' ? 0 : hits;
-	await writeFile(join(coverageDir, 'lcov.info'), [
-		'TN:', 'SF:src/example.ts', 'FN:1,work', 'FNDA:' + hits + ',work', 'FNF:1', 'FNH:1',
+	const invalidEncoding = ${JSON.stringify(fault)} === 'invalid-coverage-encoding';
+	const filename = invalidEncoding ? String.fromCharCode(args.includes('--pool=threads') ? 129 : 128) : 'example';
+	const lcov = [
+		'TN:', 'SF:src/' + filename + '.ts', 'FN:1,work', 'FNDA:' + hits + ',work', 'FNF:1', 'FNH:1',
 		'DA:1,' + hits, 'BRDA:1,0,0,' + branchHits, 'BRF:1', 'BRH:' + Number(branchHits > 0),
 		'LF:1', 'LH:1', 'end_of_record', '',
-	].join('\\n'));
+	].join('\\n');
+	await writeFile(join(coverageDir, 'lcov.info'), Buffer.from(lcov, 'latin1'));
 	if (${delayMs} > 0) await new Promise(resolve => setTimeout(resolve, ${delayMs}));
 }
 `,
@@ -299,6 +306,8 @@ it.each([
 	{ scenario: 'different-coverage', fault: 'different-coverage', valid: false },
 	{ scenario: 'different-hit-counts', fault: 'different-hit-counts', valid: true },
 	{ scenario: 'checkout mutation', fault: undefined, valid: false },
+	{ scenario: 'commit changes with clean status', fault: undefined, valid: false },
+	{ scenario: 'invalid-coverage-encoding', fault: 'invalid-coverage-encoding', valid: false },
 ] as const)(
 	'preserves evidence and checks comparability with $scenario',
 	async ({ scenario, fault, valid }) => {
@@ -307,11 +316,22 @@ it.each([
 		try {
 			let cpuUsage = 0;
 			let statusCalls = 0;
+			const headSha = 'a'.repeat(40);
+			const differentHeadSha = 'b'.repeat(40);
+			const readCheckout = () => {
+				statusCalls += 1;
+				return {
+					headSha:
+						statusCalls > 2 && scenario === 'commit changes with clean status'
+							? differentHeadSha
+							: headSha,
+					status: statusCalls > 2 && scenario === 'checkout mutation' ? ['?? generated.txt'] : [],
+				};
+			};
 			const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
 				createCgroup: () => fakeCgroup(() => ++cpuUsage),
 				memorySampleIntervalMs: 1,
-				readCheckoutStatus: () =>
-					++statusCalls > 2 && scenario === 'checkout mutation' ? ['?? generated.txt'] : [],
+				readCheckout,
 				vitestCommand: {
 					executable: writePnpmShim(tempRoot, 20, fault),
 					prefixArgs: ['exec', 'vitest'],
@@ -321,10 +341,8 @@ it.each([
 			expect(exitCode).toBe(valid ? 0 : 1);
 			expect(report.status).toBe(valid ? 'complete' : 'invalid');
 			expect(report.runs).toHaveLength(12);
-			expect(report.checks.coverageOutcomesIdentical).toBe(
-				valid || scenario === 'checkout mutation',
-			);
-			expect(report.checks.checkoutStatusUnchanged).toBe(scenario !== 'checkout mutation');
+			expect(report.checks.coverageOutcomesIdentical).toBe(valid || fault === undefined);
+			expect(report.checks.checkoutStateUnchanged).toBe(fault !== undefined);
 			if (fault === 'missing-test-report') {
 				expect(report.checks.allRunsPassed).toBe(false);
 				expect(report.runs[1]).toMatchObject({
@@ -336,14 +354,23 @@ it.each([
 				expect(readFileSync(join(outputDir, report.runs[1].stderrFile), 'utf8')).toContain(
 					'Vitest stopped before writing its reports.',
 				);
-			} else if (scenario === 'checkout mutation') {
-				expect(report.runs[0].checkout).toEqual({ before: [], after: ['?? generated.txt'] });
+			} else if (fault === undefined) {
+				expect(report.metadata.headSha).toBe(headSha);
+				expect(report.runs[0].checkout).toEqual({
+					before: { headSha, status: [] },
+					after:
+						scenario === 'checkout mutation'
+							? { headSha, status: ['?? generated.txt'] }
+							: { headSha: differentHeadSha, status: [] },
+				});
 			} else {
 				expect(report.checks.allRunsPassed).toBe(true);
 				expect(report.checks.testCountsConsistent).toBe(true);
 				expect(report.runs[0].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
 				expect(report.runs[1].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
 				expect(report.runs[0].lcovSha256).not.toBe(report.runs[1].lcovSha256);
+				if (fault === 'invalid-coverage-encoding')
+					expect(report.runs[0].coverageOutcomeSha256).toBeNull();
 			}
 		} finally {
 			rmSync(tempRoot, { recursive: true, force: true });

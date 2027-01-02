@@ -137,11 +137,12 @@ Em 2027-01-01 foi preparado `.github/workflows/vitest-pool-benchmark.yaml` para
 medir `forks` e `threads` no mesmo job `ubuntu-latest`. O runner executa seis
 pares em ordem contrabalançada, com isolamento, cobertura, shuffle e seed 1000
 iguais. Cada run guarda tempo externo, contagens de testes, resumo e digest das
-coberturas, `lcov.info`, estado do checkout antes e depois de medir, logs e
+coberturas, `lcov.info`, SHA e status do checkout antes e depois de medir, logs e
 amostras de `memory.current` e `cpu.stat` do cgroup v2. O digest bruto do
 LCOV preserva o arquivo original. A comparação normaliza apenas contagens
 positivas de linhas, branches e funções para um hit. As coordenadas, os zeros e
-a indicação de branch não executado são preservados. Os testes do próprio
+a indicação de branch não executado são preservados. Um LCOV com codificação
+inválida conserva o digest bruto e invalida a comparação. Os testes do próprio
 benchmark ficam fora dos runs comparativos. A lista exata é
 registrada em `metadata.method.excludedHarnessTests` no JSON bruto. A suíte
 normal de `pnpm test:cov` continua incluindo esses testes. O resultado só é
@@ -152,7 +153,7 @@ O workflow só dispara ao enviar a branch
 `feat/66-vitest-pool-benchmark` ou por `workflow_dispatch`. Este documento
 registra o método para o Ubuntu. O script invalida a comparação se os testes
 falharem, mudarem as contagens de resultados, as linhas ou branches cobertos
-divergirem, o checkout mudar entre os pontos de inspeção, a telemetria de memória
+divergirem, o SHA ou o status do checkout mudar entre os pontos de inspeção, a telemetria de memória
 ou CPU ficar incompleta, ou o cgroup exigido não estiver disponível.
 
 A primeira tentativa Ubuntu falhou nos 12 runs por falta de `pdfinfo`. A
