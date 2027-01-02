@@ -244,6 +244,43 @@ async function jsonFile(path: string): Promise<unknown> {
 	}
 }
 
+function isValidLcovRecordEntry(line: string): boolean {
+	return (
+		/^FN:\d+,.+$/u.test(line) ||
+		/^FNDA:\d+,.+$/u.test(line) ||
+		/^FNF:\d+$/u.test(line) ||
+		/^FNH:\d+$/u.test(line) ||
+		/^BRDA:\d+,\d+,\d+,(?:\d+|-)$/u.test(line) ||
+		/^BRF:\d+$/u.test(line) ||
+		/^BRH:\d+$/u.test(line) ||
+		/^DA:\d+,\d+(?:,[^,\r\n]+)?$/u.test(line) ||
+		/^LF:\d+$/u.test(line) ||
+		/^LH:\d+$/u.test(line)
+	);
+}
+
+function hasValidLcovStructure(contents: string): boolean {
+	if (contents.includes('\0')) return false;
+	let inRecord = false;
+	let recordCount = 0;
+	for (const line of contents.split(/\r?\n/u)) {
+		if (line === '') continue;
+		if (line.startsWith('SF:')) {
+			if (inRecord || line.length === 3) return false;
+			inRecord = true;
+			recordCount += 1;
+		} else if (line === 'end_of_record') {
+			if (!inRecord) return false;
+			inRecord = false;
+		} else if (!inRecord) {
+			if (!line.startsWith('TN:')) return false;
+		} else if (!isValidLcovRecordEntry(line)) {
+			return false;
+		}
+	}
+	return recordCount > 0 && !inRecord;
+}
+
 async function coverageDigests(
 	path: string,
 ): Promise<Pick<Run, 'lcovSha256' | 'coverageOutcomeSha256'>> {
@@ -255,38 +292,7 @@ async function coverageDigests(
 		// A positive execution count is the same hit even if a timer fires more often.
 		const asHit = (_entry: string, prefix: string) => `${prefix}1`;
 		const decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(contents);
-		if (decoded.includes('\0')) throw new Error('LCOV contains a NUL byte.');
-		let inRecord = false;
-		let recordCount = 0;
-		for (const line of decoded.split(/\r?\n/u)) {
-			if (line === '') continue;
-			if (line.startsWith('SF:')) {
-				if (inRecord || line.length === 3) throw new Error('Malformed LCOV source record.');
-				inRecord = true;
-				recordCount += 1;
-			} else if (line === 'end_of_record') {
-				if (!inRecord) throw new Error('Malformed LCOV record terminator.');
-				inRecord = false;
-			} else if (!inRecord) {
-				if (line !== 'TN:' && !line.startsWith('TN:')) {
-					throw new Error('LCOV content is outside a source record.');
-				}
-			} else if (
-				!/^FN:\d+,.+$/u.test(line) &&
-				!/^FNDA:\d+,.+$/u.test(line) &&
-				!/^FNF:\d+$/u.test(line) &&
-				!/^FNH:\d+$/u.test(line) &&
-				!/^BRDA:\d+,\d+,\d+,(?:\d+|-)$/u.test(line) &&
-				!/^BRF:\d+$/u.test(line) &&
-				!/^BRH:\d+$/u.test(line) &&
-				!/^DA:\d+,\d+(?:,[^,\r\n]+)?$/u.test(line) &&
-				!/^LF:\d+$/u.test(line) &&
-				!/^LH:\d+$/u.test(line)
-			) {
-				throw new Error('Malformed LCOV source record entry.');
-			}
-		}
-		if (recordCount === 0 || inRecord) throw new Error('LCOV has no complete source record.');
+		if (!hasValidLcovStructure(decoded)) throw new Error('Malformed LCOV structure.');
 		const outcomes = decoded
 			.replace(/^(FNDA:)0*[1-9]\d*(?=,)/gmu, asHit)
 			.replace(/^(DA:\d+,)0*[1-9]\d*(?=,|$)/gmu, asHit)
