@@ -34,7 +34,7 @@ function expectHarnessExcluded(commands: string[][]) {
 	}
 }
 
-type ShimFault = 'missing-test-report' | 'different-coverage';
+type ShimFault = 'missing-test-report' | 'different-coverage' | 'different-hit-counts';
 
 function writePnpmShim(binDir: string, delayMs = 0, fault?: ShimFault): string {
 	const pnpmPath = join(binDir, 'pnpm');
@@ -64,8 +64,13 @@ if (args.includes('vitest') && args.includes('--version')) {
 	await mkdir(dirname(resultPath), { recursive: true });
 	await mkdir(coverageDir, { recursive: true });
 	await writeFile(resultPath, JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true }));
-	const coveredFile = fault === 'different-coverage' ? 'src/other.ts' : 'src/example.ts';
-	await writeFile(join(coverageDir, 'lcov.info'), 'TN:\\nSF:' + coveredFile + '\\nend_of_record\\n');
+	const hits = fault === 'different-hit-counts' ? 7 : 1;
+	const branchHits = fault === 'different-coverage' ? 0 : hits;
+	await writeFile(join(coverageDir, 'lcov.info'), [
+		'TN:', 'SF:src/example.ts', 'FN:1,work', 'FNDA:' + hits + ',work', 'FNF:1', 'FNH:1',
+		'DA:1,' + hits, 'BRDA:1,0,0,' + branchHits, 'BRF:1', 'BRH:' + Number(branchHits > 0),
+		'LF:1', 'LH:1', 'end_of_record', '',
+	].join('\\n'));
 	if (${delayMs} > 0) await new Promise(resolve => setTimeout(resolve, ${delayMs}));
 }
 `,
@@ -289,26 +294,37 @@ it('records why a required cgroup is unavailable and starts no measurements', as
 	}
 });
 
-it.each(['missing-test-report', 'different-coverage'] as const)(
-	'preserves partial evidence and rejects measurements with %s',
-	async fault => {
+it.each([
+	{ scenario: 'missing-test-report', fault: 'missing-test-report', valid: false },
+	{ scenario: 'different-coverage', fault: 'different-coverage', valid: false },
+	{ scenario: 'different-hit-counts', fault: 'different-hit-counts', valid: true },
+	{ scenario: 'checkout mutation', fault: undefined, valid: false },
+] as const)(
+	'preserves evidence and checks comparability with $scenario',
+	async ({ scenario, fault, valid }) => {
 		const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-invalid-measurement-'));
 		const outputDir = join(tempRoot, 'evidence');
 		try {
 			let cpuUsage = 0;
+			let statusCalls = 0;
 			const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
 				createCgroup: () => fakeCgroup(() => ++cpuUsage),
 				memorySampleIntervalMs: 1,
+				readCheckoutStatus: () =>
+					++statusCalls > 2 && scenario === 'checkout mutation' ? ['?? generated.txt'] : [],
 				vitestCommand: {
 					executable: writePnpmShim(tempRoot, 20, fault),
 					prefixArgs: ['exec', 'vitest'],
 				},
 			});
 			const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
-			expect(exitCode).toBe(1);
-			expect(report.status).toBe('invalid');
+			expect(exitCode).toBe(valid ? 0 : 1);
+			expect(report.status).toBe(valid ? 'complete' : 'invalid');
 			expect(report.runs).toHaveLength(12);
-			expect(report.checks.coverageHashesIdentical).toBe(false);
+			expect(report.checks.coverageOutcomesIdentical).toBe(
+				valid || scenario === 'checkout mutation',
+			);
+			expect(report.checks.checkoutStatusUnchanged).toBe(scenario !== 'checkout mutation');
 			if (fault === 'missing-test-report') {
 				expect(report.checks.allRunsPassed).toBe(false);
 				expect(report.runs[1]).toMatchObject({
@@ -320,9 +336,13 @@ it.each(['missing-test-report', 'different-coverage'] as const)(
 				expect(readFileSync(join(outputDir, report.runs[1].stderrFile), 'utf8')).toContain(
 					'Vitest stopped before writing its reports.',
 				);
+			} else if (scenario === 'checkout mutation') {
+				expect(report.runs[0].checkout).toEqual({ before: [], after: ['?? generated.txt'] });
 			} else {
 				expect(report.checks.allRunsPassed).toBe(true);
 				expect(report.checks.testCountsConsistent).toBe(true);
+				expect(report.runs[0].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
+				expect(report.runs[1].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
 				expect(report.runs[0].lcovSha256).not.toBe(report.runs[1].lcovSha256);
 			}
 		} finally {

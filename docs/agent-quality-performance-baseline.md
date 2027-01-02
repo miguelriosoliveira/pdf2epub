@@ -137,9 +137,12 @@ Em 2027-01-01 foi preparado `.github/workflows/vitest-pool-benchmark.yaml` para
 medir `forks` e `threads` no mesmo job `ubuntu-latest`. O runner executa seis
 pares em ordem contrabalançada, com isolamento, cobertura, shuffle e seed 1000
 iguais. Cada run guarda tempo externo, contagens de testes, resumo e digest das
-coberturas, `lcov.info`, logs e amostras de `memory.current` e `cpu.stat` do
-cgroup v2. Os testes sintéticos do próprio benchmark ficam fora dos runs
-comparativos para não medir a infraestrutura do harness; a lista exata é
+coberturas, `lcov.info`, estado do checkout antes e depois de medir, logs e
+amostras de `memory.current` e `cpu.stat` do cgroup v2. O digest bruto do
+LCOV preserva o arquivo original. A comparação normaliza apenas contagens
+positivas de linhas, branches e funções para um hit. As coordenadas, os zeros e
+a indicação de branch não executado são preservados. Os testes do próprio
+benchmark ficam fora dos runs comparativos. A lista exata é
 registrada em `metadata.method.excludedHarnessTests` no JSON bruto. A suíte
 normal de `pnpm test:cov` continua incluindo esses testes. O resultado só é
 completo quando memória e CPU foram medidas em todos os runs. O artefato fica
@@ -147,11 +150,20 @@ disponível por sete dias.
 
 O workflow só dispara ao enviar a branch
 `feat/66-vitest-pool-benchmark` ou por `workflow_dispatch`. Este documento
-registra o método, ainda sem resultados Ubuntu: o histórico local de macOS não
-deve ser tratado como substituto. O script invalida a comparação se os testes
-falharem, as contagens variarem, os hashes de cobertura divergirem, a
-telemetria de memória ou CPU ficar incompleta ou o cgroup exigido não estiver
-disponível.
+registra o método para o Ubuntu. O script invalida a comparação se os testes
+falharem, mudarem as contagens de resultados, as linhas ou branches cobertos
+divergirem, o checkout mudar entre os pontos de inspeção, a telemetria de memória
+ou CPU ficar incompleta, ou o cgroup exigido não estiver disponível.
+
+A primeira tentativa Ubuntu falhou nos 12 runs por falta de `pdfinfo`. A
+[segunda tentativa](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53284778303)
+instalou Poppler e todos os runs passaram, com 621 testes aprovados e 14 skips
+em cada um. Dos 31.858 pontos de cobertura em comum, 63 tiveram
+contagens diferentes, incluindo 14 que alternaram entre cobertos e descobertos.
+A variação ocorreu dentro do mesmo pool e entre pools. A normalização das
+contagens positivas ainda reprova essa amostra. Os estados do checkout
+guardados na próxima medição ajudam a identificar a origem da variação no
+fingerprint do verificador.
 
 Limites para a leitura futura: a memória e CPU observadas pertencem ao cgroup do
 runner, incluem o baseline do job e podem incluir outros processos; a memória é
