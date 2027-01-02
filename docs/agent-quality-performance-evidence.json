@@ -87,7 +87,13 @@
 			"scanMsMedian": 42,
 			"reviewMsMedian": 13,
 			"buildMsMedian": 11,
-			"externalPnpmWallMs": [562.5, 604.8, 622.3, 630.4, 640.1],
+			"externalPnpmWallMs": [
+				562.5,
+				604.8,
+				622.3,
+				630.4,
+				640.1
+			],
 			"externalPnpmWallMsMedian": 622.3,
 			"peakMemoryBytes": null,
 			"temporaryDiskPeakBytes": null,
@@ -323,7 +329,7 @@
 			"pages": 13,
 			"synthetic": true
 		},
-		"command": "/usr/bin/time -l node src/cli/index.ts scan test/fixtures/vision-regressions.pdf --out <outside-checkout> --engine macos-vision --batch-size 10",
+		"command": "/usr/bin/time -l node src/cli/index.ts scan test/fixtures/vision-regressions.pdf --out <outside-checkout>/workspace --engine macos-vision --batch-size 10",
 		"results": [
 			{
 				"wallSeconds": 5.02,
@@ -334,7 +340,9 @@
 				"workspaceFiles": 31,
 				"scannedPages": 13,
 				"cleanPages": 10,
-				"flaggedPages": 3
+				"flaggedPages": 3,
+				"outputDirectory": "/private/tmp/pdf2epub-issue66-exact-head-run1/workspace",
+				"rawTimeOutput": "        5.02 real         2.54 user         0.83 sys\n           302088192  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n              105873  page reclaims\n               13439  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                  51  messages sent\n                  19  messages received\n                   0  signals received\n                2701  voluntary context switches\n               25038  involuntary context switches\n          6244125415  instructions retired\n          2099719858  cycles elapsed\n           124383352  peak memory footprint\n"
 			},
 			{
 				"wallSeconds": 2.03,
@@ -345,7 +353,9 @@
 				"workspaceFiles": 31,
 				"scannedPages": 13,
 				"cleanPages": 10,
-				"flaggedPages": 3
+				"flaggedPages": 3,
+				"outputDirectory": "/private/tmp/pdf2epub-issue66-exact-head-run2/workspace",
+				"rawTimeOutput": "        2.03 real         0.94 user         0.30 sys\n           179355648  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               69997  page reclaims\n                 122  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                  51  messages sent\n                  19  messages received\n                   0  signals received\n                  21  voluntary context switches\n               15809  involuntary context switches\n          5965104684  instructions retired\n          1951331436  cycles elapsed\n           125252088  peak memory footprint\n"
 			},
 			{
 				"wallSeconds": 2.08,
@@ -356,7 +366,9 @@
 				"workspaceFiles": 31,
 				"scannedPages": 13,
 				"cleanPages": 10,
-				"flaggedPages": 3
+				"flaggedPages": 3,
+				"outputDirectory": "/private/tmp/pdf2epub-issue66-exact-head-run3/workspace",
+				"rawTimeOutput": "        2.08 real         0.96 user         0.30 sys\n           179339264  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               69963  page reclaims\n                 210  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                  51  messages sent\n                  19  messages received\n                   0  signals received\n                  15  voluntary context switches\n               16287  involuntary context switches\n          5967829650  instructions retired\n          2052468980  cycles elapsed\n           125088032  peak memory footprint\n"
 			}
 		],
 		"limits": [
