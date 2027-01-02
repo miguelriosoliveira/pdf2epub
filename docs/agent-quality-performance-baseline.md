@@ -210,7 +210,7 @@ Usei o PDF sintético `notes-50.pdf`, gerado por `test/fixtures/coverage/generat
 |        2 |                   3,6 s |               4,19 s |     2,42 / 0,73 s |                 266.502.144 bytes |         1.432 KiB |
 |        3 |                   3,6 s |               4,19 s |     2,41 / 0,74 s |                 269.418.496 bytes |         1.432 KiB |
 
-A mediana reportada para OCR foi 3,6 s, cerca de 13,9 páginas/s neste fixture. Cada execução processou 50 páginas, deixou 20 limpas e 30 para revisão, com 30 blocos sinalizados. Não executei a publicação: esses resultados não demonstram que o livro possa ser publicado. Nenhuma chamada a provider de LLM ocorreu; a estimativa de fallback impressa pela CLI não é gasto real.
+A mediana reportada para o scan local foi 3,6 s, cerca de 13,9 páginas/s neste fixture. A medição inclui reconhecimento, gravações no workspace, persistência de proveniência e atualização de coverage; não isola o tempo do motor OCR. Cada execução processou 50 páginas, deixou 20 limpas e 30 para revisão, com 30 blocos sinalizados. Não executei a publicação: esses resultados não demonstram que o livro possa ser publicado. Nenhuma chamada a provider de LLM ocorreu; a estimativa de fallback impressa pela CLI não é gasto real.
 
 Cada scan usou um processo Node novo, mas o helper Swift já estava compilado e os caches do macOS e do Vision não foram controlados. O RSS vem de `/usr/bin/time -l` para o comando cronometrado; não separa o pico de memória do processo Swift. Não medi pico de disco temporário, I/O ou bytes de rede.
 
@@ -222,7 +222,7 @@ Executei `pnpm eval:coverage -- --iterations 20 --json` no mesmo SHA. O workload
 - Com verificação e publicação, incluindo a recuperação separada de cinco páginas: mediana 50,90 ms (MAD 1,59 ms).
 - Recuperação isolada: mediana 0,255 ms (MAD 0,022 ms; intervalo 0,215–0,839 ms).
 - Adicional pareado incluindo recuperação: mediana 13,03 ms; mediana das razões dos 20 pares 35,2%; intervalo bootstrap pareado de 95%: 28,5–40,6%; p90: 51,3%. Os 35,2% são a mediana das razões par a par, não a divisão entre as medianas de 13,03 ms e 37,92 ms.
-- Derivando sem recuperação ao subtrair cada amostra `recoveryMs` antes do resumo: mediana `verificationOn` 50,63 ms, adicional pareado mediano 12,77 ms e mediana das razões 34,5%; intervalo bootstrap de 95%: 28,0–39,9%; p90: 50,7%.
+- Derivando sem recuperação ao subtrair cada amostra `recoveryMs` antes do resumo: mediana `verificationOn` 50,63 ms, adicional pareado mediano 12,77 ms e mediana das razões 34,5%; intervalo bootstrap de 95%: 27,9–39,9%; p90: 50,7%.
 - Pico observado no processo Node durante o comando incluindo recuperação: RSS 270.663.680 bytes e heap 58.555.312 bytes. Scratch disk observado: 0 bytes; store de coverage: 229.662 bytes.
 
 Isto mede uma etapa preparada de workspace/publicação e uma recuperação sintética, não o OCR nem o tempo total de conversão. Não aponta uma otimização de produto comprovada.
