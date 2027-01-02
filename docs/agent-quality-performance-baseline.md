@@ -158,10 +158,11 @@ os registros `DA`, `FNF`/`FNH` contra `FN`/`FNDA`, e `BRF`/`BRH` contra
 resultado só é completo quando memória e CPU foram medidas em todos os runs. O
 artefato fica disponível por sete dias.
 
-O provider Tesseract guarda os modelos em um cache estável sob o diretório de
-temporários do sistema, fora do checkout. Isso impede que o download de
-`eng.traineddata` deixe a árvore Git suja durante a verificação de estado e
-evita baixar o modelo novamente entre os runs do mesmo job.
+Só o harness comparativo define `PDF2EPUB_TESSERACT_CACHE_PATH`, apontando para
+um diretório temporário estável compartilhado pelos pares e fora do checkout
+medido. Sem essa variável, o provider mantém a chamada padrão de Tesseract.js;
+esta configuração não muda o cache padrão do conversor nem propõe otimização
+de cache do produto.
 
 O workflow só dispara ao enviar a branch
 `feat/66-vitest-pool-benchmark` ou por `workflow_dispatch`. Este documento
