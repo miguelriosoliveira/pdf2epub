@@ -259,26 +259,35 @@ function isValidLcovRecordEntry(line: string): boolean {
 	);
 }
 
+interface LcovRecordState {
+	inRecord: boolean;
+	recordCount: number;
+}
+
+function consumeLcovLine(line: string, state: LcovRecordState): boolean {
+	if (line === '') return true;
+	if (line.startsWith('SF:')) {
+		if (state.inRecord || line.length === 3) return false;
+		state.inRecord = true;
+		state.recordCount += 1;
+		return true;
+	}
+	if (line === 'end_of_record') {
+		if (!state.inRecord) return false;
+		state.inRecord = false;
+		return true;
+	}
+	if (state.inRecord) return isValidLcovRecordEntry(line);
+	return line.startsWith('TN:');
+}
+
 function hasValidLcovStructure(contents: string): boolean {
 	if (contents.includes('\0')) return false;
-	let inRecord = false;
-	let recordCount = 0;
+	const state: LcovRecordState = { inRecord: false, recordCount: 0 };
 	for (const line of contents.split(/\r?\n/u)) {
-		if (line === '') continue;
-		if (line.startsWith('SF:')) {
-			if (inRecord || line.length === 3) return false;
-			inRecord = true;
-			recordCount += 1;
-		} else if (line === 'end_of_record') {
-			if (!inRecord) return false;
-			inRecord = false;
-		} else if (!inRecord) {
-			if (!line.startsWith('TN:')) return false;
-		} else if (!isValidLcovRecordEntry(line)) {
-			return false;
-		}
+		if (!consumeLcovLine(line, state)) return false;
 	}
-	return recordCount > 0 && !inRecord;
+	return state.recordCount > 0 && !state.inRecord;
 }
 
 async function coverageDigests(
