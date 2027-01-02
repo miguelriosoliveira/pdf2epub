@@ -87,13 +87,7 @@
 			"scanMsMedian": 42,
 			"reviewMsMedian": 13,
 			"buildMsMedian": 11,
-			"externalPnpmWallMs": [
-				562.5,
-				604.8,
-				622.3,
-				630.4,
-				640.1
-			],
+			"externalPnpmWallMs": [562.5, 604.8, 622.3, 630.4, 640.1],
 			"externalPnpmWallMsMedian": 622.3,
 			"peakMemoryBytes": null,
 			"temporaryDiskPeakBytes": null,
