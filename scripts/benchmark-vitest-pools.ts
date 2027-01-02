@@ -259,9 +259,47 @@ function isValidLcovRecordEntry(line: string): boolean {
 	);
 }
 
+interface LcovLineTotals {
+	dataRecords: number;
+	hitRecords: number;
+	foundTotal: number | undefined;
+	hitTotal: number | undefined;
+}
+
 interface LcovRecordState {
 	inRecord: boolean;
 	recordCount: number;
+	lineTotals: LcovLineTotals | null;
+}
+
+function consumeLcovLineTotal(line: string, totals: LcovLineTotals): boolean {
+	const dataCount = /^DA:\d+,(\d+)/u.exec(line)?.[1];
+	if (dataCount !== undefined) {
+		totals.dataRecords += 1;
+		if (/[1-9]/u.test(dataCount)) totals.hitRecords += 1;
+		return true;
+	}
+	if (line.startsWith('LF:')) {
+		const value = Number(line.slice(3));
+		if (totals.foundTotal !== undefined || !Number.isSafeInteger(value)) return false;
+		totals.foundTotal = value;
+	}
+	if (line.startsWith('LH:')) {
+		const value = Number(line.slice(3));
+		if (totals.hitTotal !== undefined || !Number.isSafeInteger(value)) return false;
+		totals.hitTotal = value;
+	}
+	return true;
+}
+
+function lcovLineTotalsMatch(totals: LcovLineTotals | null): boolean {
+	return (
+		totals !== null &&
+		totals.foundTotal !== undefined &&
+		totals.hitTotal !== undefined &&
+		totals.foundTotal === totals.dataRecords &&
+		totals.hitTotal === totals.hitRecords
+	);
 }
 
 function consumeLcovLine(line: string, state: LcovRecordState): boolean {
@@ -270,11 +308,18 @@ function consumeLcovLine(line: string, state: LcovRecordState): boolean {
 		if (state.inRecord || line.length === 3) return false;
 		state.inRecord = true;
 		state.recordCount += 1;
+		state.lineTotals = {
+			dataRecords: 0,
+			hitRecords: 0,
+			foundTotal: undefined,
+			hitTotal: undefined,
+		};
 		return true;
 	}
 	if (line === 'end_of_record') {
-		if (!state.inRecord) return false;
+		if (!state.inRecord || !lcovLineTotalsMatch(state.lineTotals)) return false;
 		state.inRecord = false;
+		state.lineTotals = null;
 		return true;
 	}
 	if (state.inRecord) return isValidLcovRecordEntry(line);
@@ -283,9 +328,16 @@ function consumeLcovLine(line: string, state: LcovRecordState): boolean {
 
 function hasValidLcovStructure(contents: string): boolean {
 	if (contents.includes('\0')) return false;
-	const state: LcovRecordState = { inRecord: false, recordCount: 0 };
+	const state: LcovRecordState = { inRecord: false, recordCount: 0, lineTotals: null };
 	for (const line of contents.split(/\r?\n/u)) {
 		if (!consumeLcovLine(line, state)) return false;
+		if (
+			state.inRecord &&
+			state.lineTotals !== null &&
+			!consumeLcovLineTotal(line, state.lineTotals)
+		) {
+			return false;
+		}
 	}
 	return state.recordCount > 0 && !state.inRecord;
 }

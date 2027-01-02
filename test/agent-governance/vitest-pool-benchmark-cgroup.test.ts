@@ -42,6 +42,7 @@ type ShimFault =
 	| 'different-padded-hit-counts'
 	| 'malformed-lcov'
 	| 'malformed-record-body'
+	| 'inconsistent-lcov-line-totals'
 	| 'invalid-coverage-encoding';
 
 function writePnpmShim(binDir: string, delayMs = 0, fault?: ShimFault): string {
@@ -64,8 +65,8 @@ if (args.includes('vitest') && args.includes('--version')) {
 	const resultPath = args.find(arg => arg.startsWith('--outputFile='))?.slice('--outputFile='.length);
 	const coverageDir = args.find(arg => arg.startsWith('--coverage.reportsDirectory='))?.slice('--coverage.reportsDirectory='.length);
 	if (!resultPath || !coverageDir) process.exit(2);
-	const fault = ${JSON.stringify(fault)} === 'malformed-record-body'
-		? 'malformed-record-body'
+	const fault = ${JSON.stringify(fault)} === 'malformed-record-body' || ${JSON.stringify(fault)} === 'inconsistent-lcov-line-totals'
+		? ${JSON.stringify(fault)}
 		: args.includes('--pool=threads') ? ${JSON.stringify(fault ?? null)} : null;
 	if (fault === 'missing-test-report') {
 		process.stderr.write('Vitest stopped before writing its reports.\\n');
@@ -84,6 +85,8 @@ if (args.includes('vitest') && args.includes('--version')) {
 		? 'this is not LCOV\\n'
 		: ${JSON.stringify(fault)} === 'malformed-record-body'
 			? 'SF:src/example.ts\\nnot LCOV\\nend_of_record\\n'
+			: ${JSON.stringify(fault)} === 'inconsistent-lcov-line-totals'
+				? 'SF:src/example.ts\\nLF:1\\nLH:1\\nend_of_record\\n'
 			: [
 		'TN:', 'SF:src/' + filename + '.ts', 'FN:1,work', 'FNDA:' + hitCount + ',work', 'FNF:1', 'FNH:1',
 		'DA:1,' + hitCount, 'BRDA:1,0,0,' + branchHitCount, 'BRF:1', 'BRH:' + Number(branchHits > 0),
@@ -349,6 +352,11 @@ it.each([
 	{ scenario: 'malformed-lcov', fault: 'malformed-lcov', valid: false },
 	{ scenario: 'malformed record body', fault: 'malformed-record-body', valid: false },
 	{
+		scenario: 'inconsistent LCOV line totals',
+		fault: 'inconsistent-lcov-line-totals',
+		valid: false,
+	},
+	{
 		scenario: 'different zero-padded positive hit counts',
 		fault: 'different-padded-hit-counts',
 		valid: true,
@@ -416,12 +424,20 @@ it.each([
 				expect(report.checks.testCountsConsistent).toBe(true);
 				expect(report.runs[0].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
 				expect(report.runs[1].lcovSha256).toMatch(/^[a-f0-9]{64}$/u);
-				if (fault !== 'malformed-lcov' && fault !== 'malformed-record-body') {
+				if (
+					fault !== 'malformed-lcov' &&
+					fault !== 'malformed-record-body' &&
+					fault !== 'inconsistent-lcov-line-totals'
+				) {
 					expect(report.runs[0].lcovSha256).not.toBe(report.runs[1].lcovSha256);
 				}
 				if (fault === 'invalid-coverage-encoding')
 					expect(report.runs[0].coverageOutcomeSha256).toBeNull();
-				if (fault === 'malformed-lcov' || fault === 'malformed-record-body') {
+				if (
+					fault === 'malformed-lcov' ||
+					fault === 'malformed-record-body' ||
+					fault === 'inconsistent-lcov-line-totals'
+				) {
 					expect(report.runs[0].coverageOutcomeSha256).toBeNull();
 					expect(report.checks.coverageOutcomesIdentical).toBe(false);
 				}

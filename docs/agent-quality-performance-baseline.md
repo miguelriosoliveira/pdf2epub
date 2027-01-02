@@ -145,10 +145,10 @@ a indicação de branch não executado são preservados. Um LCOV com codificaç�
 inválida ou com sintaxe de registro inválida conserva o digest bruto e invalida
 a comparação. Os testes do próprio benchmark ficam fora dos runs comparativos.
 A lista exata é registrada em `metadata.method.excludedHarnessTests` no JSON
-bruto. A suíte
-normal de `pnpm test:cov` continua incluindo esses testes. O resultado só é
-completo quando memória e CPU foram medidas em todos os runs. O artefato fica
-disponível por sete dias.
+bruto. O parser também valida que `LF`/`LH` correspondem aos registros `DA`
+antes de aceitar a cobertura. A suíte normal de `pnpm test:cov` continua
+incluindo esses testes. O resultado só é completo quando memória e CPU foram
+medidas em todos os runs. O artefato fica disponível por sete dias.
 
 O workflow só dispara ao enviar a branch
 `feat/66-vitest-pool-benchmark` ou por `workflow_dispatch`. Este documento
