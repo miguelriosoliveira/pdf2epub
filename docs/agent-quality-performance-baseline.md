@@ -195,3 +195,42 @@ antes/depois na mesma configuração, rollback e checks apropriados.
 O custo efetivo de CI e de providers continua desconhecido. Não se estimou
 fatura, não se consultou conta e nenhum valor desconhecido foi tratado como
 zero.
+
+## Medições suplementares no `main` (2027-01-01)
+
+Repeti os benchmarks no `main` limpo em `01d2f59b6c59f15a526efca247e85d960297934e`, em Apple M6 / macOS 27.3.1 / Node v26.15.1. O manifesto sanitizado e as amostras estão em [agent-quality-performance-evidence.json](agent-quality-performance-evidence.json), sob `currentMainSupplemental`.
+
+### Scan Apple Vision de 50 páginas
+
+Usei o PDF sintético `notes-50.pdf`, gerado por `test/fixtures/coverage/generate.ts` (25.649 bytes; SHA-256 `a2e02cf50f785788e33a789cc0d9b3fc01a55ad1b33ccc8247f08ad3f5ea55fa`). Executei três scans CLI em workspaces novos, com Apple Vision, 220 dpi e lotes de dez páginas.
+
+| Execução | Tempo do scan reportado | Wall time do comando | CPU user / system | RSS máximo reportado pelo comando | Workspace alocado |
+| -------: | ----------------------: | -------------------: | ----------------: | --------------------------------: | ----------------: |
+|        1 |                   3,7 s |               4,57 s |     2,40 / 0,81 s |                 264.519.680 bytes |         1.432 KiB |
+|        2 |                   3,6 s |               4,19 s |     2,42 / 0,73 s |                 266.502.144 bytes |         1.432 KiB |
+|        3 |                   3,6 s |               4,19 s |     2,41 / 0,74 s |                 269.418.496 bytes |         1.432 KiB |
+
+A mediana reportada para o scan local foi 3,6 s, cerca de 13,9 páginas/s neste fixture. A medição inclui reconhecimento, gravações no workspace, persistência de proveniência e atualização de coverage; não isola o tempo do motor OCR. Cada execução processou 50 páginas, deixou 20 limpas e 30 para revisão, com 30 blocos sinalizados. Não executei a publicação: esses resultados não demonstram que o livro possa ser publicado. Nenhuma chamada a provider de LLM ocorreu; a estimativa de fallback impressa pela CLI não é gasto real.
+
+Cada scan usou um processo Node novo, mas o helper Swift já estava compilado e os caches do macOS e do Vision não foram controlados. O RSS vem de `/usr/bin/time -l` para o comando cronometrado; não separa o pico de memória do processo Swift. Não medi pico de disco temporário, I/O ou bytes de rede.
+
+### Publicação offline de 50 páginas, sem modelo
+
+Executei `pnpm eval:coverage -- --iterations 20 --json` no mesmo SHA. O workload usa duas iterações de aquecimento e 20 pares sobre uma workspace sintética preparada; não executa OCR. A etapa principal de cada par percorre 50 páginas, 130 relações e 170 regiões verificadas. O benchmark também executa uma recuperação separada por amostra, usando a fixture padrão `notes.pdf` de cinco páginas com falha `delete-formula`; a duração de `runRecovery` é somada aos tempos `verificationOnMs` e `pairedAddedMs`. As amostras estão em `recoveryMs`. O processo e o JIT estavam aquecidos; o cache de páginas do sistema não foi controlado.
+
+- Sem verificação, no workspace de 50 páginas: mediana 37,92 ms (MAD 1,91 ms).
+- Com verificação e publicação, incluindo a recuperação separada de cinco páginas: mediana 50,90 ms (MAD 1,59 ms).
+- Recuperação isolada: mediana 0,255 ms (MAD 0,022 ms; intervalo 0,215–0,839 ms).
+- Adicional pareado incluindo recuperação: mediana 13,03 ms; mediana das razões dos 20 pares 35,2%; intervalo bootstrap pareado de 95%: 28,5–40,6%; p90: 51,3%. Os 35,2% são a mediana das razões par a par, não a divisão entre as medianas de 13,03 ms e 37,92 ms.
+- Derivando sem recuperação ao subtrair cada amostra `recoveryMs` antes do resumo: mediana `verificationOn` 50,63 ms, adicional pareado mediano 12,77 ms e mediana das razões 34,5%; intervalo bootstrap de 95%: 27,9–39,9%; p90: 50,7%.
+- Pico observado no processo Node durante o comando incluindo recuperação: RSS 270.663.680 bytes e heap 58.555.312 bytes. Scratch disk observado: 0 bytes; store de coverage: 229.662 bytes.
+
+Isto mede uma etapa preparada de workspace/publicação e uma recuperação sintética, não o OCR nem o tempo total de conversão. Não aponta uma otimização de produto comprovada.
+
+### Integração repetida de Vision
+
+Também rodei `pnpm test:vision` quatro vezes no fixture sintético de 13 páginas. Cada run passou em oito testes e pulou três casos opt-in. O primeiro compilou o helper Swift: 5,38 s de wall time e RSS máximo reportado de 296.468.480 bytes. Nos três processos seguintes, com o helper reutilizado, o wall time ficou entre 2,74 e 2,86 s, e o RSS reportado entre 135.233.536 e 135.888.896 bytes. Cada execução usou um processo Node novo; o estado dos caches do sistema e do modelo Vision permaneceu sem controle. Esse teste verifica chamadas nativas e renderização, não throughput de conversão.
+
+### Disposição
+
+As medições atuais acrescentam um scan real-modelo de 50 páginas e uma medição pareada do caminho de publicação offline. Não surgiu uma otimização de OCR ou conversão para implementar. Ainda não há par frio/quente controlado para o modelo Vision, pico de RSS do processo completo com subprocesso Swift, pico de temporários do scan, bytes de I/O/rede, custo efetivo dos providers ou telemetria nativa de agentes. Esses campos continuam desconhecidos; esta atualização não fecha #66.

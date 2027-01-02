@@ -265,5 +265,303 @@
 			"Swift subprocess memory and OS temporary files not measured",
 			"historical raw JSON artifacts are not present in this checkout"
 		]
+	},
+	"currentMainSupplemental": {
+		"measuredAt": "2027-01-01",
+		"sourceRevision": {
+			"headSha": "01d2f59b6c59f15a526efca247e85d960297934e",
+			"workingTreeStatus": "clean",
+			"workingTreeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		},
+		"environment": {
+			"pdf2epubVersion": "0.1.0",
+			"nodeVersion": "v26.15.1",
+			"platform": "darwin",
+			"arch": "arm64",
+			"cpuModel": "Apple M6",
+			"logicalCpuCount": 12,
+			"totalMemoryBytes": 34359738368,
+			"inventoryVersion": "1.0.0",
+			"verifierVersion": "0.4.0",
+			"generatedAt": "2027-01-01T01:08:48.093Z",
+			"macOSVersion": "27.3.1"
+		},
+		"deterministicProductVerifier": {
+			"command": "pnpm verify:pdf2epub",
+			"mode": "one-page synthetic fixture; deterministic OCR; no model",
+			"stepsMs": {
+				"scan": 38,
+				"status": 1,
+				"review": 13,
+				"build": 11
+			},
+			"epubPackageStatus": "valid",
+			"packageErrors": 0,
+			"workspaceRemoved": true
+		},
+		"offline50PageWorkspace": {
+			"command": "pnpm eval:coverage -- --iterations 20 --json --output <external-json-path>",
+			"workload": "notes-50.pdf 50-page workspace build, verification off vs on, no-model offline; verification-on totals include a separately timed five-page recovery",
+			"recoveryFixture": {
+				"name": "test/fixtures/coverage/notes.pdf",
+				"pages": 5,
+				"samples": 20,
+				"includedInVerificationOnMs": true,
+				"includedInPairedAddedMs": true,
+				"medianMs": 0.25452099999984057,
+				"madMs": 0.02189649999991161,
+				"minMs": 0.21491699999978664,
+				"maxMs": 0.8394590000002609
+			},
+			"withoutRecoveryDerived": {
+				"method": "Subtract sampleData.recoveryMs[i] from verificationOnMs[i] and pairedAddedMs[i] per pair, then summarize with the same percentile/bootstrap method.",
+				"verificationOnMedianMs": 50.63454150000007,
+				"pairedAddedMedianMs": 12.76535449999983,
+				"pairedAddedMedianRatio": 0.34541417011920184,
+				"pairedAddedP90Ratio": 0.5070128765879203,
+				"confidenceInterval95Ratio": {
+					"lower": 0.2794157752102616,
+					"upper": 0.3988908324014532,
+					"level": 0.95,
+					"method": "paired-percentile-bootstrap",
+					"resamples": 10000,
+					"seed": 1592639710
+				}
+			},
+			"fixture": {
+				"name": "notes-50.pdf",
+				"pages": 50,
+				"bytes": 25649,
+				"sha256": "a2e02cf50f785788e33a789cc0d9b3fc01a55ad1b33ccc8247f08ad3f5ea55fa"
+			},
+			"warmupPairs": 2,
+			"measuredPairs": 20,
+			"cacheState": "2 warmup pairs; no model weights; in-process/JIT warm; OS page-cache state uncontrolled",
+			"phasesPerPair": {
+				"inventoryPages": 50,
+				"persistedCoveragePages": 50,
+				"packagedPages": 50,
+				"relationships": 130,
+				"verifiedRegions": 170
+			},
+			"baselineMs": {
+				"median": 37.919041500000105,
+				"mad": 1.9060834999999656,
+				"min": 31.999624999999924,
+				"max": 46.33116700000005
+			},
+			"verificationOnMs": {
+				"median": 50.8987709999999,
+				"mad": 1.5860410000004777,
+				"min": 42.525375000000054,
+				"max": 78.98516700000005
+			},
+			"pairedAddedMs": {
+				"median": 13.026646000000085,
+				"mad": 2.4684169999997607,
+				"p90Ratio": 0.5130357864252622,
+				"medianRatio": 0.35150207987650534,
+				"confidenceInterval95Ratio": {
+					"lower": 0.2849527972265087,
+					"upper": 0.4056293493192291,
+					"level": 0.95,
+					"method": "paired-percentile-bootstrap",
+					"resamples": 10000,
+					"seed": 1592639710
+				},
+				"targetAddedWallRatio": 0.5,
+				"targetMet": true
+			},
+			"phaseMedianMs": {
+				"workspaceSetup": 21.84310400000004,
+				"sourceInventory": 1.9777079999998932,
+				"reconciliation": 3.4393329999998627,
+				"coverageManifestAndInventory": 1.637395500000025,
+				"coveragePagePersistence": 2.2176249999998845,
+				"epubArchiveRendering": 5.430770999999936,
+				"mandatoryPackagedEpubVerification": 6.702833000000055,
+				"publicationBuild": 18.3650204999999
+			},
+			"sampleData": {
+				"baselineMs": [
+					39.866083, 31.999624999999924, 32.70724999999993, 37.99558300000001, 36.36504100000002,
+					40.411249999999995, 41.91629200000011, 46.33116700000005, 32.11541700000021,
+					36.05391600000007, 39.66620799999987, 37.8425000000002, 38.20741599999997,
+					37.056916999999885, 36.207541999999876, 42.95229200000017, 42.58483299999989,
+					42.019207999999935, 37.19833299999982, 37.19875000000002
+				],
+				"verificationOnMs": [
+					43.116209000000254, 42.525375000000054, 46.26350000000002, 50.49262500000009,
+					50.44225000000006, 56.840749999999844, 51.127917000000025, 51.0826669999999,
+					53.921748999999636, 50.71487499999989, 49.85954100000026, 51.75237500000003,
+					53.66999999999962, 48.6255000000001, 49.88754200000017, 51.25025099999971,
+					78.98516700000005, 52.84845800000039, 55.59645899999987, 49.676375999999436
+				],
+				"recoveryMs": [
+					0.8394590000002609, 0.28966700000000856, 0.2881250000000364, 0.2553330000000642,
+					0.25508300000001327, 0.27129199999990306, 0.2612500000000182, 0.2559999999998581,
+					0.264332999999624, 0.27245899999979883, 0.2359160000000884, 0.24200000000018917,
+					0.22933299999976953, 0.21866600000021208, 0.2197080000000824, 0.25395899999966787,
+					0.21900000000005093, 0.21737500000017462, 0.21491699999978664, 0.2150419999998121
+				],
+				"pairedAddedMs": [
+					3.2501260000002503, 10.52575000000013, 13.556250000000091, 12.497042000000079,
+					14.077209000000039, 16.429499999999848, 9.211624999999913, 4.751499999999851,
+					21.80633199999943, 14.66095899999982, 10.193333000000393, 13.909874999999829,
+					15.462583999999651, 11.568583000000217, 13.680000000000291, 8.297958999999537,
+					36.40033400000016, 10.829250000000457, 18.398126000000047, 12.477625999999418
+				],
+				"pairedAddedRatios": [
+					0.08152609324573598, 0.3289335421899524, 0.41447232647196325, 0.3289077575148689,
+					0.3871082944743561, 0.4065575798818361, 0.21976240169335323, 0.10255515471906515,
+					0.6789988745903343, 0.4066398501621791, 0.25697775295285163, 0.3675728347757087,
+					0.4047011187566221, 0.31218417333531157, 0.37782183612464876, 0.19319013290372267,
+					0.8547722612884322, 0.2577214211177058, 0.4945954432958094, 0.335431324977302
+				]
+			},
+			"peakNodeRssBytes": 270663680,
+			"peakNodeHeapBytes": 58555312,
+			"peakRenderBufferBytes": 0,
+			"scratchDiskBytes": 0,
+			"coverageStoreBytes": 229662,
+			"cpu": "not measured",
+			"networkBytes": "not measured",
+			"limitations": [
+				"Offline prepared-workspace/publication path; no OCR or model weights.",
+				"In-process and JIT warm after two warmup pairs; OS page-cache state uncontrolled.",
+				"Memory values are Node process.memoryUsage() samples; no external OCR subprocess is involved."
+			],
+			"modelConfiguration": {
+				"mode": "deterministic-offline-no-weights",
+				"fixtures": "notes.pdf + signals.pdf"
+			}
+		},
+		"appleVisionRegressionTest": {
+			"command": "/usr/bin/time -l pnpm test:vision",
+			"fixture": "test/fixtures/vision-regressions.pdf",
+			"fixturePages": 13,
+			"runs": [
+				{
+					"run": 1,
+					"testDurationMs": 4530,
+					"outerWallMs": 5380,
+					"userCpuMs": 2730,
+					"systemCpuMs": 720,
+					"timedCommandMaxResidentBytes": 296468480,
+					"passed": 8,
+					"skipped": 3,
+					"swiftHelper": "compiled during this run"
+				},
+				{
+					"run": 2,
+					"testDurationMs": 2280,
+					"outerWallMs": 2860,
+					"userCpuMs": 1020,
+					"systemCpuMs": 450,
+					"timedCommandMaxResidentBytes": 135233536,
+					"passed": 8,
+					"skipped": 3,
+					"swiftHelper": "reused"
+				},
+				{
+					"run": 3,
+					"testDurationMs": 2200,
+					"outerWallMs": 2740,
+					"userCpuMs": 1010,
+					"systemCpuMs": 420,
+					"timedCommandMaxResidentBytes": 135266304,
+					"passed": 8,
+					"skipped": 3,
+					"swiftHelper": "reused"
+				},
+				{
+					"run": 4,
+					"testDurationMs": 2240,
+					"outerWallMs": 2780,
+					"userCpuMs": 1030,
+					"systemCpuMs": 430,
+					"timedCommandMaxResidentBytes": 135888896,
+					"passed": 8,
+					"skipped": 3,
+					"swiftHelper": "reused"
+				}
+			],
+			"steadyStateRuns": [2, 3, 4],
+			"steadyStateMedianOuterWallMs": 2780,
+			"steadyStateMedianTimedCommandMaxResidentBytes": 135266304,
+			"cacheState": "Fresh Vitest/Node process per run; helper compiled in run 1 and reused thereafter; macOS and Vision model caches uncontrolled.",
+			"passedPerRun": 8,
+			"skippedPerRun": 3,
+			"limitations": [
+				"Integration fixture requests pages repeatedly and is not end-to-end conversion throughput.",
+				"No controlled model-cold measurement."
+			],
+			"model": "macOS Apple Vision; exact model version unknown"
+		},
+		"appleVision50PageScan": {
+			"command": "pnpm start scan <generated-notes-50.pdf> -o <new-workspace> --engine macos-vision --dpi 220 --batch-size 10",
+			"fixture": {
+				"name": "notes-50.pdf",
+				"pages": 50,
+				"bytes": 25649,
+				"sha256": "a2e02cf50f785788e33a789cc0d9b3fc01a55ad1b33ccc8247f08ad3f5ea55fa"
+			},
+			"runs": [
+				{
+					"run": 1,
+					"cliReportedScanMs": 3700,
+					"timedCommandWallMs": 4570,
+					"userCpuMs": 2400,
+					"systemCpuMs": 810,
+					"timedCommandMaxResidentBytes": 264519680,
+					"workspaceAllocatedKiB": 1432,
+					"scannedPages": 50,
+					"cleanPages": 20,
+					"reviewPages": 30,
+					"flaggedBlocks": 30
+				},
+				{
+					"run": 2,
+					"cliReportedScanMs": 3600,
+					"timedCommandWallMs": 4190,
+					"userCpuMs": 2420,
+					"systemCpuMs": 730,
+					"timedCommandMaxResidentBytes": 266502144,
+					"workspaceAllocatedKiB": 1432,
+					"scannedPages": 50,
+					"cleanPages": 20,
+					"reviewPages": 30,
+					"flaggedBlocks": 30
+				},
+				{
+					"run": 3,
+					"cliReportedScanMs": 3600,
+					"timedCommandWallMs": 4190,
+					"userCpuMs": 2410,
+					"systemCpuMs": 740,
+					"timedCommandMaxResidentBytes": 269418496,
+					"workspaceAllocatedKiB": 1432,
+					"scannedPages": 50,
+					"cleanPages": 20,
+					"reviewPages": 30,
+					"flaggedBlocks": 30
+				}
+			],
+			"cliReportedMedianScanMs": 3600,
+			"cliReportedPagesPerSecondApprox": 13.9,
+			"medianTimedCommandWallMs": 4190,
+			"medianTimedCommandMaxResidentBytes": 266502144,
+			"modelCacheState": "Uncontrolled; prior Vision integration runs and earlier scan runs may have warmed OS/model caches. Swift helper was already compiled.",
+			"publication": "Not run: all runs left 30 of 50 pages needing review; no publishability claim.",
+			"providerCost": "unknown; no provider call was made. The CLI fallback estimate is not actual spend.",
+			"temporaryDiskPeakBytes": "not measured",
+			"networkBytes": "not measured",
+			"limitations": [
+				"Synthetic generated fixture, not a held-out real book.",
+				"The timed-command RSS is not a separately measured complete process-tree/Swift-child peak.",
+				"No cold/warm model pair or throughput comparison across cache states."
+			],
+			"model": "macOS Apple Vision; exact model version unknown"
+		}
 	}
 }
