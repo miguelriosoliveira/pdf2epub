@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
@@ -17,8 +25,12 @@ function parseCommands(argsPath: string): string[][] {
 
 function expectHarnessExcluded(commands: string[][]) {
 	expect(commands).toHaveLength(12);
-	for (const testFile of BENCHMARK_HARNESS_EXCLUDES) {
-		expect(commands.every(args => args.includes(`--exclude=${testFile}`))).toBe(true);
+	const expectedExclusions = readdirSync(import.meta.dirname)
+		.filter(file => file.startsWith('vitest-pool-benchmark') && file.endsWith('.test.ts'))
+		.map(file => `--exclude=test/agent-governance/${file}`)
+		.sort();
+	for (const args of commands) {
+		expect(args.filter(arg => arg.startsWith('--exclude=')).sort()).toEqual(expectedExclusions);
 	}
 }
 
@@ -189,6 +201,47 @@ it('does not call the benchmark complete when cgroup CPU usage is unavailable', 
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
 }, 10_000);
+
+it.each(['cpu counter decreased', 'memory read failed'] as const)(
+	'rejects incomplete cgroup telemetry when %s',
+	async fault => {
+		const tempRoot = mkdtempSync(join(tmpdir(), 'vitest-pool-incomplete-cgroup-'));
+		const outputDir = join(tempRoot, 'evidence');
+		let cpuReads = 0;
+		let memoryReads = 0;
+		const cgroup = {
+			...fakeCgroup(() => {
+				cpuReads += 1;
+				return fault === 'cpu counter decreased' ? (cpuReads % 2 === 1 ? 1000 : 100) : cpuReads;
+			}),
+			memoryCurrent: () => {
+				memoryReads += 1;
+				return fault === 'memory read failed' && memoryReads === 2 ? null : 1000;
+			},
+		};
+		try {
+			const exitCode = await main(['--output-dir', outputDir, '--require-cgroup'], {
+				createCgroup: () => cgroup,
+				memorySampleIntervalMs: 1,
+				vitestCommand: { executable: writePnpmShim(tempRoot, 40), prefixArgs: ['exec', 'vitest'] },
+			});
+			const report = JSON.parse(readFileSync(join(outputDir, 'benchmark.json'), 'utf8'));
+			expect(exitCode).toBe(1);
+			expect(report.status).toBe('invalid');
+			expect(report.checks.cgroupCpuComplete).toBe(fault !== 'cpu counter decreased');
+			expect(report.checks.cgroupMemoryComplete).toBe(fault !== 'memory read failed');
+			if (fault === 'cpu counter decreased') {
+				expect(report.runs[0].cpuUsageMicros).toBeNull();
+				expect(report.runs[0].cpuUsageMicrosSamples).toEqual([1000, 100]);
+			} else {
+				expect(report.runs[0].memory.currentSamplesBytes).toContain(null);
+			}
+		} finally {
+			rmSync(tempRoot, { recursive: true, force: true });
+		}
+	},
+	10_000,
+);
 
 it('reports complete telemetry when the CLI reads a Linux cgroup', () => {
 	const { report, result, commands } = runCliBenchmark();

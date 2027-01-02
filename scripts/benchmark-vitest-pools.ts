@@ -28,6 +28,7 @@ export type Pool = (typeof POOL_ORDER)[number];
 export const BENCHMARK_HARNESS_EXCLUDES = [
 	'test/agent-governance/vitest-pool-benchmark.test.ts',
 	'test/agent-governance/vitest-pool-benchmark-cgroup.test.ts',
+	'test/agent-governance/vitest-pool-benchmark-raw-cgroup.test.ts',
 ] as const;
 const UNIFIED_CGROUP_CONTROLLER = /^0:{2}/u;
 const SYSTEM_GIT_EXECUTABLE = '/usr/bin/git';
@@ -174,10 +175,10 @@ interface Run {
 		baselineBytes: number | null;
 		peakDeltaBytes: number | null;
 		sampleCount: number;
-		currentSamplesBytes: number[];
+		currentSamplesBytes: Array<number | null>;
 	} | null;
 	cpuUsageMicros: number | null;
-	cpuUsageMicrosSamples: number[];
+	cpuUsageMicrosSamples: Array<number | null>;
 	stdoutFile: string;
 	stderrFile: string;
 	testResultsFile: string;
@@ -240,17 +241,15 @@ async function runVitest(
 	const start = performance.now();
 	const baselineBytes = cgroup?.memoryCurrent() ?? null;
 	let peakBytes = baselineBytes;
-	const currentSamplesBytes = baselineBytes === null ? [] : [baselineBytes];
+	const currentSamplesBytes = cgroup === null ? [] : [baselineBytes];
 	const sample = () => {
-		const bytes = cgroup?.memoryCurrent() ?? null;
-		if (bytes !== null) {
-			peakBytes = Math.max(peakBytes ?? bytes, bytes);
-			currentSamplesBytes.push(bytes);
-		}
+		if (cgroup === null) return;
+		const bytes = cgroup.memoryCurrent();
+		currentSamplesBytes.push(bytes);
+		if (bytes !== null) peakBytes = Math.max(peakBytes ?? bytes, bytes);
 	};
 	const timer = setInterval(sample, memorySampleIntervalMs);
 	const cpuStart = cgroup?.cpuUsageMicros() ?? null;
-	const cpuUsageMicrosSamples = cpuStart === null ? [] : [cpuStart];
 	const stdout: Buffer[] = [];
 	const stderr: Buffer[] = [];
 	let exitCode: number | null = null;
@@ -278,6 +277,7 @@ async function runVitest(
 		sample();
 	}
 	const wallDurationMs = Math.round((performance.now() - start) * 100) / 100;
+	const cpuEnd = cgroup?.cpuUsageMicros() ?? null;
 	await Promise.all([
 		writeFile(join(runDir, 'stdout.log'), Buffer.concat(stdout)),
 		writeFile(join(runDir, 'stderr.log'), Buffer.concat(stderr)),
@@ -291,8 +291,6 @@ async function runVitest(
 			.filter(Boolean)
 			.join('; ');
 	}
-	const cpuEnd = cgroup?.cpuUsageMicros() ?? null;
-	if (cpuEnd !== null) cpuUsageMicrosSamples.push(cpuEnd);
 	const run: Run = {
 		index: index + 1,
 		pair: Math.floor(index / 2) + 1,
@@ -315,8 +313,9 @@ async function runVitest(
 						sampleCount: currentSamplesBytes.length,
 						currentSamplesBytes,
 					},
-		cpuUsageMicrosSamples,
-		cpuUsageMicros: cpuStart === null || cpuEnd === null ? null : Math.max(0, cpuEnd - cpuStart),
+		cpuUsageMicrosSamples: cgroup === null ? [] : [cpuStart, cpuEnd],
+		cpuUsageMicros:
+			cpuStart === null || cpuEnd === null || cpuEnd < cpuStart ? null : cpuEnd - cpuStart,
 		stdoutFile: `${name}/stdout.log`,
 		stderrFile: `${name}/stderr.log`,
 		testResultsFile: `${name}/test-results.json`,
@@ -522,7 +521,7 @@ function cgroupMemoryComplete(runs: Run[], cgroup: Cgroup | null): boolean {
 				run.memory !== null &&
 				run.memory.peakDeltaBytes !== null &&
 				run.memory.sampleCount >= 3 &&
-				run.memory.currentSamplesBytes.length === run.memory.sampleCount,
+				run.memory.currentSamplesBytes.every(sample => sample !== null),
 		)
 	);
 }
