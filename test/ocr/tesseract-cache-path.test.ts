@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -11,11 +11,10 @@ const { createWorkerMock, terminateWorkerMock } = vi.hoisted(() => ({
 
 vi.mock('tesseract.js', () => ({ createWorker: createWorkerMock }));
 
-it('keeps downloaded traineddata in the system cache outside the checkout', async () => {
-	let cachePathExistedBeforeWorker = false;
-	createWorkerMock.mockImplementation(async (_language, _oem, options) => {
-		expect(options?.cachePath).toBe(join(tmpdir(), 'pdf2epub-tesseract'));
-		cachePathExistedBeforeWorker = existsSync(options.cachePath);
+it('uses the default Tesseract.js cache unless a benchmark cache directory is supplied', async () => {
+	const cachePath = mkdtempSync(join(tmpdir(), 'pdf2epub-tesseract-cache-'));
+	const originalCachePath = process.env.PDF2EPUB_TESSERACT_CACHE_PATH;
+	createWorkerMock.mockImplementation(async (_language, _oem, _options) => {
 		return {
 			recognize: vi.fn(),
 			terminate: terminateWorkerMock,
@@ -25,15 +24,22 @@ it('keeps downloaded traineddata in the system cache outside the checkout', asyn
 		platform: 'linux',
 		runCommand: async command => {
 			if (command !== 'pdfinfo') throw new Error(`unexpected command: ${command}`);
-			return 'Pages: 1\n';
+			return 'Pages: 1\\n';
 		},
 	});
 
-	await provider.recognizePages({ pdfPath: 'fixture.pdf', pages: [], language: 'en' });
+	try {
+		delete process.env.PDF2EPUB_TESSERACT_CACHE_PATH;
+		await provider.recognizePages({ pdfPath: 'fixture.pdf', pages: [], language: 'en' });
+		expect(createWorkerMock).toHaveBeenNthCalledWith(1, 'eng');
 
-	expect(createWorkerMock).toHaveBeenCalledWith('eng', undefined, {
-		cachePath: join(tmpdir(), 'pdf2epub-tesseract'),
-	});
-	expect(terminateWorkerMock).toHaveBeenCalledOnce();
-	expect(cachePathExistedBeforeWorker).toBe(true);
+		process.env.PDF2EPUB_TESSERACT_CACHE_PATH = cachePath;
+		await provider.recognizePages({ pdfPath: 'fixture.pdf', pages: [], language: 'en' });
+		expect(createWorkerMock).toHaveBeenNthCalledWith(2, 'eng', undefined, { cachePath });
+		expect(terminateWorkerMock).toHaveBeenCalledTimes(2);
+	} finally {
+		if (originalCachePath === undefined) delete process.env.PDF2EPUB_TESSERACT_CACHE_PATH;
+		else process.env.PDF2EPUB_TESSERACT_CACHE_PATH = originalCachePath;
+		rmSync(cachePath, { recursive: true, force: true });
+	}
 });
