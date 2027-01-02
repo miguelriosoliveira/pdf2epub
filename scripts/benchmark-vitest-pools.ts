@@ -271,6 +271,19 @@ async function coverageDigests(
 				if (line !== 'TN:' && !line.startsWith('TN:')) {
 					throw new Error('LCOV content is outside a source record.');
 				}
+			} else if (
+				!/^FN:\d+,.+$/u.test(line) &&
+				!/^FNDA:\d+,.+$/u.test(line) &&
+				!/^FNF:\d+$/u.test(line) &&
+				!/^FNH:\d+$/u.test(line) &&
+				!/^BRDA:\d+,\d+,\d+,(?:\d+|-)$/u.test(line) &&
+				!/^BRF:\d+$/u.test(line) &&
+				!/^BRH:\d+$/u.test(line) &&
+				!/^DA:\d+,\d+(?:,[^,\r\n]+)?$/u.test(line) &&
+				!/^LF:\d+$/u.test(line) &&
+				!/^LH:\d+$/u.test(line)
+			) {
+				throw new Error('Malformed LCOV source record entry.');
 			}
 		}
 		if (recordCount === 0 || inRecord) throw new Error('LCOV has no complete source record.');

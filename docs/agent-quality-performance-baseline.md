@@ -142,9 +142,10 @@ amostras de `memory.current` e `cpu.stat` do cgroup v2. O digest bruto do
 LCOV preserva o arquivo original. A comparação normaliza apenas contagens
 positivas de linhas, branches e funções para um hit. As coordenadas, os zeros e
 a indicação de branch não executado são preservados. Um LCOV com codificação
-inválida conserva o digest bruto e invalida a comparação. Os testes do próprio
-benchmark ficam fora dos runs comparativos. A lista exata é
-registrada em `metadata.method.excludedHarnessTests` no JSON bruto. A suíte
+inválida ou com sintaxe de registro inválida conserva o digest bruto e invalida
+a comparação. Os testes do próprio benchmark ficam fora dos runs comparativos.
+A lista exata é registrada em `metadata.method.excludedHarnessTests` no JSON
+bruto. A suíte
 normal de `pnpm test:cov` continua incluindo esses testes. O resultado só é
 completo quando memória e CPU foram medidas em todos os runs. O artefato fica
 disponível por sete dias.
