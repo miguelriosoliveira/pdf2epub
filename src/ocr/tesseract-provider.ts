@@ -14,7 +14,6 @@ import { VisionOcrProvider } from './vision-provider.ts';
 
 const execFileAsync = promisify(execFile);
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const TESSERACT_CACHE_PATH = join(tmpdir(), 'pdf2epub-tesseract');
 
 type TesseractCommandRunner = (command: string, args: string[]) => Promise<string>;
 
@@ -410,10 +409,13 @@ export class TesseractOcrProvider implements OcrProvider {
 				: options.pages.filter(p => p >= 1 && p <= totalPages);
 
 		const tempDir = mkdtempSync(join(tmpdir(), 'pdf2epub-tess-'));
-		mkdirSync(TESSERACT_CACHE_PATH, { recursive: true });
-		const worker = await createWorker(normalizeTesseractLang(options.language), undefined, {
-			cachePath: TESSERACT_CACHE_PATH,
-		});
+		const cachePath = process.env.PDF2EPUB_TESSERACT_CACHE_PATH;
+		if (cachePath !== undefined) mkdirSync(cachePath, { recursive: true });
+		const language = normalizeTesseractLang(options.language);
+		const worker =
+			cachePath === undefined
+				? await createWorker(language)
+				: await createWorker(language, undefined, { cachePath });
 
 		try {
 			const pages: OcrPageResult[] = [];
