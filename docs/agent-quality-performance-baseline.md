@@ -299,11 +299,11 @@ processos Node novos, com `--engine macos-vision --batch-size 10`. A saída de
 cada run foi escrita fora do checkout. Ambiente: macOS 27.3.1, arm64, Node
 26.15.1.
 
-| Run | Wall time | CPU user | CPU system | RSS máximo reportado | Workspace escrito |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 5,02 s | 2,54 s | 0,83 s | 302.088.192 bytes | 393.789 bytes, 31 arquivos |
-| 2 | 2,03 s | 0,94 s | 0,30 s | 179.355.648 bytes | 393.789 bytes, 31 arquivos |
-| 3 | 2,08 s | 0,96 s | 0,30 s | 179.339.264 bytes | 393.789 bytes, 31 arquivos |
+| Run | Wall time | CPU user | CPU system | RSS máximo reportado |          Workspace escrito |
+| --: | --------: | -------: | ---------: | -------------------: | -------------------------: |
+|   1 |    5,02 s |   2,54 s |     0,83 s |    302.088.192 bytes | 393.789 bytes, 31 arquivos |
+|   2 |    2,03 s |   0,94 s |     0,30 s |    179.355.648 bytes | 393.789 bytes, 31 arquivos |
+|   3 |    2,08 s |   0,96 s |     0,30 s |    179.339.264 bytes | 393.789 bytes, 31 arquivos |
 
 A mediana dos três tempos de parede foi 2,08 s (intervalo 2,03–5,02 s), ou
 6,25 páginas/s pela mediana; a faixa observada foi 2,59–6,40 páginas/s. A
