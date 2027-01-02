@@ -30,6 +30,8 @@ export const BENCHMARK_HARNESS_EXCLUDES = [
 	'test/agent-governance/vitest-pool-benchmark-cgroup.test.ts',
 	'test/agent-governance/vitest-pool-benchmark-raw-cgroup.test.ts',
 ] as const;
+export const BENCHMARK_TEST_NAME_PATTERN =
+	'^(?!.*runs the full deterministic offline qualification script cleanly and formats aggregate results without private data).*$';
 const UNIFIED_CGROUP_CONTROLLER = /^0:{2}/u;
 const SYSTEM_GIT_EXECUTABLE = '/usr/bin/git';
 
@@ -445,6 +447,7 @@ async function runVitest(
 		'--coverage.reporter=text-summary',
 		`--coverage.reportsDirectory=${coverageDir}`,
 		`--pool=${pool}`,
+		`--testNamePattern=${BENCHMARK_TEST_NAME_PATTERN}`,
 		'--isolate',
 		'--sequence.shuffle',
 		'--sequence.seed=1000',
@@ -646,6 +649,7 @@ function createMetadata(
 			seed: 1000,
 			memorySampleIntervalMs,
 			excludedHarnessTests: BENCHMARK_HARNESS_EXCLUDES,
+			testNamePattern: BENCHMARK_TEST_NAME_PATTERN,
 			coverageComparison: 'exact-lcov-except-positive-hit-counts',
 		},
 		limitations: [

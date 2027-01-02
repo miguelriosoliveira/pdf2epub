@@ -12,7 +12,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { BENCHMARK_HARNESS_EXCLUDES, main } from '../../scripts/benchmark-vitest-pools.ts';
+import {
+	BENCHMARK_HARNESS_EXCLUDES,
+	BENCHMARK_TEST_NAME_PATTERN,
+	main,
+} from '../../scripts/benchmark-vitest-pools.ts';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const scriptPath = join(repoRoot, 'scripts/benchmark-vitest-pools.ts');
@@ -32,6 +36,7 @@ function expectHarnessExcluded(commands: string[][]) {
 		.sort();
 	for (const args of commands) {
 		expect(args.filter(arg => arg.startsWith('--exclude=')).sort()).toEqual(expectedExclusions);
+		expect(args).toContain(`--testNamePattern=${BENCHMARK_TEST_NAME_PATTERN}`);
 	}
 }
 
@@ -207,6 +212,7 @@ it('exercises the full benchmark pipeline with injected cgroup telemetry', async
 		expect(report.summary.pools.forks.medianCpuUsageMicros).toBe(1000);
 		expect(report.metadata.method.memorySampleIntervalMs).toBe(1);
 		expect(report.metadata.method.excludedHarnessTests).toEqual(BENCHMARK_HARNESS_EXCLUDES);
+		expect(report.metadata.method.testNamePattern).toBe(BENCHMARK_TEST_NAME_PATTERN);
 		expect(report.checks.cgroupMemoryComplete).toBe(true);
 		expect(report.checks.cgroupCpuComplete).toBe(true);
 		expect(report.status).toBe('complete');

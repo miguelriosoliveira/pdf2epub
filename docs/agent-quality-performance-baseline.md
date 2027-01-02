@@ -145,10 +145,19 @@ a indicação de branch não executado são preservados. Um LCOV com codificaç�
 inválida ou com sintaxe de registro inválida conserva o digest bruto e invalida
 a comparação. Os testes do próprio benchmark ficam fora dos runs comparativos.
 A lista exata é registrada em `metadata.method.excludedHarnessTests` no JSON
-bruto. O parser também valida que `LF`/`LH` correspondem aos registros `DA`
-antes de aceitar a cobertura. A suíte normal de `pnpm test:cov` continua
-incluindo esses testes. O resultado só é completo quando memória e CPU foram
-medidas em todos os runs. O artefato fica disponível por sete dias.
+bruto. Um teste que mede uma qualificação por tempo é excluído pelo padrão em
+`metadata.method.testNamePattern`, pois a condição medida pode mudar com a
+pressão do runner e não representa uma diferença entre pools. A suíte normal de
+`pnpm test:cov` continua incluindo esse teste. O parser valida `LF`/`LH` contra
+os registros `DA`, `FNF`/`FNH` contra `FN`/`FNDA`, e `BRF`/`BRH` contra
+`BRDA`; cada nome `FN` precisa ter exatamente um `FNDA` com o mesmo nome. O
+resultado só é completo quando memória e CPU foram medidas em todos os runs. O
+artefato fica disponível por sete dias.
+
+O provider Tesseract guarda os modelos em um cache estável sob o diretório de
+temporários do sistema, fora do checkout. Isso impede que o download de
+`eng.traineddata` deixe a árvore Git suja durante a verificação de estado e
+evita baixar o modelo novamente entre os runs do mesmo job.
 
 O workflow só dispara ao enviar a branch
 `feat/66-vitest-pool-benchmark` ou por `workflow_dispatch`. Este documento
