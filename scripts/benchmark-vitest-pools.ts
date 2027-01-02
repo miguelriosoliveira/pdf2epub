@@ -37,6 +37,7 @@ const TIMING_GATE_COVERAGE_BRANCH = {
 	line: 1404,
 	block: 115,
 } as const;
+const TESSERACT_CACHE_PATH_ENV = 'PDF2EPUB_TESSERACT_CACHE_PATH';
 const UNIFIED_CGROUP_CONTROLLER = /^0:{2}/u;
 const SYSTEM_GIT_EXECUTABLE = '/usr/bin/git';
 
@@ -510,9 +511,11 @@ async function runVitest(
 	let exitCode: number | null = null;
 	let error: string | null = null;
 	try {
+		const tesseractCachePath = join(tmpdir(), 'pdf2epub-vitest-pool-benchmark-tesseract');
+		await mkdir(tesseractCachePath, { recursive: true });
 		const child = spawn(vitestCommand.executable, [...vitestCommand.prefixArgs, ...args], {
 			cwd: root,
-			env: { ...process.env, CI: 'true' },
+			env: { ...process.env, CI: 'true', [TESSERACT_CACHE_PATH_ENV]: tesseractCachePath },
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
 		child.stdout?.on('data', chunk => stdout.push(Buffer.from(chunk)));
@@ -684,6 +687,8 @@ function createMetadata(
 			isolate: true,
 			shuffle: true,
 			seed: 1000,
+			tesseractCache:
+				'shared system-temporary directory outside the measured checkout for all pool runs',
 			memorySampleIntervalMs,
 			excludedHarnessTests: BENCHMARK_HARNESS_EXCLUDES,
 			testNamePattern: BENCHMARK_TEST_NAME_PATTERN,
