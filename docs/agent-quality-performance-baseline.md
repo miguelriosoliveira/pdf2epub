@@ -6,8 +6,8 @@
 
 ## Decisão
 
-Não há evidência para otimizar conversão ou OCR. Três medições Ubuntu válidas
-indicam que `threads` com isolamento pode reduzir a duração da suíte em 0,6–3,4%,
+Não há evidência para otimizar conversão ou OCR. Quatro medições Ubuntu válidas
+indicam que `threads` com isolamento pode reduzir a duração da suíte em 0,6–4,0%,
 com delta de memória do cgroup 25–29% maior. A vantagem de tempo é pequena e
 variou entre jobs; não mudar a configuração antes de uma revisão independente
 e de uma decisão explícita sobre o custo de memória. Desabilitar isolamento
@@ -174,14 +174,16 @@ checkout mudar entre os pontos de inspeção, a telemetria de memória ou CPU
 ficar incompleta, ou o cgroup exigido não estiver disponível.
 
 As primeiras comparações Ubuntu foram invalidadas por `pdfinfo`, arquivos
-gerados no checkout e outcomes de cobertura inconsistentes. Duas comparações
+gerados no checkout e outcomes de cobertura inconsistentes. Quatro comparações
 válidas foram executadas no mesmo código de benchmark: o
 [`run 53331210822`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53331210822)
 no commit `3efaf0d` e o
 [`run 53332058831`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53332058831)
 no commit `3b8aa52`, além do
 [`run 53333071057`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53333071057)
-no SHA deste relatório. Cada artefato bruto, retido por sete dias pelo GitHub
+no commit `bf61acb`, e o
+[`run 53333782524`](https://github.com/miguelriosoliveira/pdf2epub/actions/runs/53333782524)
+no commit `2438cb6`. Cada artefato bruto, retido por sete dias pelo GitHub
 Actions, contém `benchmark.json`, os 12 LCOVs, resultados JSON e logs por run.
 
 No Ubuntu 26.04, Node 26.15.1 e Vitest 5.1.2, em cada job válido os pools
@@ -200,6 +202,8 @@ checkout imutável e telemetria completa de CPU e memória do cgroup.
 | 53332058831 | `threads` |        16,466 s | 15,598–17,164 s |                  710.146.048 bytes |
 | 53333071057 | `forks`   |        14,268 s | 13,641–14,571 s |                  579.579.904 bytes |
 | 53333071057 | `threads` |        13,837 s | 13,136–14,393 s |                  745.412.608 bytes |
+| 53333782524 | `forks`   |        14,549 s | 14,219–15,031 s |                  585.187.328 bytes |
+| 53333782524 | `threads` |        13,966 s | 13,841–14,051 s |                  748.199.936 bytes |
 
 No primeiro job, `threads` foi 485 ms (3,4%) mais rápido na diferença entre
 medianas, com delta pareado mediano de 498 ms; os seis pares favoreceram
@@ -208,7 +212,10 @@ pareado mediano foi 205 ms e quatro dos seis pares favoreceram `threads`. No
 terceiro, a diferença entre medianas foi 431 ms (3,0%), o delta pareado mediano
 foi 269 ms e quatro dos seis pares favoreceram `threads`. Em todos os jobs, a
 mediana de memória foi 142–166 MB (25–29%) maior com `threads`; cinco ou seis
-pares de cada job também tiveram mais delta de memória nesse pool. Isso sustenta
+pares de cada job também tiveram mais delta de memória nesse pool. No quarto
+job, a diferença entre medianas foi 583 ms (4,0%), o delta pareado mediano foi
+588 ms e os seis pares favoreceram `threads`; cinco dos seis pares também
+tiveram mais delta de memória com `threads`. Isso sustenta
 a comparabilidade do benchmark, mas deixa o ganho de tempo incerto e pequeno
 diante do custo de memória. É uma comparação desta carga de CI, não um benchmark
 de conversão nem uma estimativa de custo.
