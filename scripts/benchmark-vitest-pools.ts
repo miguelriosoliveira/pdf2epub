@@ -264,6 +264,16 @@ interface LcovLineTotals {
 	hitRecords: number;
 	foundTotal: number | undefined;
 	hitTotal: number | undefined;
+	functionRecords: number;
+	hitFunctionRecords: number;
+	functionNames: Set<string>;
+	functionDataNames: Set<string>;
+	foundFunctionTotal: number | undefined;
+	hitFunctionTotal: number | undefined;
+	branchRecords: number;
+	hitBranchRecords: number;
+	foundBranchTotal: number | undefined;
+	hitBranchTotal: number | undefined;
 }
 
 interface LcovRecordState {
@@ -279,15 +289,37 @@ function consumeLcovLineTotal(line: string, totals: LcovLineTotals): boolean {
 		if (/[1-9]/u.test(dataCount)) totals.hitRecords += 1;
 		return true;
 	}
-	if (line.startsWith('LF:')) {
-		const value = Number(line.slice(3));
-		if (totals.foundTotal !== undefined || !Number.isSafeInteger(value)) return false;
-		totals.foundTotal = value;
+	const functionName = /^FN:\d+,(.+)$/u.exec(line)?.[1];
+	if (functionName !== undefined) {
+		if (totals.functionNames.has(functionName)) return false;
+		totals.functionNames.add(functionName);
+		totals.functionRecords += 1;
 	}
-	if (line.startsWith('LH:')) {
-		const value = Number(line.slice(3));
-		if (totals.hitTotal !== undefined || !Number.isSafeInteger(value)) return false;
-		totals.hitTotal = value;
+	const functionData = /^FNDA:(\d+),(.+)$/u.exec(line);
+	if (functionData !== null) {
+		const [, hitCount, functionDataName] = functionData;
+		if (functionDataName === undefined || totals.functionDataNames.has(functionDataName))
+			return false;
+		totals.functionDataNames.add(functionDataName);
+		if (hitCount !== undefined && /[1-9]/u.test(hitCount)) totals.hitFunctionRecords += 1;
+	}
+	const branchHit = /^BRDA:\d+,\d+,\d+,(\d+|-)$/u.exec(line)?.[1];
+	if (branchHit !== undefined) {
+		totals.branchRecords += 1;
+		if (branchHit !== '-' && /[1-9]/u.test(branchHit)) totals.hitBranchRecords += 1;
+	}
+	for (const [prefix, field] of [
+		['LF:', 'foundTotal'],
+		['LH:', 'hitTotal'],
+		['FNF:', 'foundFunctionTotal'],
+		['FNH:', 'hitFunctionTotal'],
+		['BRF:', 'foundBranchTotal'],
+		['BRH:', 'hitBranchTotal'],
+	] as const) {
+		if (!line.startsWith(prefix)) continue;
+		const value = Number(line.slice(prefix.length));
+		if (totals[field] !== undefined || !Number.isSafeInteger(value)) return false;
+		totals[field] = value;
 	}
 	return true;
 }
@@ -297,7 +329,17 @@ function lcovLineTotalsMatch(totals: LcovLineTotals | null): boolean {
 		totals?.foundTotal !== undefined &&
 		totals.hitTotal !== undefined &&
 		totals.foundTotal === totals.dataRecords &&
-		totals.hitTotal === totals.hitRecords
+		totals.hitTotal === totals.hitRecords &&
+		totals.foundFunctionTotal !== undefined &&
+		totals.hitFunctionTotal !== undefined &&
+		totals.foundFunctionTotal === totals.functionRecords &&
+		totals.hitFunctionTotal === totals.hitFunctionRecords &&
+		totals.functionDataNames.size === totals.functionNames.size &&
+		[...totals.functionNames].every(name => totals.functionDataNames.has(name)) &&
+		totals.foundBranchTotal !== undefined &&
+		totals.hitBranchTotal !== undefined &&
+		totals.foundBranchTotal === totals.branchRecords &&
+		totals.hitBranchTotal === totals.hitBranchRecords
 	);
 }
 
@@ -312,6 +354,16 @@ function consumeLcovLine(line: string, state: LcovRecordState): boolean {
 			hitRecords: 0,
 			foundTotal: undefined,
 			hitTotal: undefined,
+			functionRecords: 0,
+			hitFunctionRecords: 0,
+			functionNames: new Set(),
+			functionDataNames: new Set(),
+			foundFunctionTotal: undefined,
+			hitFunctionTotal: undefined,
+			branchRecords: 0,
+			hitBranchRecords: 0,
+			foundBranchTotal: undefined,
+			hitBranchTotal: undefined,
 		};
 		return true;
 	}

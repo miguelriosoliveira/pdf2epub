@@ -43,6 +43,9 @@ type ShimFault =
 	| 'malformed-lcov'
 	| 'malformed-record-body'
 	| 'inconsistent-lcov-line-totals'
+	| 'inconsistent-lcov-function-totals'
+	| 'inconsistent-lcov-branch-totals'
+	| 'mismatched-lcov-function-records'
 	| 'invalid-coverage-encoding';
 
 function writePnpmShim(binDir: string, delayMs = 0, fault?: ShimFault): string {
@@ -65,7 +68,7 @@ if (args.includes('vitest') && args.includes('--version')) {
 	const resultPath = args.find(arg => arg.startsWith('--outputFile='))?.slice('--outputFile='.length);
 	const coverageDir = args.find(arg => arg.startsWith('--coverage.reportsDirectory='))?.slice('--coverage.reportsDirectory='.length);
 	if (!resultPath || !coverageDir) process.exit(2);
-	const fault = ${JSON.stringify(fault)} === 'malformed-record-body' || ${JSON.stringify(fault)} === 'inconsistent-lcov-line-totals'
+	const fault = ${JSON.stringify(fault)} === 'malformed-record-body' || ${JSON.stringify(fault)} === 'inconsistent-lcov-line-totals' || ${JSON.stringify(fault)} === 'inconsistent-lcov-function-totals' || ${JSON.stringify(fault)} === 'inconsistent-lcov-branch-totals' || ${JSON.stringify(fault)} === 'mismatched-lcov-function-records'
 		? ${JSON.stringify(fault)}
 		: args.includes('--pool=threads') ? ${JSON.stringify(fault ?? null)} : null;
 	if (fault === 'missing-test-report') {
@@ -86,9 +89,15 @@ if (args.includes('vitest') && args.includes('--version')) {
 		: ${JSON.stringify(fault)} === 'malformed-record-body'
 			? 'SF:src/example.ts\\nnot LCOV\\nend_of_record\\n'
 			: ${JSON.stringify(fault)} === 'inconsistent-lcov-line-totals'
-				? 'SF:src/example.ts\\nLF:1\\nLH:1\\nend_of_record\\n'
+				? 'SF:src/example.ts\\nFN:1,work\\nFNDA:1,work\\nFNF:1\\nFNH:1\\nBRF:0\\nBRH:0\\nLF:1\\nLH:1\\nend_of_record\\n'
+			: ${JSON.stringify(fault)} === 'inconsistent-lcov-function-totals'
+				? 'SF:src/example.ts\\nFN:1,work\\nFNDA:0,work\\nFNF:1\\nFNH:1\\nBRF:0\\nBRH:0\\nDA:1,1\\nLF:1\\nLH:1\\nend_of_record\\n'
+			: ${JSON.stringify(fault)} === 'inconsistent-lcov-branch-totals'
+				? 'SF:src/example.ts\\nFN:1,work\\nFNDA:1,work\\nFNF:1\\nFNH:1\\nBRDA:1,0,0,-\\nBRF:1\\nBRH:1\\nDA:1,1\\nLF:1\\nLH:1\\nend_of_record\\n'
+			: ${JSON.stringify(fault)} === 'mismatched-lcov-function-records'
+				? 'SF:src/example.ts\\nFN:1,work\\nFNDA:0,other\\nFNF:1\\nFNH:0\\nBRF:0\\nBRH:0\\nDA:1,0\\nLF:1\\nLH:0\\nend_of_record\\n'
 			: [
-		'TN:', 'SF:src/' + filename + '.ts', 'FN:1,work', 'FNDA:' + hitCount + ',work', 'FNF:1', 'FNH:1',
+		'TN:', 'SF:src/' + filename + '.ts', 'FN:1,work', 'FNDA:' + hitCount + ',work', 'FNF:1', 'FNH:' + Number(hits > 0),
 		'DA:1,' + hitCount, 'BRDA:1,0,0,' + branchHitCount, 'BRF:1', 'BRH:' + Number(branchHits > 0),
 		'LF:1', 'LH:1', 'end_of_record', '',
 	].join('\\n');
@@ -357,6 +366,21 @@ it.each([
 		valid: false,
 	},
 	{
+		scenario: 'inconsistent LCOV function totals',
+		fault: 'inconsistent-lcov-function-totals',
+		valid: false,
+	},
+	{
+		scenario: 'inconsistent LCOV branch totals',
+		fault: 'inconsistent-lcov-branch-totals',
+		valid: false,
+	},
+	{
+		scenario: 'mismatched LCOV function records',
+		fault: 'mismatched-lcov-function-records',
+		valid: false,
+	},
+	{
 		scenario: 'different zero-padded positive hit counts',
 		fault: 'different-padded-hit-counts',
 		valid: true,
@@ -427,7 +451,10 @@ it.each([
 				if (
 					fault !== 'malformed-lcov' &&
 					fault !== 'malformed-record-body' &&
-					fault !== 'inconsistent-lcov-line-totals'
+					fault !== 'inconsistent-lcov-line-totals' &&
+					fault !== 'inconsistent-lcov-function-totals' &&
+					fault !== 'inconsistent-lcov-branch-totals' &&
+					fault !== 'mismatched-lcov-function-records'
 				) {
 					expect(report.runs[0].lcovSha256).not.toBe(report.runs[1].lcovSha256);
 				}
@@ -436,7 +463,10 @@ it.each([
 				if (
 					fault === 'malformed-lcov' ||
 					fault === 'malformed-record-body' ||
-					fault === 'inconsistent-lcov-line-totals'
+					fault === 'inconsistent-lcov-line-totals' ||
+					fault === 'inconsistent-lcov-function-totals' ||
+					fault === 'inconsistent-lcov-branch-totals' ||
+					fault === 'mismatched-lcov-function-records'
 				) {
 					expect(report.runs[0].coverageOutcomeSha256).toBeNull();
 					expect(report.checks.coverageOutcomesIdentical).toBe(false);

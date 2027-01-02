@@ -26,7 +26,7 @@ if (args.includes('--version')) {
 	await writeFile(resultPath, JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true }));
 	await writeFile(
 		join(coveragePath, 'lcov.info'),
-		'TN:\\nSF:src/example.ts\\nDA:1,0\\nLF:1\\nLH:0\\nend_of_record\\n',
+			'TN:\\nSF:src/example.ts\\nFNF:0\\nFNH:0\\nBRF:0\\nBRH:0\\nDA:1,0\\nLF:1\\nLH:0\\nend_of_record\\n',
 	);
 	await new Promise(resolve => setTimeout(resolve, 5));
 }
